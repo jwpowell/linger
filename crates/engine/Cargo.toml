@@ -10,6 +10,7 @@ dev = []
 
 [dependencies]
 linger-link = { path = "../link" }
+linger-planet = { path = "../planet" }
 serde.workspace = true
 serde_json.workspace = true
 anyhow.workspace = true

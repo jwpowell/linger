@@ -1,0 +1,16 @@
+[package]
+name = "linger-planet"
+edition.workspace = true
+version.workspace = true
+description = "S1 Planet Generator: the base world as a pure function of the seed (I1, P4)"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+
+[[bin]]
+name = "planet-hash"
+path = "src/bin/planet_hash.rs"
+
+[lints]
+workspace = true

@@ -806,6 +806,7 @@ dependencies = [
  "glam",
  "gpu-allocator",
  "linger-link",
+ "linger-planet",
  "log",
  "mlua",
  "png",
@@ -822,6 +823,14 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "crossbeam-channel",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "linger-planet"
+version = "0.1.0"
+dependencies = [
  "serde",
  "serde_json",
 ]

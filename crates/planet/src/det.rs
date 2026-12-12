@@ -1,0 +1,172 @@
+//! Deterministic building blocks: integer hashing and noise built from exactly rounded IEEE
+//! operations only (add, subtract, multiply, divide, sqrt, floor). No library transcendentals and
+//! no fused multiply-add, so every value is bit-identical on every machine (P4). clippy.toml in
+//! this crate rejects the functions that would break that.
+
+/// Mix a 64-bit value (splitmix64 finaliser).
+#[inline]
+pub fn mix(mut x: u64) -> u64 {
+    x = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    x ^ (x >> 31)
+}
+
+/// Hash of a seed, a purpose tag and up to four integer coordinates.
+#[inline]
+pub fn hash(seed: u64, tag: u64, a: i64, b: i64, c: i64, d: i64) -> u64 {
+    let mut h = mix(seed ^ tag.wrapping_mul(0xD6E8_FEB8_6659_FD93));
+    for v in [a, b, c, d] {
+        h = mix(h ^ (v as u64));
+    }
+    h
+}
+
+/// Uniform in [0, 1) with 53 random bits.
+#[inline]
+pub fn unit(h: u64) -> f64 {
+    (h >> 11) as f64 * (1.0 / 9_007_199_254_740_992.0)
+}
+
+/// Approximately standard normal: Irwin-Hall sum of four uniforms, rescaled to unit variance.
+#[inline]
+pub fn gauss(h: u64) -> f64 {
+    let s = unit(mix(h)) + unit(mix(h ^ 1)) + unit(mix(h ^ 2)) + unit(mix(h ^ 3));
+    (s - 2.0) * 1.732_050_807_568_877_2 // sqrt(3): variance of the sum is 4/12
+}
+
+#[inline]
+fn smooth(t: f64) -> f64 {
+    t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
+}
+
+#[inline]
+fn lerp(a: f64, b: f64, t: f64) -> f64 {
+    a + (b - a) * t
+}
+
+/// Value noise in 3D on the integer lattice, in [-1, 1].
+pub fn value3(seed: u64, tag: u64, p: [f64; 3]) -> f64 {
+    let f = [p[0].floor(), p[1].floor(), p[2].floor()];
+    let i = [f[0] as i64, f[1] as i64, f[2] as i64];
+    let t = [smooth(p[0] - f[0]), smooth(p[1] - f[1]), smooth(p[2] - f[2])];
+    let v = |dx: i64, dy: i64, dz: i64| unit(hash(seed, tag, i[0] + dx, i[1] + dy, i[2] + dz, 0)) * 2.0 - 1.0;
+    let x00 = lerp(v(0, 0, 0), v(1, 0, 0), t[0]);
+    let x10 = lerp(v(0, 1, 0), v(1, 1, 0), t[0]);
+    let x01 = lerp(v(0, 0, 1), v(1, 0, 1), t[0]);
+    let x11 = lerp(v(0, 1, 1), v(1, 1, 1), t[0]);
+    lerp(lerp(x00, x10, t[1]), lerp(x01, x11, t[1]), t[2])
+}
+
+/// Fractal sum of value noise: `octaves` octaves from frequency `freq`, gain 0.5, lacunarity 2.
+pub fn fbm3(seed: u64, tag: u64, p: [f64; 3], freq: f64, octaves: u32) -> f64 {
+    let (mut sum, mut amp, mut f, mut norm) = (0.0, 1.0, freq, 0.0);
+    for o in 0..octaves {
+        sum += amp * value3(seed, tag.wrapping_add(o as u64 * 7919), [p[0] * f, p[1] * f, p[2] * f]);
+        norm += amp;
+        amp *= 0.5;
+        f *= 2.0;
+    }
+    sum / norm
+}
+
+pub fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+pub fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+}
+
+pub fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+pub fn scale(a: [f64; 3], s: f64) -> [f64; 3] {
+    [a[0] * s, a[1] * s, a[2] * s]
+}
+
+pub fn norm(a: [f64; 3]) -> [f64; 3] {
+    let l = dot(a, a).sqrt();
+    if l > 0.0 { scale(a, 1.0 / l) } else { a }
+}
+
+/// A random unit vector (rejection sampling in the cube, so no trigonometry).
+pub fn random_dir(seed: u64, tag: u64, i: i64) -> [f64; 3] {
+    let mut k = 0;
+    loop {
+        let h = |c| unit(hash(seed, tag, i, k, c, 0)) * 2.0 - 1.0;
+        let v = [h(0), h(1), h(2)];
+        let l2 = dot(v, v);
+        if l2 > 1e-4 && l2 <= 1.0 {
+            return scale(v, 1.0 / l2.sqrt());
+        }
+        k += 1;
+    }
+}
+
+/// Bit-exact hasher for verification (same algorithm as the engine's StableHasher).
+#[derive(Clone)]
+pub struct Hasher(u64);
+
+impl Default for Hasher {
+    fn default() -> Self {
+        Self(0x243F_6A88_85A3_08D3)
+    }
+}
+
+impl Hasher {
+    pub fn u64(&mut self, w: u64) {
+        self.0 = (self.0 ^ w).rotate_left(23).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    }
+    pub fn f64(&mut self, v: f64) {
+        self.u64(v.to_bits());
+    }
+    pub fn f64s(&mut self, v: &[f64]) {
+        for x in v {
+            self.f64(*x);
+        }
+    }
+    pub fn finish(&self) -> u64 {
+        let mut x = self.0;
+        x ^= x >> 33;
+        x = x.wrapping_mul(0xFF51_AFD7_ED55_8CCD);
+        x ^= x >> 33;
+        x = x.wrapping_mul(0xC4CE_B9FE_1A85_EC53);
+        x ^ (x >> 33)
+    }
+    pub fn hex(&self) -> String {
+        format!("{:016x}", self.finish())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gauss_has_unit_variance() {
+        let n = 200_000;
+        let (mut s, mut s2) = (0.0, 0.0);
+        for i in 0..n {
+            let g = gauss(hash(1, 2, i, 0, 0, 0));
+            s += g;
+            s2 += g * g;
+        }
+        let mean = s / n as f64;
+        let var = s2 / n as f64 - mean * mean;
+        assert!(mean.abs() < 0.01, "{mean}");
+        assert!((var - 1.0).abs() < 0.02, "{var}");
+    }
+
+    #[test]
+    fn noise_is_bounded_and_continuous() {
+        for i in 0..1000 {
+            let p = [i as f64 * 0.137, i as f64 * -0.071, i as f64 * 0.013];
+            let a = value3(5, 1, p);
+            let b = value3(5, 1, [p[0] + 1e-7, p[1], p[2]]);
+            assert!((-1.0..=1.0).contains(&a));
+            assert!((a - b).abs() < 1e-5);
+        }
+    }
+}

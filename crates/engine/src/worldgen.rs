@@ -1,49 +1,68 @@
-//! Stand-in for S1, the planet generator: just enough deterministic base world (a patch of desert
-//! wash with scattered rocks) for the live link to have something to change. Real generation (W1)
-//! replaces this. Everything here is a pure function of the seed, as I1 will require.
+//! The engine's view of S1. The ground comes from the planet generator (crates/planet): the
+//! global pass picks a desert wash at the foot of a slope and the refinement cascade gives the
+//! heights around it. Scattered rocks and shrubs are still a stand-in until W2 places them by
+//! process. Everything here is a pure function of the seed (I1) using exactly rounded arithmetic (P4).
+
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
 
 use glam::DVec3;
+use linger_planet::{Patch, Planet, det};
+
+/// Near-field ground: 513 x 513 samples, 0.5 m apart (256 m across), centred on the site.
+pub const PATCH_N: usize = 513;
+pub const PATCH_SPACING: f64 = 0.5;
+
+pub struct World {
+    pub planet: Planet,
+    pub patch: Patch,
+}
+
+/// The generated world for a seed, built once per process and shared.
+pub fn world(seed: u64) -> &'static World {
+    static WORLDS: OnceLock<Mutex<HashMap<u64, &'static World>>> = OnceLock::new();
+    let mut m = WORLDS.get_or_init(Default::default).lock().unwrap();
+    m.entry(seed).or_insert_with(|| {
+        let t = std::time::Instant::now();
+        let planet = Planet::generate(seed);
+        let patch = planet.patch(PATCH_N, PATCH_SPACING);
+        log::info!(
+            "planet {seed}: {} at sin(lat) {:.3}, cascade level {} for the near field, generated in {:.0} ms",
+            planet.site.why,
+            planet.site.sin_latitude,
+            patch.level,
+            t.elapsed().as_secs_f64() * 1e3
+        );
+        Box::leak(Box::new(World { planet, patch }))
+    })
+}
 
 /// Integer hash of a seed and lattice coordinates. Bit-identical everywhere.
 pub fn hash3(seed: u64, x: i64, y: i64, z: i64) -> u64 {
-    let mut h = seed ^ 0x9E37_79B9_7F4A_7C15;
-    for v in [x as u64, y as u64, z as u64] {
-        h ^= v.wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        h = h.rotate_left(31).wrapping_mul(0x94D0_49BB_1331_11EB);
-    }
-    h ^ (h >> 29)
+    det::hash(seed, 0x5745_4c31, x, y, z, 0)
 }
 
 pub fn unit(h: u64) -> f64 {
-    (h >> 11) as f64 / (1u64 << 53) as f64
+    det::unit(h)
 }
 
-fn value_noise(seed: u64, x: f64, z: f64) -> f64 {
-    let (xi, zi) = (x.floor(), z.floor());
-    let (fx, fz) = (x - xi, z - zi);
-    let s = |t: f64| t * t * (3.0 - 2.0 * t);
-    let (sx, sz) = (s(fx), s(fz));
-    let (xi, zi) = (xi as i64, zi as i64);
-    let v = |dx, dz| unit(hash3(seed, xi + dx, 0, zi + dz)) * 2.0 - 1.0;
-    let a = v(0, 0) + (v(1, 0) - v(0, 0)) * sx;
-    let b = v(0, 1) + (v(1, 1) - v(0, 1)) * sx;
-    a + (b - a) * sz
-}
-
-/// Ground height in metres at a horizontal position: a shallow wash running east to west, with a
-/// rising slope to the north and small undulations.
+/// Ground height in metres at a local position (x east, z south), from the generated patch.
 pub fn ground_height(seed: u64, x: f64, z: f64) -> f64 {
-    let wash = -0.6 * (-(z / 9.0).powi(2)).exp();
-    let slope = (-z).max(0.0) * 0.12;
-    let mut n = 0.0;
-    let mut amp = 0.5;
-    let mut freq = 1.0 / 24.0;
-    for o in 0..4 {
-        n += amp * value_noise(seed.wrapping_add(o), x * freq, z * freq);
-        amp *= 0.45;
-        freq *= 2.3;
+    world(seed).patch.height(x, z)
+}
+
+/// A point in the annulus [r0, r1] around the origin, uniform by area, without trigonometry (P4).
+fn annulus(seed: u64, tag: i64, i: i64, r0: f64, r1: f64) -> (f64, f64) {
+    let mut k = 0;
+    loop {
+        let x = (unit(hash3(seed, tag, i, k * 2)) * 2.0 - 1.0) * r1;
+        let z = (unit(hash3(seed, tag, i, k * 2 + 1)) * 2.0 - 1.0) * r1;
+        let d2 = x * x + z * z;
+        if d2 >= r0 * r0 && d2 <= r1 * r1 {
+            return (x, z);
+        }
+        k += 1;
     }
-    wash + slope + n
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -73,10 +92,8 @@ pub fn base_objects(seed: u64) -> Vec<BaseObject> {
     let mut out = Vec::new();
     for i in 0..60i64 {
         let h = |k| unit(hash3(seed, i, k, 7));
-        let r = 3.0 + 55.0 * h(1).sqrt();
-        let a = h(2) * std::f64::consts::TAU;
-        let (x, z) = (r * a.cos(), r * a.sin());
-        let scale = 0.15 + 0.9 * h(3).powi(3);
+        let (x, z) = annulus(seed, 7, i, 3.0, 58.0);
+        let scale = 0.15 + 0.9 * h(3) * h(3) * h(3);
         let y = ground_height(seed, x, z) - scale * 0.25;
         out.push(BaseObject {
             id: format!("rock-{i}"),
@@ -90,9 +107,7 @@ pub fn base_objects(seed: u64) -> Vec<BaseObject> {
     }
     for i in 0..25i64 {
         let h = |k| unit(hash3(seed, i, k, 11));
-        let r = 4.0 + 50.0 * h(1).sqrt();
-        let a = h(2) * std::f64::consts::TAU;
-        let (x, z) = (r * a.cos(), r * a.sin());
+        let (x, z) = annulus(seed, 11, i, 4.0, 54.0);
         out.push(BaseObject {
             id: format!("shrub-{i}"),
             kind: Kind::Plant,
@@ -144,7 +159,8 @@ mod tests {
         assert_eq!(ground_height(1, 3.25, -7.5).to_bits(), ground_height(1, 3.25, -7.5).to_bits());
     }
 
-    /// F2 determinism suite: the base world for a fixed seed is pinned bit for bit, so a change in
+    /// F2 determinism suite: the engine's base world (planet patch and stand-in objects) for a fixed
+    /// seed is pinned bit for bit, so a change in
     /// compiler, platform or code that moves the world is caught. A deliberate generator change
     /// updates the pinned value in the same commit and says so in the message.
     #[test]
@@ -163,6 +179,6 @@ mod tests {
                 h.f64(ground_height(1, i as f64 * 3.7, j as f64 * 2.9));
             }
         }
-        assert_eq!(crate::hash::hex(h.finish()), "af258050f6bdda69");
+        assert_eq!(crate::hash::hex(h.finish()), "716f2397b70d6993");
     }
 }

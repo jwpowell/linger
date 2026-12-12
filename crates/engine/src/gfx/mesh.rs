@@ -40,23 +40,24 @@ impl Mesh {
     }
 }
 
-/// Ground patch of `half` metres around the origin, `step` metres between vertices.
-pub fn ground(seed: u64, half: f64, step: f64) -> Mesh {
-    let n = (2.0 * half / step) as i64 + 1;
+/// The generated ground patch around the site, one vertex per sample.
+pub fn ground(seed: u64) -> Mesh {
+    let p = &worldgen::world(seed).patch;
+    let n = p.n as i64;
+    let half = p.half_extent();
+    let step = p.spacing;
+    let h = |i: i64, j: i64| p.heights[(j.clamp(0, n - 1) * n + i.clamp(0, n - 1)) as usize];
     let mut m = Mesh::default();
     for j in 0..n {
         for i in 0..n {
-            let x = -half + i as f64 * step;
-            let z = -half + j as f64 * step;
-            let h = |x: f64, z: f64| worldgen::ground_height(seed, x, z);
-            let e = 0.25;
+            let (x, z) = (-half + i as f64 * step, -half + j as f64 * step);
             let nrm = Vec3::new(
-                ((h(x - e, z) - h(x + e, z)) / (2.0 * e)) as f32,
+                ((h(i - 1, j) - h(i + 1, j)) / (2.0 * step)) as f32,
                 1.0,
-                ((h(x, z - e) - h(x, z + e)) / (2.0 * e)) as f32,
+                ((h(i, j - 1) - h(i, j + 1)) / (2.0 * step)) as f32,
             )
             .normalize();
-            m.push(Vec3::new(x as f32, h(x, z) as f32, z as f32), nrm);
+            m.push(Vec3::new(x as f32, h(i, j) as f32, z as f32), nrm);
         }
     }
     let n = n as u32;

@@ -318,7 +318,7 @@ impl Renderer {
         };
 
         // Geometry: all meshes in one vertex and one index buffer.
-        let mut meshes: Vec<(MeshKey, Mesh)> = vec![(MeshKey::Ground, mesh::ground(seed, 120.0, 0.5))];
+        let mut meshes: Vec<(MeshKey, Mesh)> = vec![(MeshKey::Ground, mesh::ground(seed))];
         for v in 0..worldgen::ROCK_VARIANTS {
             meshes.push((MeshKey::Rock(v), mesh::rock(seed, v)));
         }

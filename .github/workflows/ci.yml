@@ -1,0 +1,45 @@
+# CPU-only checks. GitHub's runners have no RDNA GPU, so the GPU suites (scripts/check-live.sh,
+# scripts/verify.py) run on the reference machine instead.
+name: ci
+on:
+  push:
+    branches: [main, "claude/**"]
+  pull_request:
+
+jobs:
+  gate:
+    name: fmt, clippy, tests (x86-64)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: scripts/check.sh
+
+  determinism:
+    # W1 done-when: the base world generates bit-identically on two machines (I1, P4). The pinned
+    # hashes in crates/planet/tests/pinned.rs must pass on both CPU architectures.
+    name: generator hashes (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86-64
+            os: ubuntu-latest
+          - arch: aarch64
+            os: ubuntu-24.04-arm
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test --release -p linger-planet
+      - run: |
+          cargo run --release -q -p linger-planet --bin planet-hash -- 1 > hashes-1.json
+          cargo run --release -q -p linger-planet --bin planet-hash -- 77 > hashes-77.json
+          python3 -c "import json; [print(s, json.load(open(f'hashes-{s}.json'))['hashes']) for s in (1, 77)]"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: planet-hashes-${{ matrix.arch }}
+          path: hashes-*.json

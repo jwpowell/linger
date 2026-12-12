@@ -419,6 +419,11 @@ impl Engine {
                 let pt = self.planet_time();
                 let day = (pt / 86400.0).floor();
                 let sky = self.last_sky;
+                let w = crate::worldgen::world(self.seed);
+                let site = json!({"why": w.planet.site.why, "biome": w.planet.site.biome,
+                       "latitude_deg": round2(w.planet.site.sin_latitude.asin().to_degrees()),
+                       "elevation_m": round2(w.planet.site.elevation_m), "cascade_level": w.patch.level,
+                       "generator_version": linger_planet::GENERATOR_VERSION});
                 json!({
                     "frame": self.r.frame_index(), "tick": self.tick,
                     "planet_time_s": pt, "day": day + 1.0, "hour": round2((pt - day * 86400.0) / 3600.0),
@@ -429,6 +434,7 @@ impl Engine {
                     "eye": {"adapted_cd_m2": self.eye[0], "scene_avg_cd_m2": self.eye[1]},
                     "scripts_running": self.scripts.iter().filter(|s| s.state == crate::script::State::Running).count(),
                     "gpu": self.r.ctx.device_name,
+                    "site": site,
                     "replay": self.replay.is_some(),
                 })
             }

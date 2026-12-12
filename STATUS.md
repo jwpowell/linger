@@ -4,7 +4,7 @@ Updated 2026-12-12.
 
 ## Now
 
-The tooling for PG1 (T1 to T4) is done and verified. F2 (verification harness) is done too. Next are the tracks that lead to PG1: W1, R1, the sky part of W5, W2, G4, A1 and R2.
+The tooling for PG1 (T1 to T4) is done and verified. F2 (verification harness) and W1 (generator slice) are done too. Next are the tracks that lead to PG1: R1, the sky part of W5, W2, G4, A1 and R2.
 The T3 probes already show the renderer's main gap for PG1: sky light at 4 rays per pixel with no temporal accumulation shimmers (p95 0.33 against a 0.02 threshold) and is grainy in shadow (rms 0.22 against 0.02). R1 and R2 must fix that.
 
 ## Milestones
@@ -17,6 +17,7 @@ The T3 probes already show the renderer's main gap for PG1: sky light at 4 rays 
 | T4 | Playtest kit | done 2026-12-12 | Dry run `scripts/luau/playtest_dry_run.luau`: a 78 m walk with 8 notes, a time change and a lamp. `lingerctl notes` built `batch.html` and `batch.md` with a path map, 2 places and 8 themes; every note has its view, planet time, sun, eye state, a half-resolution still and a 3 s clip. `check-live.sh` repeats it with two notes, and replay verified the note captures with the rest (188/188 captures, 8/8 states). Notes: N in the window, type, Enter; `#word` adds a tag; or `note.add` on the link. Voice notes wait for audio input (A1). |
 | T5 | Workbench framework | not started | |
 | F2 | Verification harness core | done 2026-12-12 | `scripts/verify.py`: 3 views x 4 times of day at 1440p. Budget: 60 fps in all 12 cases, no frame over 50 ms, GPU p99 2.4 to 3.8 ms (B1). Darkness: 0 violations in all 12, night with a lamp included (I5). Determinism: two replays reproduced 6/6 captures and 19/19 states over 5360 frames and ended in the live state; base world pinned in `check.sh`. Appearance at noon and dusk, tracked until R2/R3: ΔE mean 0.90 to 2.13, shimmer p95 0.15 to 0.24, grain rms 0.10 to 0.60. Runs after every merge to main; a nightly timer waits for Jeremy's go-ahead (docs/decisions/0004). |
+| W1 | Deterministic generator slice | done 2026-12-12 (CI pending) | `crates/planet`: global pass on 98,304 cells in about 150 ms (plates, uplift, climate, drainage, erosion, biomes, astronomy) and a refinement cascade from 78 km to about 1 cm with exact parent constraint. Seed 1 puts the site in hot desert at 16.5° N, at the foot of a 950 m mountain front. Digests of every layer are pinned for two seeds and match in debug, release and native-CPU builds; CI checks them on x86-64 and aarch64. A clippy ban keeps libm out of generation. The game's ground now comes from the generator (docs/decisions/0005). |
 | F1 | Engine skeleton | mostly done | Frame loop, camera-relative f64 positions, ray query on the reference GPU, live link attached, and the stack written up in docs/decisions/0001. |
 
 ## What exists
@@ -29,7 +30,8 @@ The T3 probes already show the renderer's main gap for PG1: sky light at 4 rays 
 
 ## Known gaps
 
-- World, sky, player and materials are placeholders (worldgen.rs, env.rs, player.rs, scene.rs). W1, W5, S8 and S2 replace them. Rocks are small and partly buried, and the ground patch ends at 120 m.
+- The ground is generated, but the near field is a smooth alluvial plain: the wash and the rocky slope are not in the 256 m patch yet (W2). Rocks and shrubs are still scattered stand-ins, and the ground ends at 128 m from the site (R4, W3).
+- Sky, player and materials are placeholders (env.rs, player.rs, scene.rs). W5, S8 and S2 replace them.
 - Sky lighting is 4 rays per pixel with no denoiser, so it is grainy. R1 and R2 will address it.
 - Probe readings are luminance-weighted illuminance only. There are no spectral or scotopic values yet (S10).
 - Notes are text only. Voice needs audio input, which comes with A1.
