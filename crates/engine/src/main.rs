@@ -7,6 +7,7 @@ mod engine;
 mod env;
 mod gfx;
 mod hash;
+mod nearfield;
 mod notes;
 mod params;
 mod player;

@@ -1,6 +1,8 @@
 #version 460
-// Primary visibility and direct light by hardware ray query. Writes physical radiance, view
-// distance and world normals for the eye model, post and the live link's captures.
+// Primary visibility, direct light and one bounce of indirect light by hardware ray query. Writes
+// physical radiance, view distance and world normals for accumulation, the eye model, post and the
+// live link's captures. Each frame samples a different sub-pixel position (Halton 2,3), so the
+// temporal accumulation that follows also antialiases (R2).
 #include "common.glsl"
 layout(local_size_x = 8, local_size_y = 8) in;
 
@@ -9,42 +11,27 @@ void main() {
     if (px.x >= int(F.res.x) || px.y >= int(F.res.y)) return;
     bool accumulate = F.reference.w > 0.5;
     vec2 centre = vec2(px) + 0.5;
-    vec3 dir = camera_ray(centre + (accumulate ? F.reference.xy : vec2(0)));
-
-    rayQueryEXT q;
-    rayQueryInitializeEXT(q, tlas, gl_RayFlagsOpaqueEXT, 0xff, vec3(0), 0.0, dir, 1e5);
-    while (rayQueryProceedEXT(q)) {}
+    vec2 jitter = frame_jitter();
+    vec3 dir = camera_ray(centre + jitter);
 
     vec3 L;
     float depth = 1e9;
     vec3 n = vec3(0);
     float amax = -1.0;
     vec2 prev;
-    if (rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionTriangleEXT) {
-        float t = rayQueryGetIntersectionTEXT(q, true);
-        uvec4 inst = instances[rayQueryGetIntersectionInstanceCustomIndexEXT(q, true)];
-        uint prim = uint(rayQueryGetIntersectionPrimitiveIndexEXT(q, true));
-        vec2 bc = rayQueryGetIntersectionBarycentricsEXT(q, true);
-        mat4x3 o2w = rayQueryGetIntersectionObjectToWorldEXT(q, true);
-        uint i0 = indices[inst.y + prim * 3u], i1 = indices[inst.y + prim * 3u + 1u], i2 = indices[inst.y + prim * 3u + 2u];
-        vec3 no = vertices[inst.x + i0].nrm.xyz * (1.0 - bc.x - bc.y) + vertices[inst.x + i1].nrm.xyz * bc.x + vertices[inst.x + i2].nrm.xyz * bc.y;
-        n = normalize(mat3(o2w) * no);
-        if (dot(n, dir) > 0.0) n = -n;
+    float t;
+    vec3 albedo;
+    if (trace_surface(vec3(0), dir, 0.0, 1e5, t, n, albedo)) {
         vec3 p = dir * t;
-        vec3 albedo = materials[inst.z].rgb;
-        if ((inst.w & 1u) != 0u) {
-            // Per-vertex material (the dressed ground): blend the three corners' albedos.
-            albedo = materials[uint(vertices[inst.x + i0].nrm.w)].rgb * (1.0 - bc.x - bc.y)
-                   + materials[uint(vertices[inst.x + i1].nrm.w)].rgb * bc.x
-                   + materials[uint(vertices[inst.x + i2].nrm.w)].rgb * bc.y;
-        }
         amax = max(albedo.r, max(albedo.g, albedo.b));
         prev = previous_pixel(p, false);
         uint s = uint(px.x) * 1973u + uint(px.y) * 9277u + F.ints.x * 26699u;
         vec3 es, ek, el, em;
-        illuminance(p, n, s, F.ints.w, es, ek, el, em);
-        L = albedo / PI * (es + ek + el + em);
-        L = through_sand(L, dir, t, n, es, ek);
+        // Direct light from every source (ek is starlight alone here), plus the sky and one bounce.
+        illuminance(p, n, s, 0u, es, ek, el, em);
+        vec3 ind = indirect_illuminance(p, n, s, F.ints.w);
+        L = albedo / PI * (es + ek + el + em + ind);
+        L = through_sand(L, dir, t, n, es, ind);
         depth = t;
     } else {
         prev = previous_pixel(dir, true);
@@ -53,10 +40,14 @@ void main() {
     imageStore(img_radiance, px, vec4(L, 1.0));
     imageStore(img_depth, px, vec4(depth));
     imageStore(img_normal, px, vec4(n, amax));
-    imageStore(img_motion, px, vec4(centre - prev, 1.0, 0.0));
+    // Motion of the pixel centre, jitter removed, so a still view
+    // reprojects onto itself and the history isn't resampled every frame.
+    imageStore(img_motion, px, vec4(centre + jitter - prev, 1.0, 0.0));
     if (accumulate) {
-        float k = F.reference.z;
-        vec3 acc = k < 0.5 ? L : mix(imageLoad(img_reference, px).rgb, L, 1.0 / (k + 1.0));
-        imageStore(img_reference, px, vec4(acc, k + 1.0));
+        float kk = F.reference.z;
+        // a: mean squared luminance of the samples, so probes can allow for the reference's own noise.
+        float y2 = dot(L, LUMA) * dot(L, LUMA);
+        vec4 acc = kk < 0.5 ? vec4(L, y2) : mix(imageLoad(img_reference, px), vec4(L, y2), 1.0 / (kk + 1.0));
+        imageStore(img_reference, px, acc);
     }
 }

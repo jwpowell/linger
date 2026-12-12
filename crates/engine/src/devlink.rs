@@ -594,6 +594,7 @@ impl Engine {
                     "extent": [self.r.extent.width, self.r.extent.height],
                     "eye": self.eye_json(),
                     "lamp": self.camera.lamp,
+                    "near_field_tiles": {"ready": self.nearfield.counts().0, "pending": self.nearfield.counts().1},
                     "wind": {"speed10_m_s": round2(self.wind.speed10), "toward": [round2(self.wind.dir.x), round2(self.wind.dir.y)],
                              "here_10m_m_s": round2(self.wind.speed10_at(self.camera.pos[0], self.camera.pos[2])),
                              "ustar_m_s": round2(self.wind.ustar_at(self.camera.pos[0], self.camera.pos[2])),

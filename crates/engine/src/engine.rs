@@ -306,6 +306,9 @@ pub struct Engine {
     pub audio_clip: Option<(Reply, PathBuf, Instant)>,
     /// The keys the window (or headless host) last reported.
     host_keys: u32,
+    /// Start temporal accumulation afresh on the next frame.
+    pub drop_history: bool,
+    pub nearfield: crate::nearfield::NearField,
 }
 
 pub struct ReferenceBuild {
@@ -331,6 +334,11 @@ impl Engine {
         let rp = RenderParams::register(&mut params);
         let ap = crate::audio::AudioParams::register(&mut params);
         let audio = crate::audio::Audio::start(opts.audio_device);
+        // The coarse ground's clast surfaces take the mean colour of the fine tiles (C2).
+        for (id, rgb) in crate::nearfield::aggregate_albedo(seed) {
+            log::info!("aggregate albedo for {}: {:.3?}", crate::worldgen::MATERIALS[id as usize].0, rgb);
+            r.set_albedo(id, rgb);
+        }
 
         // Pipelines: from the session in replay, else compiled from the shader directory.
         let mut shader_hashes = BTreeMap::new();
@@ -491,6 +499,8 @@ impl Engine {
             water: Vec::new(),
             audio_clip: None,
             host_keys: 0,
+            drop_history: true,
+            nearfield: crate::nearfield::NearField::new(seed),
         })
     }
 
@@ -513,6 +523,19 @@ impl Engine {
 
     /// Apply a change to the world or the dev state. Shared by live play and replay.
     pub fn apply_change(&mut self, c: &Change) -> Result<Value> {
+        // Changes that move the view or the light at once start the temporal history afresh (R2).
+        if matches!(
+            c,
+            Change::Camera { .. }
+                | Change::Lamp { .. }
+                | Change::Dev { .. }
+                | Change::OverlayRemove { .. }
+                | Change::OverlayClear
+                | Change::EyeSettle
+                | Change::Resize { .. }
+        ) {
+            self.drop_history = true;
+        }
         Ok(match c {
             Change::Param { name, value } => {
                 let v = self.params.parse(name, value)?;
@@ -866,8 +889,16 @@ impl Engine {
                 reference_done = Some(json!({"frames": rb.total, "finished_frame": f, "camera": rb.camera,
                                              "camera_moved_while_building": moved}));
             }
+        } else if let Some(n) = self.reference_info.get("frames").and_then(|v| v.as_f64()) {
+            // Not building: z still tells the probes how many samples the reference holds.
+            u.reference = [0.0, 0.0, n as f32, 0.0];
         }
         let (kernel, copy_history) = self.kernel_job();
+        // Near-field tiles for this frame (R2): decided by the frame counter, so replays match.
+        self.nearfield.update(f, DVec3::from(self.camera.pos));
+        for (slot, verts) in std::mem::take(&mut self.nearfield.uploads) {
+            self.r.upload_tile(slot, &verts)?;
+        }
         let (instances, lights) = self.draw_lists();
 
         // Capture jobs due this frame.
@@ -904,6 +935,7 @@ impl Engine {
         self.prev_view = Some(view);
         if ok {
             self.settle_eye = false;
+            self.drop_history = false;
         }
         if let Some(info) = reference_done {
             self.reference = None;
@@ -980,7 +1012,7 @@ impl Engine {
                 ((self.site_elevation_m() + self.camera.pos[1]) / 1000.0) as f32,
                 p.f32(self.ep.airglow),
                 sky.moon_albedo as f32,
-                0.0,
+                if self.drop_history || self.settle_eye { 1.0 } else { 0.0 },
             ],
             star_x: v4(sky.celestial_to_local.x_axis, 0.0),
             star_y: v4(sky.celestial_to_local.y_axis, 0.0),
@@ -1041,6 +1073,16 @@ impl Engine {
             scale: 1.0,
             lean: glam::DVec2::ZERO,
         }];
+        for (slot, corner) in self.nearfield.ready() {
+            inst.push(DrawInstance {
+                mesh: MeshKey::Tile(slot as u32),
+                material: crate::worldgen::MAT_SAND,
+                pos: corner - cam,
+                yaw: 0.0,
+                scale: 1.0,
+                lean: glam::DVec2::ZERO,
+            });
+        }
         for (id, o) in self.scene.objects.iter() {
             inst.push(DrawInstance {
                 mesh: renderer::mesh_for(o.kind, o.variant),

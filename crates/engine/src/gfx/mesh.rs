@@ -42,7 +42,8 @@ impl Mesh {
 
 /// The generated ground patch around the site, one vertex per sample.
 pub fn ground(seed: u64) -> Mesh {
-    let p = &worldgen::world(seed).patch;
+    // The dressed ground (W2), the same heights the player walks on.
+    let p = &worldgen::world(seed).ground;
     let n = p.n as i64;
     let half = p.half_extent();
     let step = p.spacing;

@@ -34,7 +34,7 @@ ADDR = ("127.0.0.1", PORT)
 
 # Probe pass lines that are expected to fail until the named milestone lands. They are measured and
 # reported every run but do not fail it. Remove an entry when its milestone claims the pass line.
-TRACKED = {"shimmer": "R2", "grain": "R1/R2", "delta_e": "R3"}
+TRACKED = {"grain": "R2 shade denoise", "delta_e": "R3"}
 
 # Fixed views, as offsets from the spawn point (x, z) with yaw and pitch in degrees, and times of day.
 VIEWS = [
@@ -161,6 +161,10 @@ def main():
                                             "p99_ratio": d["p99_ratio_to_bound"], "pass": d["pass"]})
                 if tname in ("noon", "dusk") or (QUICK and tname == "noon"):
                     L.call("reference.build", frames=64 if QUICK else 256)
+                    # Restart the frame's history so it shares no samples with the reference, then
+                    # let it converge: otherwise the comparison flatters the frame.
+                    L.call("eye.settle")
+                    time.sleep(6)
                     de = L.call("probe.run", name="delta_e")
                     sh = L.call("probe.run", name="shimmer")
                     gr = L.call("probe.run", name="grain")
@@ -218,7 +222,7 @@ def main():
     md += [f"| {c['case']} | {c['fps']} | {c['frames_over_50ms']} | {c['gpu_p99_ms']} |" for c in results["budget"]]
     md += ["", "## Darkness (I5)", "", "| Case | violations | p99 L/bound |", "| --- | --- | --- |"]
     md += [f"| {c['case']} | {int(c['violations'])} | {c['p99_ratio']} |" for c in results["darkness"]]
-    md += ["", "## Appearance", "", "| Case | ΔE mean | ΔE p95 | lum ratio | shimmer p95 | grain rms (1,2,4,8 px) |", "| --- | --- | --- | --- | --- | --- |"]
+    md += ["", "## Appearance", "", "| Case | ΔE mean | ΔE p95 | lum ratio | shimmer p95 | grain rms (1,2,4 px) |", "| --- | --- | --- | --- | --- | --- |"]
     md += [f"| {a['case']} | {a['delta_e']['mean']} | {a['delta_e']['p95']} | {a['delta_e']['luminance_ratio']} | {a['shimmer']['p95']} | {a['grain']['rms']} |" for a in results["appearance"]]
     md += ["", "Tracked (measured, not gating yet): " + ", ".join(f"{p} until {m['milestone']}" for p, m in tracked.items()), ""]
     d = results["determinism"]

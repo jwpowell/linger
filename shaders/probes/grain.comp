@@ -1,50 +1,88 @@
 #version 460
-// Shadow grain spectrum. Irradiance E = L·π/albedo should be smooth across one surface; noise in
-// it is sampling grain. For each band s in 1, 2, 4, 8 px this measures log E at a pixel minus the
-// mean of its four neighbours s px away, using only neighbours on the same surface (normal and
-// depth agree) and, when param 0 is above zero, only pixels with E below it (shadow).
+// Shadow grain: sampling noise in shadowed surfaces, measured against the supersampled reference
+// (build it first with reference.build, camera still). For each shadow pixel (irradiance below
+// param 0, away from silhouettes) the deviation is log L(frame) - log L(reference); noise is its spread, and the 2 and 4 px
+// bands spread the block means, which shows the grain's size. Real structure (penumbrae, material
+// edges, bounce gradients) is in both images, so it cancels; an earlier version of this probe
+// compared each pixel with its neighbours and counted that structure as grain. The reference's
+// own sampling variance (from its second moment) is subtracted, so a short reference does not
+// read as grain in the frame.
 // params: 0 shadow ceiling (lux, 0 = everywhere).
-// a = sum of squared deviations per band, b = samples per band. Histogram: |band 1| in 0.001 steps.
-// Kernel image: deviations for the four bands.
+// a = (sum d² - ref var, sum 2 px block-mean² - ref var, same for 4 px, sum d), b = (n, n2, n4, n).
+// Histogram: |d| in 0.001 steps. Kernel image: (d, 2 px block mean, 4 px block mean, 1 if counted).
 #include "probes/kernel.glsl"
 
-bool log_e(ivec2 q, vec3 n0, float d0, float emax, out float le) {
-    le = 0.0;
+bool dev_at(ivec2 q, float emax, out float d, out float vr) {
+    d = 0.0;
+    vr = 0.0;
     if (!kinside(q)) return false;
     vec4 nn = imageLoad(img_normal, q);
-    if (nn.w <= 0.0 || dot(nn.xyz, n0) < 0.9) return false;
-    float d = imageLoad(img_depth, q).r;
-    if (abs(d - d0) > 0.05 * d0) return false;
-    float e = dot(imageLoad(img_radiance, q).rgb, LUMA) * PI / nn.w;
-    if (e <= 1e-4 || (emax > 0.0 && e > emax)) return false;
-    le = log(e);
+    if (nn.w <= 0.0) return false;
+    // Surface interiors only: at a silhouette the frame and the reference mix different surfaces
+    // in different proportions until both converge, which is edge antialiasing, not grain.
+    float z = imageLoad(img_depth, q).r;
+    for (int j = -1; j <= 1; j++)
+        for (int i = -1; i <= 1; i++) {
+            float zn = imageLoad(img_depth, clamp(q + ivec2(i, j), ivec2(0), imageSize(img_depth) - 1)).r;
+            if (abs(zn - z) > 0.05 * z) return false;
+        }
+    float y = dot(imageLoad(img_radiance, q).rgb, LUMA);
+    vec4 ref = imageLoad(img_reference, q);
+    float yr = dot(ref.rgb, LUMA);
+    float e = yr * PI / nn.w; // by the reference, so noise does not pick which pixels count
+    if (y <= 1e-12 || yr <= 1e-12 || (emax > 0.0 && e > emax)) return false;
+    d = log(y) - log(yr);
+    // Variance of the reference's own log mean over its samples (delta method).
+    float n = max(F.reference.z, 1.0);
+    vr = max(ref.a - yr * yr, 0.0) / (n * yr * yr);
     return true;
+}
+
+float block(ivec2 px, int s, float emax, out bool ok, out float vr) {
+    // Mean deviation over the s x s block that starts at px (only for block-aligned pixels).
+    float sum = 0.0, vsum = 0.0;
+    int n = 0;
+    for (int j = 0; j < s; j++)
+        for (int i = 0; i < s; i++) {
+            float d, vr;
+            if (dev_at(px + ivec2(i, j), emax, d, vr)) {
+                sum += d;
+                vsum += vr;
+                n++;
+            }
+        }
+    ok = n == s * s;
+    // The reference noise of a block mean, assuming pixel noise is independent.
+    vr = ok ? vsum / float(n * n) : 0.0;
+    return ok ? sum / float(n) : 0.0;
 }
 
 void main() {
     ivec2 px = ivec2(gl_GlobalInvocationID.xy);
     vec4 a = vec4(0), b = vec4(0);
+    vec4 img = vec4(0);
     if (kinside(px)) {
-        vec4 dev = vec4(0);
-        vec4 nn = imageLoad(img_normal, px);
-        float d0 = imageLoad(img_depth, px).r;
         float emax = kparam(0);
-        float l0;
-        if (nn.w > 0.0 && log_e(px, nn.xyz, d0, emax, l0)) {
-            for (int k = 0; k < 4; k++) {
-                int s = 1 << k;
-                float l1, l2, l3, l4;
-                if (log_e(px + ivec2(s, 0), nn.xyz, d0, emax, l1) && log_e(px - ivec2(s, 0), nn.xyz, d0, emax, l2)
-                    && log_e(px + ivec2(0, s), nn.xyz, d0, emax, l3) && log_e(px - ivec2(0, s), nn.xyz, d0, emax, l4)) {
-                    float v = l0 - 0.25 * (l1 + l2 + l3 + l4);
-                    dev[k] = v;
-                    a[k] = v * v;
-                    b[k] = 1.0;
-                }
-            }
-            if (b.x > 0.0) kbin(abs(dev.x), 1000.0);
+        float d, vr;
+        if (dev_at(px, emax, d, vr)) {
+            a.x = d * d - vr;
+            a.w = d;
+            b.x = 1.0;
+            b.w = 1.0;
+            img.x = d;
+            img.w = 1.0;
+            kbin(abs(d), 1000.0);
         }
-        imageStore(img_kernel, px, dev);
+        bool ok;
+        if (px.x % 2 == 0 && px.y % 2 == 0) {
+            float m = block(px, 2, emax, ok, vr);
+            if (ok) { a.y = m * m - vr; b.y = 1.0; img.y = m; }
+        }
+        if (px.x % 4 == 0 && px.y % 4 == 0) {
+            float m = block(px, 4, emax, ok, vr);
+            if (ok) { a.z = m * m - vr; b.z = 1.0; img.z = m; }
+        }
+        imageStore(img_kernel, px, img);
     }
     kreduce(a, b);
 }

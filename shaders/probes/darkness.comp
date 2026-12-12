@@ -3,7 +3,8 @@
 // with max albedo a, the radiance in any channel is at most a/π times the most illuminance the
 // sources could deliver there: the sun and moon above the air, π times the brightest sky radiance
 // (from the sky-view pass, plus airglow at its horizon peak), the stars, and every lamp at its
-// distance with no occlusion. Sky pixels may be no brighter than that sky plus the sun's disc,
+// distance with no occlusion. Interreflection can add at most a geometric series of the brightest
+// material's albedo on top (1 / (1 - a_max)), since every bounce still starts at a source. Sky pixels may be no brighter than that sky plus the sun's disc,
 // the moon's disc and the brightest star's peak.
 // params: 0 relative tolerance.
 // a = (violations, pixels checked, sum of excess ratio over violators, 0). Histogram: L/bound in
@@ -33,9 +34,20 @@ void main() {
                 float r = lights[i].pos_radius.w;
                 e += lights[i].intensity.rgb / max(dot(to, to), r * r);
             }
+            float amax_scene = 0.0;
+            for (int i = 0; i < materials.length(); i++) amax_scene = max(amax_scene, max3(materials[i].rgb));
+            e /= max(1.0 - amax_scene, 0.05);
             // Blowing sand can scatter more than the surface reflects (forward peak, wind.rs).
             float medium = F.wind.z > 0.0 ? max3(SAND_ALBEDO) * hg(1.0, SAND_G) : 0.0;
-            bound = max(nn.w / PI, medium) * max3(e);
+            // Jitter and reprojection blend sub-pixel neighbours (accumulate.comp), so a pixel can
+            // carry radiance from a brighter neighbour's albedo. Bound by the 3x3 maximum (I5 audit).
+            float amax = nn.w;
+            for (int dy = -1; dy <= 1; dy++)
+                for (int dx = -1; dx <= 1; dx++) {
+                    ivec2 q = clamp(px + ivec2(dx, dy), ivec2(0), imageSize(img_normal) - 1);
+                    amax = max(amax, imageLoad(img_normal, q).w);
+                }
+            bound = max(amax / PI, medium) * max3(e);
         }
         bound *= 1.0 + kparam(0);
         float ratio = lmax / max(bound, 1e-30);

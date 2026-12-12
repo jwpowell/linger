@@ -31,6 +31,8 @@ pub enum MeshKey {
     Cube,
     Shrub,
     Stick,
+    /// A near-field ground tile in slot n (nearfield.rs).
+    Tile(u32),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -252,10 +254,14 @@ pub struct Targets {
     motion: Image,
     reference: Image,
     kimg: Image,
+    accum: [Image; 2],
+    geo: [Image; 2],
 }
 
 impl Targets {
-    fn all(&mut self) -> [&mut Image; 8] {
+    fn all(&mut self) -> [&mut Image; 12] {
+        let [a0, a1] = &mut self.accum;
+        let [g0, g1] = &mut self.geo;
         [
             &mut self.radiance,
             &mut self.depth,
@@ -265,6 +271,10 @@ impl Targets {
             &mut self.motion,
             &mut self.reference,
             &mut self.kimg,
+            a0,
+            a1,
+            g0,
+            g1,
         ]
     }
 }
@@ -286,6 +296,8 @@ pub struct Renderer {
     star_cells: Buffer,
     pub star_stats: StarStats,
     blas: HashMap<MeshKey, Blas>,
+    /// Near-field tile storage: first vertex of slot 0, the shared index block, triangles per tile.
+    tiles: (u32, u32, u32),
     slots: Vec<Slot>,
     targets: Option<Targets>,
     pub swap: Option<SwapTarget>,
@@ -298,13 +310,14 @@ impl Renderer {
     pub fn new(ctx: Ctx, seed: u64, extent: vk::Extent2D, vsync: bool) -> Result<Self> {
         let d = &ctx.device;
         let stage = vk::ShaderStageFlags::COMPUTE;
-        let b = |i: u32, t: vk::DescriptorType| {
+        let bn = |i: u32, t: vk::DescriptorType, n: u32| {
             vk::DescriptorSetLayoutBinding::default()
                 .binding(i)
                 .descriptor_type(t)
-                .descriptor_count(1)
+                .descriptor_count(n)
                 .stage_flags(stage)
         };
+        let b = |i: u32, t: vk::DescriptorType| bn(i, t, 1);
         use vk::DescriptorType as T;
         let bindings = [
             b(0, T::ACCELERATION_STRUCTURE_KHR),
@@ -331,6 +344,8 @@ impl Renderer {
             b(21, T::STORAGE_IMAGE),
             b(22, T::STORAGE_BUFFER),
             b(23, T::STORAGE_BUFFER),
+            bn(24, T::STORAGE_IMAGE, 2),
+            bn(25, T::STORAGE_IMAGE, 2),
         ];
         let set_layout = unsafe {
             d.create_descriptor_set_layout(&vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings), None)?
@@ -346,7 +361,7 @@ impl Renderer {
         let n = FRAMES_IN_FLIGHT as u32;
         let sizes = [
             vk::DescriptorPoolSize { ty: T::ACCELERATION_STRUCTURE_KHR, descriptor_count: n },
-            vk::DescriptorPoolSize { ty: T::STORAGE_IMAGE, descriptor_count: 11 * n },
+            vk::DescriptorPoolSize { ty: T::STORAGE_IMAGE, descriptor_count: 15 * n },
             vk::DescriptorPoolSize { ty: T::STORAGE_BUFFER, descriptor_count: 11 * n },
             vk::DescriptorPoolSize { ty: T::UNIFORM_BUFFER, descriptor_count: n },
         ];
@@ -362,8 +377,11 @@ impl Renderer {
         meshes.push((MeshKey::Cube, mesh::cube()));
         meshes.push((MeshKey::Shrub, mesh::shrub(seed)));
         meshes.push((MeshKey::Stick, mesh::stick()));
-        let nv: usize = meshes.iter().map(|m| m.1.vertices.len()).sum();
-        let ni: usize = meshes.iter().map(|m| m.1.indices.len()).sum();
+        // Room for the near-field tiles after the fixed meshes; they share one index pattern.
+        let tile_idx = crate::nearfield::tile_indices();
+        let nv: usize = meshes.iter().map(|m| m.1.vertices.len()).sum::<usize>()
+            + crate::nearfield::SLOTS * crate::nearfield::TILE_VERTS;
+        let ni: usize = meshes.iter().map(|m| m.1.indices.len()).sum::<usize>() + tile_idx.len();
         let geo_usage = vk::BufferUsageFlags::STORAGE_BUFFER
             | vk::BufferUsageFlags::ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_KHR;
         let mut vertices =
@@ -378,6 +396,8 @@ impl Renderer {
             vo += m.vertices.len();
             io += m.indices.len();
         }
+        indices.write(io * 4, &tile_idx);
+        let tiles = (vo as u32, io as u32, tile_idx.len() as u32 / 3);
 
         let mut materials = ctx.create_buffer(
             (worldgen::MATERIALS.len() * 16) as u64,
@@ -458,6 +478,7 @@ impl Renderer {
             star_cells,
             star_stats,
             blas: HashMap::new(),
+            tiles,
             slots: Vec::new(),
             targets: None,
             swap: None,
@@ -475,6 +496,28 @@ impl Renderer {
         }
         r.resize(extent)?;
         Ok(r)
+    }
+
+    /// Replace a material's albedo (keeps its roughness).
+    pub fn set_albedo(&mut self, id: u32, rgb: [f32; 3]) {
+        let m = worldgen::MATERIALS[id as usize];
+        self.materials.write(id as usize * 16, &[[rgb[0], rgb[1], rgb[2], m.2]]);
+    }
+
+    /// Put a near-field tile's vertices in its slot and build its BLAS. Waits for the GPU, since
+    /// frames in flight may still read the slot's old tile.
+    pub fn upload_tile(&mut self, slot: usize, verts: &[Vertex]) -> Result<()> {
+        unsafe { self.ctx.device.device_wait_idle()? };
+        let (v0, i0, ntri) = self.tiles;
+        let vo = v0 + (slot * crate::nearfield::TILE_VERTS) as u32;
+        self.vertices.write(vo as usize * size_of::<Vertex>(), verts);
+        if let Some(mut old) = self.blas.remove(&MeshKey::Tile(slot as u32)) {
+            unsafe { self.ctx.accel.destroy_acceleration_structure(old.accel, None) };
+            self.ctx.destroy_buffer(&mut old.buf);
+        }
+        let b = self.build_blas(vo, i0, verts.len() as u32, ntri)?;
+        self.blas.insert(MeshKey::Tile(slot as u32), b);
+        Ok(())
     }
 
     fn build_blas(&self, vtx_off: u32, idx_off: u32, nvtx: u32, ntri: u32) -> Result<Blas> {
@@ -686,6 +729,12 @@ impl Renderer {
         let (i15, i16, i17, i18) = (img(&t.history), img(&t.motion), img(&t.reference), img(&t.kimg));
         let (i19, i20, i21) = (img(&self.luts[0]), img(&self.luts[1]), img(&self.luts[2]));
         let (b22, b23) = (buf(&self.stars), buf(&self.star_cells));
+        let pair = |a: &[Image; 2]| {
+            [0, 1].map(|k| {
+                vk::DescriptorImageInfo::default().image_view(a[k].view).image_layout(vk::ImageLayout::GENERAL)
+            })
+        };
+        let (i24, i25) = (pair(&t.accum), pair(&t.geo));
         use vk::DescriptorType as T;
         let w = |b: u32| vk::WriteDescriptorSet::default().dst_set(s.set).dst_binding(b);
         let writes = [
@@ -713,6 +762,8 @@ impl Renderer {
             w(21).descriptor_type(T::STORAGE_IMAGE).image_info(&i21),
             w(22).descriptor_type(T::STORAGE_BUFFER).buffer_info(&b22),
             w(23).descriptor_type(T::STORAGE_BUFFER).buffer_info(&b23),
+            w(24).descriptor_type(T::STORAGE_IMAGE).image_info(&i24),
+            w(25).descriptor_type(T::STORAGE_IMAGE).image_info(&i25),
         ];
         unsafe { self.ctx.device.update_descriptor_sets(&writes, &[]) };
     }
@@ -738,6 +789,14 @@ impl Renderer {
             motion: self.ctx.create_image(extent, vk::Format::R16G16B16A16_SFLOAT, u, "motion")?,
             reference: self.ctx.create_image(extent, vk::Format::R32G32B32A32_SFLOAT, u, "reference")?,
             kimg: self.ctx.create_image(extent, vk::Format::R32G32B32A32_SFLOAT, u, "kernel image")?,
+            accum: [
+                self.ctx.create_image(extent, vk::Format::R32G32B32A32_SFLOAT, u, "accum 0")?,
+                self.ctx.create_image(extent, vk::Format::R32G32B32A32_SFLOAT, u, "accum 1")?,
+            ],
+            geo: [
+                self.ctx.create_image(extent, vk::Format::R32G32B32A32_SFLOAT, u, "geo 0")?,
+                self.ctx.create_image(extent, vk::Format::R32G32B32A32_SFLOAT, u, "geo 1")?,
+            ],
         };
         let mut t = t;
         let imgs: Vec<vk::Image> = t.all().iter().map(|i| i.image).collect();
@@ -1086,6 +1145,10 @@ impl Renderer {
         barrier(&d, cmd, P::COMPUTE_SHADER, rw, P::COMPUTE_SHADER, rw);
         dispatch("render", w.div_ceil(8), h.div_ceil(8), &[0; 8])?;
         barrier(&d, cmd, P::COMPUTE_SHADER, rw, P::COMPUTE_SHADER, rw);
+        dispatch("accumulate", w.div_ceil(8), h.div_ceil(8), &[0; 8])?;
+        barrier(&d, cmd, P::COMPUTE_SHADER, rw, P::COMPUTE_SHADER, rw);
+        dispatch("accumulate", w.div_ceil(8), h.div_ceil(8), &[1, 0, 0, 0, 0, 0, 0, 0])?;
+        barrier(&d, cmd, P::COMPUTE_SHADER, rw, P::COMPUTE_SHADER, rw);
         unsafe { d.cmd_write_timestamp2(cmd, P::COMPUTE_SHADER, s.queries, 2) };
         dispatch("adapt", 1, 1, &[0; 8])?;
         barrier(&d, cmd, P::COMPUTE_SHADER, rw, P::COMPUTE_SHADER, rw);
@@ -1258,7 +1321,7 @@ impl Renderer {
             let matrix =
                 [c[0][0], c[1][0], c[2][0], p.x, c[0][1], c[1][1], c[2][1], p.y, c[0][2], c[1][2], c[2][2], p.z];
             // Flag 1: the mesh carries a material per vertex (the dressed ground).
-            let flags = if inst.mesh == MeshKey::Ground { 1 } else { 0 };
+            let flags = if matches!(inst.mesh, MeshKey::Ground | MeshKey::Tile(_)) { 1 } else { 0 };
             table.push([b.vtx_off, b.idx_off, inst.material, flags]);
             tl.push(vk::AccelerationStructureInstanceKHR {
                 transform: vk::TransformMatrixKHR { matrix },

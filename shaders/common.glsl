@@ -33,8 +33,8 @@ layout(std140, set = 0, binding = 9) uniform Frame {
     vec4 prev_up;
     vec4 prev_fwd;
     vec4 cam_delta;   // xyz: camera position now minus last frame (m)
-    vec4 reference;   // xy: sub-pixel jitter, z: sample index, w: 1 while accumulating
-    vec4 atmo;        // camera altitude (km), airglow zenith luminance (cd/m²), moon geometric albedo, 0
+    vec4 reference;   // xy: sub-pixel jitter, z: sample index (after a build: its sample count), w: 1 while accumulating
+    vec4 atmo;        // camera altitude (km), airglow zenith luminance (cd/m²), moon geometric albedo, 1 to drop temporal history
     vec4 star_x;      // rows of the local-to-celestial rotation, for the stars
     vec4 star_y;
     vec4 star_z;
@@ -82,6 +82,10 @@ struct Star { vec4 dir_lux; vec4 color; };
 layout(std430, set = 0, binding = 22) readonly buffer Stars { Star stars[]; };
 // 6*16*16 + 1 offsets into this same array, then the star indices of each cell.
 layout(std430, set = 0, binding = 23) readonly buffer StarCells { uint star_cells[]; };
+// Temporal accumulation (R2): radiance and sample count, and the geometry it was gathered on
+// (normal, view distance), in two pairs swapped each frame by the frame index's parity.
+layout(set = 0, binding = 24, rgba32f) uniform image2D img_accum[2];
+layout(set = 0, binding = 25, rgba32f) uniform image2D img_geo[2];
 
 layout(push_constant) uniform PC { uvec4 a; uvec4 b; } pc;
 
@@ -147,11 +151,99 @@ void illuminance(vec3 p, vec3 n, inout uint s, uint sky_samples, out vec3 e_sun,
     }
 }
 
+// Closest surface along a ray: distance, shading normal (facing the ray) and albedo.
+bool trace_surface(vec3 o, vec3 d, float tmin, float tmax, out float t, out vec3 n, out vec3 albedo) {
+    rayQueryEXT q;
+    rayQueryInitializeEXT(q, tlas, gl_RayFlagsOpaqueEXT, 0xff, o, tmin, d, tmax);
+    while (rayQueryProceedEXT(q)) {}
+    t = 0.0;
+    n = vec3(0, 1, 0);
+    albedo = vec3(0);
+    if (rayQueryGetIntersectionTypeEXT(q, true) != gl_RayQueryCommittedIntersectionTriangleEXT) return false;
+    t = rayQueryGetIntersectionTEXT(q, true);
+    uvec4 inst = instances[rayQueryGetIntersectionInstanceCustomIndexEXT(q, true)];
+    uint prim = uint(rayQueryGetIntersectionPrimitiveIndexEXT(q, true));
+    vec2 bc = rayQueryGetIntersectionBarycentricsEXT(q, true);
+    mat4x3 o2w = rayQueryGetIntersectionObjectToWorldEXT(q, true);
+    uint i0 = indices[inst.y + prim * 3u], i1 = indices[inst.y + prim * 3u + 1u], i2 = indices[inst.y + prim * 3u + 2u];
+    vec3 w = vec3(1.0 - bc.x - bc.y, bc.x, bc.y);
+    vec3 no = vertices[inst.x + i0].nrm.xyz * w.x + vertices[inst.x + i1].nrm.xyz * w.y + vertices[inst.x + i2].nrm.xyz * w.z;
+    n = normalize(mat3(o2w) * no);
+    if (dot(n, d) > 0.0) n = -n;
+    albedo = materials[inst.z].rgb;
+    if ((inst.w & 1u) != 0u) {
+        // Per-vertex material (the dressed ground): blend the three corners' albedos.
+        albedo = materials[uint(vertices[inst.x + i0].nrm.w)].rgb * w.x
+               + materials[uint(vertices[inst.x + i1].nrm.w)].rgb * w.y
+               + materials[uint(vertices[inst.x + i2].nrm.w)].rgb * w.z;
+    }
+    return true;
+}
+
+// Direct illuminance from the sun, moon, lamps and stars only (no sky dome): what lights a surface
+// that a bounce ray finds.
+vec3 direct_illuminance(vec3 p, vec3 n) {
+    vec3 o = p + n * 2e-3;
+    float r = cam_r();
+    vec3 e = vec3(F.stars_info.x * 0.5 * (1.0 + n.y)) * transmittance(r, 0.5);
+    float ndl = dot(n, F.sun_dir.xyz);
+    if (ndl > 0.0 && F.sun_dir.w > 0.0 && visible(o, F.sun_dir.xyz, 1e5))
+        e += sun_toa() * transmittance(r, F.sun_dir.y) * ndl;
+    float ndm = dot(n, F.moon_dir.xyz);
+    if (ndm > 0.0 && F.moon_dir.w > 0.0 && visible(o, F.moon_dir.xyz, 1e5))
+        e += moon_toa() * transmittance(r, F.moon_dir.y) * ndm;
+    for (uint i = 0u; i < F.ints.z; i++) {
+        vec3 to = lights[i].pos_radius.xyz - p;
+        float d2 = dot(to, to);
+        vec3 l = to * inversesqrt(d2);
+        float c = dot(n, l);
+        if (c > 0.0 && visible(o, l, sqrt(d2) - lights[i].pos_radius.w))
+            e += lights[i].intensity.rgb * c / d2;
+    }
+    return e;
+}
+
+// Indirect illuminance at p: the sky dome where a cosine-weighted ray escapes, and where it meets a
+// surface, the light that surface reflects (one bounce of sun, moon, lamps and stars; R2). Light
+// still comes only from registered sources (I5): this is their light arriving a second way.
+vec3 indirect_illuminance(vec3 p, vec3 n, inout uint s, uint samples) {
+    vec3 o = p + n * 2e-3;
+    vec3 e = vec3(0);
+    for (uint i = 0u; i < samples; i++) {
+        vec3 d = cosine_dir(n, s);
+        float t;
+        vec3 n2, a2;
+        if (trace_surface(o, d, 1e-3, 1e4, t, n2, a2)) {
+            e += a2 / PI * direct_illuminance(o + d * t, n2);
+        } else {
+            e += sky_radiance(d);
+        }
+    }
+    return samples > 0u ? e * (PI / float(samples)) : e;
+}
+
 // Camera ray through a (possibly fractional) pixel position.
 vec3 camera_ray(vec2 pixel) {
     vec2 uv = pixel * F.res.zw * 2.0 - 1.0;
     float th = F.cam_right.w;
     return normalize(F.cam_fwd.xyz + uv.x * th * F.cam_up.w * F.cam_right.xyz - uv.y * th * F.cam_up.xyz);
+}
+
+float halton(uint i, uint b) {
+    float f = 1.0, r = 0.0;
+    while (i > 0u) {
+        f /= float(b);
+        r += f * float(i % b);
+        i /= b;
+    }
+    return r;
+}
+
+// This frame's sub-pixel sample offset: Halton (2, 3) over 16 frames, or the reference's own (R2).
+vec2 frame_jitter() {
+    if (F.reference.w > 0.5) return F.reference.xy;
+    uint k = (F.ints.x % 16u) + 1u;
+    return vec2(halton(k, 2u), halton(k, 3u)) - 0.5;
 }
 
 // Where a camera-relative point (or a direction, when dir_only) was on screen last frame.

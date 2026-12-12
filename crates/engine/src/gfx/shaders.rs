@@ -13,7 +13,7 @@ use crossbeam_channel::{Receiver, Sender, unbounded};
 
 /// The compute pipelines the renderer builds. Each is one GLSL file in the shader directory.
 pub const PIPELINES: &[&str] =
-    &["sky_transmittance", "sky_multiscatter", "sky_view", "render", "adapt", "post", "capture", "probe"];
+    &["sky_transmittance", "sky_multiscatter", "sky_view", "render", "accumulate", "adapt", "post", "capture", "probe"];
 
 /// T3 measurement kernels live in this subdirectory; `probes/<name>.comp` becomes pipeline `kernel:<name>`.
 pub const KERNEL_DIR: &str = "probes";

@@ -160,15 +160,18 @@ pub fn summarize(run: &KernelRun) -> Value {
             })
         }
         "grain" => {
-            let rms: Vec<Value> = (0..4)
-                .map(|k| if p[4 + k] > 0.0 { json!(r4((p[k] / p[4 + k]).sqrt())) } else { Value::Null })
-                .collect();
-            let worst =
-                rms.iter().filter_map(Value::as_f64).fold(None, |m: Option<f64>, x| Some(m.map_or(x, |m| m.max(x))));
+            // Spread about the mean: a uniform offset (the sun moved during the reference) is not grain.
+            let n = p[4];
+            let mean = if n > 0.0 { p[3] / n } else { 0.0 };
+            let band = |k: usize| {
+                if p[4 + k] > 0.0 { Some(((p[k] / p[4 + k]) - mean * mean).max(0.0).sqrt()) } else { None }
+            };
+            let rms: Vec<Value> = (0..3).map(|k| band(k).map_or(Value::Null, |x| json!(r4(x)))).collect();
+            let worst = band(0);
             json!({
-                "metric": "rms of log irradiance minus its neighbours, per band",
-                "bands_px": [1, 2, 4, 8], "rms": rms,
-                "samples": [p[4], p[5], p[6], p[7]],
+                "metric": "rms of log radiance against the supersampled reference, shadowed surfaces, per block size",
+                "bands_px": [1, 2, 4], "rms": rms, "mean_log_ratio": r4(mean),
+                "samples": [p[4], p[5], p[6]],
                 "shadow_ceiling_lux": run.params[0],
                 "threshold_rms": GRAIN_RMS_MAX,
                 "pass": worst.is_some_and(|x| x <= GRAIN_RMS_MAX),
