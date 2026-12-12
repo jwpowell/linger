@@ -4,8 +4,8 @@ Updated 2026-12-12.
 
 ## Now
 
-T1 and T2 are done and verified. The next tooling milestones are T3 (hot shaders and compute on frames: probe kernels) and T4 (playtest kit).
-F1 (engine choice write-up, ray-traced pass on the reference GPU) is mostly in place as T1 scaffolding.
+T1, T2 and T3 are done and verified. Next is T4 (playtest kit), then the tracks that lead to PG1: F2, W1, R1, the sky part of W5, W2, G4, A1 and R2.
+The T3 probes already show the renderer's main gap for PG1: sky light at 4 rays per pixel with no temporal accumulation shimmers (p95 0.33 against a 0.02 threshold) and is grainy in shadow (rms 0.22 against 0.02). R1 and R2 must fix that.
 
 ## Milestones
 
@@ -13,14 +13,15 @@ F1 (engine choice write-up, ray-traced pass on the reference GPU) is mostly in p
 | --- | --- | --- | --- |
 | T1 | Live link and change log | done 2026-12-12 | `scripts/check-live.sh` at 2560x1440 on the RX 9070 XT. Param, scene, light and time changes were on screen in 15 to 16 ms, and a shader file edit in 282 ms (B14: under 2 s). Replay matched 126 of 126 captured frames and 6 of 6 state checkpoints bit for bit, across a shader hot reload and a Luau script. |
 | T2 | Telemetry | done 2026-12-12 | Idle live-link cost was 0.015 ms p99 and 0.039 ms max per frame (B13: under 0.5 ms). A 120-frame full-resolution clip held 60 fps, with a 16.7 ms maximum frame interval and no frame over 50 ms (B1). Frames and clips work from the final, radiance, depth and normal buffers; light probes, pixel probes, CPU and GPU timings and state hashes also work. |
-| T3 | Hot shaders and compute on frames | partly done | Shader hot reload is done. Still to do: loading arbitrary probe kernels, plus the shimmer, shadow-grain, ΔE and darkness-audit probes. |
+| T3 | Hot shaders and compute on frames | done 2026-12-12 | `scripts/check-live.sh`: all four starter probes run live at 1440p and report (`probe.run name=shimmer|grain|delta_e|darkness`). Readings at dusk with a lamp: darkness audit clean (0 of 3.7 M pixels over bound); shimmer p95 0.33; grain rms 0.21 to 0.22 in all bands; ΔE mean 1.10, p95 3.6, luminance ratio 0.999 against a 128-frame reference. Motion vectors verified: with sky noise off, shimmer p95 stays at 0.0005 while turning and walking. Replay still matches 126/126 captures and 7/7 states, including a reference build. Thresholds and design in docs/decisions/0003. |
 | T4 | Playtest kit | not started | |
 | T5 | Workbench framework | not started | |
 | F1 | Engine skeleton | mostly done | Frame loop, camera-relative f64 positions, ray query on the reference GPU, live link attached, and the stack written up in docs/decisions/0001. |
 
 ## What exists
 
-- A live link with 38 methods (`lingerctl help`): params, scene directives (rocks, boxes, shrubs, lights, time, weather), views, overlay management, shader status and reload, frames, clips, timings, probes, hashes, Luau scripts, and quit.
+- Measurement kernels in `shaders/probes/` (hot reloaded; a new file is a new probe), a supersampled reference (`reference.build`), and motion, history and kernel-output buffers that `frame` can capture.
+- A live link with 41 methods (`lingerctl help`): params, scene directives (rocks, boxes, shrubs, lights, time, weather), views, overlay management, shader status and reload, frames, clips, timings, probes, hashes, Luau scripts, and quit.
 - A session log in `sessions/<time>/`. It holds every change with its frame and tick, the frame schedule, the SPIR-V of each pipeline swap, script sources, capture hashes, and state checkpoints every 300 frames. `linger --replay` verifies all of them.
 - A renderer that ray-traces visibility, sun shadows, sky light (noisy, with no denoiser yet) and point lamps, in lux and cd/m². It has a placeholder eye adaptation and display mapping.
 

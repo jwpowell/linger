@@ -171,12 +171,26 @@ fn encode(j: &WorkerJob) -> Value {
                     write_png(p, w, h, png::ColorType::Rgb, &rgb)?;
                 }
             }
-            Source::Radiance => {
+            Source::Radiance | Source::Reference => {
                 let f = floats(&j.data);
                 let lum: Vec<f32> = f.chunks_exact(4).map(|c| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]).collect();
                 out["luminance_cd_m2"] = stats(&lum);
                 if j.inline {
                     out["radiance"] = json!(f.chunks_exact(4).map(|c| [c[0], c[1], c[2]]).collect::<Vec<_>>());
+                }
+                if let Some(p) = &j.path {
+                    let rgb: Vec<f32> = f.chunks_exact(4).flat_map(|c| [c[0], c[1], c[2]]).collect();
+                    write_pfm(p, w, h, 3, &rgb)?;
+                }
+            }
+            Source::Kernel | Source::Motion => {
+                let f = floats(&j.data);
+                let channels: Vec<Value> = (0..4)
+                    .map(|c| stats(&f.chunks_exact(4).map(|p| p[c]).filter(|x| x.is_finite()).collect::<Vec<_>>()))
+                    .collect();
+                out["channels"] = json!(channels);
+                if j.inline {
+                    out["values"] = json!(f.chunks_exact(4).map(|c| [c[0], c[1], c[2], c[3]]).collect::<Vec<_>>());
                 }
                 if let Some(p) = &j.path {
                     let rgb: Vec<f32> = f.chunks_exact(4).flat_map(|c| [c[0], c[1], c[2]]).collect();

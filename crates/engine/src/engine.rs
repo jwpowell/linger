@@ -8,7 +8,7 @@
 //! Every change is logged by frame (and tick), together with the tick each frame rendered at,
 //! so a replay reproduces the same frames.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -21,12 +21,13 @@ use serde_json::{Value, json};
 use crate::env::{self, EnvParams, TICK_DT};
 use crate::gfx::ctx::Ctx;
 use crate::gfx::renderer::{
-    self, CaptureJob, DrawInstance, DrawLight, FrameUniforms, MeshKey, ProbeJob, Renderer, Source,
+    self, CaptureJob, DrawInstance, DrawLight, FrameUniforms, KernelJob, MeshKey, ProbeJob, Renderer, Source,
 };
 use crate::gfx::shaders::{self, ShaderWatcher};
 use crate::hash::{self, StableHasher};
 use crate::params::{PValue, ParamId, Params};
 use crate::player::{Camera, Input, PlayerParams};
+use crate::probes::{self, KernelRun};
 use crate::scene::Scene;
 use crate::script::{Script, Slot};
 use crate::session::{CaptureRecord, Change, Header, Replay, SessionLog};
@@ -218,6 +219,20 @@ pub struct Engine {
     pub eye: [f32; 2],
     pub resize_to: Option<(u32, u32)>,
     pub last_sky: Option<env::Sky>,
+    pub kernel_runs: VecDeque<KernelRun>,
+    next_kernel: u64,
+    /// Last rendered frame's camera basis (right, up, forward) and position, for motion vectors.
+    prev_view: Option<[DVec3; 4]>,
+    pub reference: Option<ReferenceBuild>,
+    pub reference_reply: Option<(Reply, Instant)>,
+    /// Describes the last finished reference: when, where, how many samples.
+    pub reference_info: Value,
+}
+
+pub struct ReferenceBuild {
+    pub total: u32,
+    pub done: u32,
+    pub camera: Camera,
 }
 
 impl Engine {
@@ -248,8 +263,11 @@ impl Engine {
             }
         } else {
             let res = shaders::compile_all(&opts.shaders_dir, Instant::now(), None);
-            if let Some((name, e)) = res.errors.first() {
-                bail!("shader {name} failed to compile:\n{e}");
+            for (name, e) in &res.errors {
+                if !shaders::is_kernel(name) {
+                    bail!("shader {name} failed to compile:\n{e}");
+                }
+                log::warn!("measurement kernel {name} failed to compile; it is unavailable until fixed:\n{e}");
             }
             for c in res.compiled {
                 let p = Renderer::create_pipeline(&r.ctx.device, r.layout, &c.spirv)?;
@@ -354,6 +372,12 @@ impl Engine {
             eye: [0.0; 2],
             resize_to: None,
             last_sky: None,
+            kernel_runs: VecDeque::new(),
+            next_kernel: 1,
+            prev_view: None,
+            reference: None,
+            reference_reply: None,
+            reference_info: Value::Null,
         })
     }
 
@@ -409,7 +433,12 @@ impl Engine {
             }
             Change::Resize { width, height } => {
                 self.r.resize(vk::Extent2D { width: *width, height: *height })?;
+                self.reference_info = Value::Null;
                 json!({})
+            }
+            Change::Reference { frames } => {
+                self.reference = Some(ReferenceBuild { total: *frames, done: 0, camera: self.camera.clone() });
+                json!({"frames": frames})
             }
         })
     }
@@ -543,7 +572,31 @@ impl Engine {
         let pt = self.planet_time();
         let sky = env::sky(pt, self.params.f32(self.ep.latitude) as f64, &self.scene.weather);
         self.last_sky = Some(sky);
-        let u = self.uniforms(&sky, ticks);
+        let mut u = self.uniforms(&sky, ticks);
+        let view = [
+            DVec3::from_slice(&u.cam_right.map(f64::from)[..3]),
+            DVec3::from_slice(&u.cam_up.map(f64::from)[..3]),
+            DVec3::from_slice(&u.cam_fwd.map(f64::from)[..3]),
+            DVec3::from(self.camera.pos),
+        ];
+        let prev = self.prev_view.unwrap_or(view);
+        let v4 = |v: DVec3, w: f32| [v.x as f32, v.y as f32, v.z as f32, w];
+        u.prev_right = v4(prev[0], 0.0);
+        u.prev_up = v4(prev[1], 0.0);
+        u.prev_fwd = v4(prev[2], 0.0);
+        u.cam_delta = v4(view[3] - prev[3], 0.0);
+        let mut reference_done = None;
+        if let Some(rb) = &mut self.reference {
+            let j = probes::jitter(rb.done);
+            u.reference = [j[0], j[1], rb.done as f32, 1.0];
+            rb.done += 1;
+            if rb.done >= rb.total {
+                let moved = rb.camera != self.camera;
+                reference_done = Some(json!({"frames": rb.total, "finished_frame": f, "camera": rb.camera,
+                                             "camera_moved_while_building": moved}));
+            }
+        }
+        let (kernel, copy_history) = self.kernel_job();
         let (instances, lights) = self.draw_lists();
 
         // Capture jobs due this frame.
@@ -571,7 +624,20 @@ impl Engine {
         };
         let build_ms = ms(t_build);
         let t_render = Instant::now();
-        let ok = self.r.render(&u, &instances, &lights, &jobs, probe)?;
+        let ok = self.r.render(
+            &u,
+            &instances,
+            &lights,
+            renderer::Measure { captures: jobs, probe, kernel, copy_history },
+        )?;
+        self.prev_view = Some(view);
+        if let Some(info) = reference_done {
+            self.reference = None;
+            self.reference_info = info.clone();
+            if let Some((reply, received)) = self.reference_reply.take() {
+                self.deferred.push((reply, info, received));
+            }
+        }
         if !ok && self.r.swap.is_some() {
             let e = self.r.extent;
             self.r.resize(e)?;
@@ -644,6 +710,8 @@ impl Engine {
                 p.f32(rp.manual_ev),
                 if p.bool(rp.auto_exposure) { 1.0 } else { 0.0 },
             ],
+            // Motion and reference fields are filled in by render_and_finish.
+            ..Default::default()
         }
     }
 
@@ -695,6 +763,19 @@ impl Engine {
                 inline: t.inline,
             });
         }
+        if let Some(k) = d.kernel
+            && let Some(run) = self.kernel_runs.front_mut()
+            && run.id == k.id >> 16
+        {
+            run.results.push(k);
+            if run.results.len() as u32 >= run.frames {
+                let mut run = self.kernel_runs.pop_front().unwrap();
+                let v = probes::summarize(&run);
+                if let Some(r) = run.reply.take() {
+                    r.ok(v);
+                }
+            }
+        }
         for p in d.probes {
             if let Some(r) = self.probe_waiters.remove(&p.id) {
                 let readings: Vec<Value> = p
@@ -704,6 +785,78 @@ impl Engine {
                     .collect();
                 r.ok(json!({"frame": p.frame, "readings": readings}));
             }
+        }
+    }
+
+    /// The measurement kernel for this frame, and whether to keep last frame's radiance (T3).
+    fn kernel_job(&mut self) -> (Option<KernelJob>, bool) {
+        let Some(run) = self.kernel_runs.front_mut() else { return (None, false) };
+        let history = run.needs_history();
+        if run.warmup > 0 {
+            run.warmup -= 1;
+            return (None, history);
+        }
+        if run.issued >= run.frames {
+            return (None, false);
+        }
+        let Some(&pipeline) = self.r.pipelines.get(&format!("kernel:{}", run.name)) else {
+            let run = self.kernel_runs.pop_front().unwrap();
+            if let Some(r) = run.reply {
+                r.err(format!("kernel {} is no longer loaded (compile error?)", run.name));
+            }
+            return (None, false);
+        };
+        run.issued += 1;
+        (Some(KernelJob { id: (run.id << 16) | run.issued as u64, pipeline, params: run.params }), history)
+    }
+
+    /// Queue a measurement kernel run. On error the reply is handed back with the error.
+    pub fn start_kernel_run(&mut self, p: &Value, reply: Reply) -> Result<(), Box<(Reply, anyhow::Error)>> {
+        let r = (|| -> Result<KernelRun> {
+            let name = p.get("name").and_then(|v| v.as_str()).context("name is required")?.to_string();
+            if !self.r.pipelines.contains_key(&format!("kernel:{name}")) {
+                bail!("no kernel {name}: add shaders/probes/{name}.comp (probe.list shows the loaded ones)");
+            }
+            if self.replay.is_some() {
+                bail!("kernels do not run during replay");
+            }
+            let sun_lux = self.last_sky.map(|s| s.sun_lux as f32).unwrap_or(0.0);
+            let (mut params, frames) = probes::default_params(&name, self.eye[0], sun_lux);
+            probes::apply_params(&mut params, p.get("params").unwrap_or(&Value::Null))?;
+            let frames = p.get("frames").and_then(|v| v.as_u64()).map(|v| v as u32).unwrap_or(frames).clamp(1, 3600);
+            let id = self.next_kernel;
+            self.next_kernel += 1;
+            let mut context = json!({"eye_adapted_cd_m2": self.eye[0], "sun_lux": sun_lux,
+                                     "render.sky_samples": self.params.i32(self.rp.sky_samples)});
+            if name == "delta_e" {
+                if self.reference_info.is_null() {
+                    bail!("no reference yet: run reference.build first, with the camera still");
+                }
+                context["reference"] = self.reference_info.clone();
+                context["camera_matches_reference"] = json!(self.reference_info["camera"] == json!(self.camera));
+            }
+            let mut run = KernelRun {
+                id,
+                name,
+                params,
+                frames,
+                warmup: 0,
+                issued: 0,
+                results: Vec::new(),
+                reply: None,
+                extent: [self.r.extent.width, self.r.extent.height],
+                context,
+            };
+            run.warmup = if run.needs_history() { 1 } else { 0 };
+            Ok(run)
+        })();
+        match r {
+            Ok(mut run) => {
+                run.reply = Some(reply);
+                self.kernel_runs.push_back(run);
+                Ok(())
+            }
+            Err(e) => Err(Box::new((reply, e))),
         }
     }
 
@@ -727,7 +880,10 @@ impl Engine {
                 out: done.job.out,
                 hash: done.hash.clone(),
             };
-            if let Some(log) = &mut self.log {
+            // Kernel output is a measurement, not a rendered frame, and kernels are not replayed.
+            if let Some(log) = &mut self.log
+                && t.source != Source::Kernel
+            {
                 let _ = log.capture(&rec);
             }
             if let Some(rd) = &mut self.replay {

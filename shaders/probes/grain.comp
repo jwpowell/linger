@@ -1,0 +1,50 @@
+#version 460
+// Shadow grain spectrum. Irradiance E = L·π/albedo should be smooth across one surface; noise in
+// it is sampling grain. For each band s in 1, 2, 4, 8 px this measures log E at a pixel minus the
+// mean of its four neighbours s px away, using only neighbours on the same surface (normal and
+// depth agree) and, when param 0 is above zero, only pixels with E below it (shadow).
+// params: 0 shadow ceiling (lux, 0 = everywhere).
+// a = sum of squared deviations per band, b = samples per band. Histogram: |band 1| in 0.001 steps.
+// Kernel image: deviations for the four bands.
+#include "probes/kernel.glsl"
+
+bool log_e(ivec2 q, vec3 n0, float d0, float emax, out float le) {
+    le = 0.0;
+    if (!kinside(q)) return false;
+    vec4 nn = imageLoad(img_normal, q);
+    if (nn.w <= 0.0 || dot(nn.xyz, n0) < 0.9) return false;
+    float d = imageLoad(img_depth, q).r;
+    if (abs(d - d0) > 0.05 * d0) return false;
+    float e = dot(imageLoad(img_radiance, q).rgb, LUMA) * PI / nn.w;
+    if (e <= 1e-4 || (emax > 0.0 && e > emax)) return false;
+    le = log(e);
+    return true;
+}
+
+void main() {
+    ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+    vec4 a = vec4(0), b = vec4(0);
+    if (kinside(px)) {
+        vec4 dev = vec4(0);
+        vec4 nn = imageLoad(img_normal, px);
+        float d0 = imageLoad(img_depth, px).r;
+        float emax = kparam(0);
+        float l0;
+        if (nn.w > 0.0 && log_e(px, nn.xyz, d0, emax, l0)) {
+            for (int k = 0; k < 4; k++) {
+                int s = 1 << k;
+                float l1, l2, l3, l4;
+                if (log_e(px + ivec2(s, 0), nn.xyz, d0, emax, l1) && log_e(px - ivec2(s, 0), nn.xyz, d0, emax, l2)
+                    && log_e(px + ivec2(0, s), nn.xyz, d0, emax, l3) && log_e(px - ivec2(0, s), nn.xyz, d0, emax, l4)) {
+                    float v = l0 - 0.25 * (l1 + l2 + l3 + l4);
+                    dev[k] = v;
+                    a[k] = v * v;
+                    b[k] = 1.0;
+                }
+            }
+            if (b.x > 0.0) kbin(abs(dev.x), 1000.0);
+        }
+        imageStore(img_kernel, px, dev);
+    }
+    kreduce(a, b);
+}

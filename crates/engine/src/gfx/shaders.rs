@@ -14,6 +14,30 @@ use crossbeam_channel::{Receiver, Sender, unbounded};
 /// The compute pipelines the renderer builds. Each is one GLSL file in the shader directory.
 pub const PIPELINES: &[&str] = &["render", "adapt", "post", "capture", "probe"];
 
+/// T3 measurement kernels live in this subdirectory; `probes/<name>.comp` becomes pipeline `kernel:<name>`.
+pub const KERNEL_DIR: &str = "probes";
+
+/// Every pipeline to build: (pipeline name, source path relative to the shader directory, without `.comp`).
+pub fn sources(dir: &Path) -> Vec<(String, String)> {
+    let mut v: Vec<(String, String)> = PIPELINES.iter().map(|n| (n.to_string(), n.to_string())).collect();
+    let mut kernels: Vec<String> = std::fs::read_dir(dir.join(KERNEL_DIR))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().into_string().ok()?;
+            name.strip_suffix(".comp").map(str::to_string)
+        })
+        .collect();
+    kernels.sort();
+    v.extend(kernels.into_iter().map(|k| (format!("kernel:{k}"), format!("{KERNEL_DIR}/{k}"))));
+    v
+}
+
+pub fn is_kernel(name: &str) -> bool {
+    name.starts_with("kernel:")
+}
+
 pub struct Compiled {
     pub name: String,
     pub spirv: Vec<u32>,
@@ -67,8 +91,9 @@ pub fn compile_all(dir: &Path, detected: Instant, factory: Option<&Factory>) -> 
     let t = Instant::now();
     let mut compiled = Vec::new();
     let mut errors = Vec::new();
-    for &name in PIPELINES {
-        match compile(dir, name) {
+    for (name, src) in sources(dir) {
+        let name = name.as_str();
+        match compile(dir, &src) {
             Ok(spirv) => {
                 let hash = spirv_hash(&spirv);
                 let pipeline = match factory.map(|f| f(&spirv)) {
@@ -125,9 +150,11 @@ impl ShaderWatcher {
 
 fn scan(dir: &Path) -> HashMap<PathBuf, (SystemTime, u64)> {
     let mut m = HashMap::new();
-    if let Ok(rd) = std::fs::read_dir(dir) {
-        for e in rd.flatten() {
-            if let Ok(md) = e.metadata() {
+    for d in [dir.to_path_buf(), dir.join(KERNEL_DIR)] {
+        for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+            if let Ok(md) = e.metadata()
+                && md.is_file()
+            {
                 m.insert(e.path(), (md.modified().unwrap_or(SystemTime::UNIX_EPOCH), md.len()));
             }
         }

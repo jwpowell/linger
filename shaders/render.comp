@@ -7,9 +7,9 @@ layout(local_size_x = 8, local_size_y = 8) in;
 void main() {
     ivec2 px = ivec2(gl_GlobalInvocationID.xy);
     if (px.x >= int(F.res.x) || px.y >= int(F.res.y)) return;
-    vec2 uv = (vec2(px) + 0.5) * F.res.zw * 2.0 - 1.0;
-    float th = F.cam_right.w;
-    vec3 dir = normalize(F.cam_fwd.xyz + uv.x * th * F.cam_up.w * F.cam_right.xyz - uv.y * th * F.cam_up.xyz);
+    bool accumulate = F.reference.w > 0.5;
+    vec2 centre = vec2(px) + 0.5;
+    vec3 dir = camera_ray(centre + (accumulate ? F.reference.xy : vec2(0)));
 
     rayQueryEXT q;
     rayQueryInitializeEXT(q, tlas, gl_RayFlagsOpaqueEXT, 0xff, vec3(0), 0.0, dir, 1e5);
@@ -18,6 +18,8 @@ void main() {
     vec3 L;
     float depth = 1e9;
     vec3 n = vec3(0);
+    float amax = -1.0;
+    vec2 prev;
     if (rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionTriangleEXT) {
         float t = rayQueryGetIntersectionTEXT(q, true);
         uvec4 inst = instances[rayQueryGetIntersectionInstanceCustomIndexEXT(q, true)];
@@ -30,12 +32,15 @@ void main() {
         if (dot(n, dir) > 0.0) n = -n;
         vec3 p = dir * t;
         vec3 albedo = materials[inst.z].rgb;
+        amax = max(albedo.r, max(albedo.g, albedo.b));
+        prev = previous_pixel(p, false);
         uint s = uint(px.x) * 1973u + uint(px.y) * 9277u + F.ints.x * 26699u;
         vec3 es, ek, el;
         illuminance(p, n, s, F.ints.w, es, ek, el);
         L = albedo / PI * (es + ek + el);
         depth = t;
     } else {
+        prev = previous_pixel(dir, true);
         L = sky_radiance(dir);
         float r = F.sun_color.w;
         if (dot(dir, F.sun_dir.xyz) > cos(r) && F.sun_dir.w > 0.0)
@@ -43,5 +48,11 @@ void main() {
     }
     imageStore(img_radiance, px, vec4(L, 1.0));
     imageStore(img_depth, px, vec4(depth));
-    imageStore(img_normal, px, vec4(n, 0.0));
+    imageStore(img_normal, px, vec4(n, amax));
+    imageStore(img_motion, px, vec4(centre - prev, 1.0, 0.0));
+    if (accumulate) {
+        float k = F.reference.z;
+        vec3 acc = k < 0.5 ? L : mix(imageLoad(img_reference, px).rgb, L, 1.0 / (k + 1.0));
+        imageStore(img_reference, px, vec4(acc, k + 1.0));
+    }
 }

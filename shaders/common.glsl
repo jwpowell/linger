@@ -14,7 +14,7 @@ layout(std430, set = 0, binding = 5) readonly buffer Vertices { Vertex vertices[
 layout(std430, set = 0, binding = 6) readonly buffer Indices { uint indices[]; };
 // x: first vertex, y: first index, z: material, w: flags
 layout(std430, set = 0, binding = 7) readonly buffer Instances { uvec4 instances[]; };
-// rgb: albedo (linear), a: roughness
+// rgb: albedo (linear), a: roughness. The normal image's w holds max(albedo) (-1 for sky).
 layout(std430, set = 0, binding = 8) readonly buffer Materials { vec4 materials[]; };
 
 layout(std140, set = 0, binding = 9) uniform Frame {
@@ -29,6 +29,11 @@ layout(std140, set = 0, binding = 9) uniform Frame {
     uvec4 ints;       // frame index, tick, light count, sky samples per pixel
     vec4 eye;         // dt (s), tau light (s), tau dark (s), key
     vec4 view;        // view mode, exposure bias (EV), manual EV100, auto (1/0)
+    vec4 prev_right;  // previous frame's camera basis, for motion vectors
+    vec4 prev_up;
+    vec4 prev_fwd;
+    vec4 cam_delta;   // xyz: camera position now minus last frame (m)
+    vec4 reference;   // xy: sub-pixel jitter, z: sample index, w: 1 while accumulating
 } F;
 
 struct Light { vec4 pos_radius; vec4 intensity; }; // intensity in candela per channel
@@ -36,6 +41,12 @@ layout(std430, set = 0, binding = 10) readonly buffer Lights { Light lights[]; }
 layout(std430, set = 0, binding = 11) buffer Eye { float adapted; float scene_avg; float pad0; float pad1; } eye;
 layout(std430, set = 0, binding = 12) buffer Probe { vec4 head; vec4 points[64]; vec4 normals[64]; vec4 results[64]; } probe;
 layout(std430, set = 0, binding = 13) buffer Capture { uint cap[]; };
+// T3 measurement kernels: histogram bins, then one partial vector per 8x8 workgroup.
+layout(std430, set = 0, binding = 14) buffer KOut { uint kbins[4096]; vec4 kpartial[]; };
+layout(set = 0, binding = 15, rgba32f) uniform image2D img_history;   // last frame's radiance (only during kernel runs)
+layout(set = 0, binding = 16, rgba16f) uniform image2D img_motion;    // xy: pixels moved since last frame, z: 1 if valid
+layout(set = 0, binding = 17, rgba32f) uniform image2D img_reference; // accumulated supersampled radiance
+layout(set = 0, binding = 18, rgba32f) uniform image2D img_kernel;    // free output image for kernels
 
 layout(push_constant) uniform PC { uvec4 a; uvec4 b; } pc;
 
@@ -97,3 +108,29 @@ void illuminance(vec3 p, vec3 n, inout uint s, uint sky_samples, out vec3 e_sun,
             e_lamp += lights[i].intensity.rgb * c / d2;
     }
 }
+
+// Camera ray through a (possibly fractional) pixel position.
+vec3 camera_ray(vec2 pixel) {
+    vec2 uv = pixel * F.res.zw * 2.0 - 1.0;
+    float th = F.cam_right.w;
+    return normalize(F.cam_fwd.xyz + uv.x * th * F.cam_up.w * F.cam_right.xyz - uv.y * th * F.cam_up.xyz);
+}
+
+// Where a camera-relative point (or a direction, when dir_only) was on screen last frame.
+vec2 previous_pixel(vec3 p, bool dir_only) {
+    vec3 q = dir_only ? p : p + F.cam_delta.xyz;
+    float z = dot(q, F.prev_fwd.xyz);
+    float th = F.cam_right.w;
+    vec2 uv = vec2(dot(q, F.prev_right.xyz) / (z * th * F.cam_up.w), -dot(q, F.prev_up.xyz) / (z * th));
+    return (uv * 0.5 + 0.5) * F.res.xy;
+}
+
+float max3(vec3 v) { return max(v.x, max(v.y, v.z)); }
+
+// Display mapping shared by post and the ΔE probe: exposure from the eye stage (or manual EV100),
+// then a filmic curve (linear display light out) and sRGB encoding.
+float exposure() {
+    return F.view.w > 0.5 ? F.eye.w / max(eye.adapted, 1e-6) * exp2(F.view.y) : 1.0 / (1.2 * exp2(F.view.z)) * exp2(F.view.y);
+}
+vec3 aces(vec3 x) { return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0); }
+vec3 srgb(vec3 c) { return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c)); }

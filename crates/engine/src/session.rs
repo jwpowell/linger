@@ -44,6 +44,11 @@ pub enum Change {
         width: u32,
         height: u32,
     },
+    /// Accumulate a supersampled reference over the next `frames` frames (T3). The primary rays
+    /// are jittered while it builds, which changes the rendered frames, so it is logged.
+    Reference {
+        frames: u32,
+    },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

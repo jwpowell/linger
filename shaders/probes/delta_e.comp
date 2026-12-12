@@ -1,0 +1,68 @@
+#version 460
+// Image error against the supersampled reference (B11): both images go through the same display
+// mapping (this frame's exposure and filmic curve), then CIEDE2000 between them in CIELAB (D65).
+// Build the reference first (reference.build) with the camera still.
+// a = (sum ΔE, pixels with ΔE > 2, sum luminance, sum reference luminance). Histogram: ΔE in 0.01 steps.
+// Kernel image: (ΔE, luminance, reference luminance, 1).
+#include "probes/kernel.glsl"
+
+vec3 lab(vec3 rgb) {
+    vec3 xyz = mat3(0.4124564, 0.2126729, 0.0193339, 0.3575761, 0.7151522, 0.1191920, 0.1804375, 0.0721750, 0.9503041) * rgb;
+    xyz /= vec3(0.95047, 1.0, 1.08883);
+    vec3 f = mix(xyz * (841.0 / 108.0) + 4.0 / 29.0, pow(max(xyz, vec3(0)), vec3(1.0 / 3.0)), step(216.0 / 24389.0, xyz));
+    return vec3(116.0 * f.y - 16.0, 500.0 * (f.x - f.y), 200.0 * (f.y - f.z));
+}
+
+// CIEDE2000 (Sharma, Wu and Dalal 2005). Checked against their test pairs in a port of this code.
+float ciede2000(vec3 l1, vec3 l2) {
+    const float P7 = 6103515625.0; // 25^7
+    float cb = 0.5 * (length(l1.yz) + length(l2.yz));
+    float cb7 = pow(cb, 7.0);
+    float g = 0.5 * (1.0 - sqrt(cb7 / (cb7 + P7)));
+    float a1 = (1.0 + g) * l1.y, a2 = (1.0 + g) * l2.y;
+    float c1 = length(vec2(a1, l1.z)), c2 = length(vec2(a2, l2.z));
+    float h1 = (a1 == 0.0 && l1.z == 0.0) ? 0.0 : atan(l1.z, a1);
+    float h2 = (a2 == 0.0 && l2.z == 0.0) ? 0.0 : atan(l2.z, a2);
+    if (h1 < 0.0) h1 += 2.0 * PI;
+    if (h2 < 0.0) h2 += 2.0 * PI;
+    float dl = l2.x - l1.x, dc = c2 - c1, prod = c1 * c2;
+    float dh = 0.0;
+    if (prod != 0.0) {
+        dh = h2 - h1;
+        if (dh > PI) dh -= 2.0 * PI;
+        else if (dh < -PI) dh += 2.0 * PI;
+    }
+    float dH = 2.0 * sqrt(prod) * sin(dh * 0.5);
+    float lb = 0.5 * (l1.x + l2.x), cbp = 0.5 * (c1 + c2), hb = h1 + h2;
+    if (prod != 0.0) {
+        if (abs(h1 - h2) > PI) hb += hb < 2.0 * PI ? 2.0 * PI : -2.0 * PI;
+        hb *= 0.5;
+    }
+    float t = 1.0 - 0.17 * cos(hb - radians(30.0)) + 0.24 * cos(2.0 * hb) + 0.32 * cos(3.0 * hb + radians(6.0))
+        - 0.20 * cos(4.0 * hb - radians(63.0));
+    float x = (degrees(hb) - 275.0) / 25.0;
+    float dtheta = radians(30.0) * exp(-x * x);
+    float cbp7 = pow(cbp, 7.0);
+    float rc = 2.0 * sqrt(cbp7 / (cbp7 + P7));
+    float l50 = (lb - 50.0) * (lb - 50.0);
+    float sl = 1.0 + 0.015 * l50 / sqrt(20.0 + l50), sc = 1.0 + 0.045 * cbp, sh = 1.0 + 0.015 * cbp * t;
+    float rt = -sin(2.0 * dtheta) * rc;
+    float u = dl / sl, v = dc / sc, w = dH / sh;
+    return sqrt(max(u * u + v * v + w * w + rt * v * w, 0.0));
+}
+
+void main() {
+    ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+    vec4 a = vec4(0);
+    if (kinside(px)) {
+        float ex = exposure();
+        vec3 L = imageLoad(img_radiance, px).rgb;
+        vec3 R = imageLoad(img_reference, px).rgb;
+        float de = ciede2000(lab(aces(R * ex)), lab(aces(L * ex)));
+        float lum = dot(L, LUMA), rlum = dot(R, LUMA);
+        a = vec4(de, de > 2.0 ? 1.0 : 0.0, lum, rlum);
+        kbin(de, 100.0);
+        imageStore(img_kernel, px, vec4(de, lum, rlum, 1.0));
+    }
+    kreduce(a, vec4(0));
+}

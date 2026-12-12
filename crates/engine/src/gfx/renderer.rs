@@ -35,6 +35,11 @@ pub enum Source {
     Radiance,
     Depth,
     Normal,
+    /// The last kernel's output image.
+    Kernel,
+    /// The accumulated supersampled reference.
+    Reference,
+    Motion,
 }
 
 impl Source {
@@ -42,7 +47,12 @@ impl Source {
         self as u32
     }
     pub fn bytes_per_pixel(self) -> u64 {
-        if self == Source::Final { 4 } else { 16 }
+        match self {
+            Source::Final => 4,
+            Source::Radiance | Source::Depth | Source::Normal | Source::Kernel | Source::Reference | Source::Motion => {
+                16
+            }
+        }
     }
 }
 
@@ -75,7 +85,44 @@ pub struct FrameUniforms {
     pub ints: [u32; 4],
     pub eye: [f32; 4],
     pub view: [f32; 4],
+    /// Previous frame's camera basis and the camera's movement since then (for motion vectors).
+    pub prev_right: [f32; 4],
+    pub prev_up: [f32; 4],
+    pub prev_fwd: [f32; 4],
+    pub cam_delta: [f32; 4],
+    /// xy: sub-pixel jitter, z: reference sample index, w: 1 while accumulating the reference.
+    pub reference: [f32; 4],
 }
+
+/// The dev measurements to take on a frame: captures, a light probe, a kernel, and whether to keep
+/// this frame's radiance as next frame's history (only while a kernel needs it).
+#[derive(Default)]
+pub struct Measure {
+    pub captures: Vec<CaptureJob>,
+    pub probe: Option<ProbeJob>,
+    pub kernel: Option<KernelJob>,
+    pub copy_history: bool,
+}
+
+/// A measurement kernel to run on this frame's buffers (T3).
+#[derive(Clone, Copy, Debug)]
+pub struct KernelJob {
+    pub id: u64,
+    pub pipeline: vk::Pipeline,
+    pub params: [f32; 8],
+}
+
+pub struct KernelResult {
+    pub id: u64,
+    pub frame: u64,
+    pub bins: Vec<u32>,
+    /// Sum over every workgroup of its two partial vectors.
+    pub partial: [f64; 8],
+}
+
+pub const KERNEL_BINS: usize = 4096;
+/// Histogram, then two vec4 partials per 8x8 workgroup, up to 3840x2160.
+const KOUT_SIZE: u64 = (KERNEL_BINS as u64) * 4 + (3840 / 8) * (2160 / 8) * 32;
 
 #[derive(Clone, Debug)]
 pub struct CaptureJob {
@@ -123,6 +170,7 @@ pub struct FrameDone {
     pub gpu: GpuTimes,
     pub captures: Vec<CaptureResult>,
     pub probes: Vec<ProbeResult>,
+    pub kernel: Option<KernelResult>,
     /// Adapted luminance (cd/m²) and scene log-average luminance from the eye stage.
     pub eye: [f32; 2],
 }
@@ -131,6 +179,7 @@ struct Pending {
     frame: u64,
     captures: Vec<(CaptureJob, u64)>,
     probe: Option<ProbeJob>,
+    kernel: Option<u64>,
 }
 
 struct Slot {
@@ -146,6 +195,7 @@ struct Slot {
     scratch: Buffer,
     capture: Buffer,
     probe: Buffer,
+    kout: Buffer,
     set: vk::DescriptorSet,
     queries: vk::QueryPool,
     pending: Option<Pending>,
@@ -171,6 +221,25 @@ pub struct Targets {
     depth: Image,
     normal: Image,
     ldr: Image,
+    history: Image,
+    motion: Image,
+    reference: Image,
+    kimg: Image,
+}
+
+impl Targets {
+    fn all(&mut self) -> [&mut Image; 8] {
+        [
+            &mut self.radiance,
+            &mut self.depth,
+            &mut self.normal,
+            &mut self.ldr,
+            &mut self.history,
+            &mut self.motion,
+            &mut self.reference,
+            &mut self.kimg,
+        ]
+    }
 }
 
 pub struct Renderer {
@@ -220,6 +289,11 @@ impl Renderer {
             b(11, T::STORAGE_BUFFER),
             b(12, T::STORAGE_BUFFER),
             b(13, T::STORAGE_BUFFER),
+            b(14, T::STORAGE_BUFFER),
+            b(15, T::STORAGE_IMAGE),
+            b(16, T::STORAGE_IMAGE),
+            b(17, T::STORAGE_IMAGE),
+            b(18, T::STORAGE_IMAGE),
         ];
         let set_layout = unsafe {
             d.create_descriptor_set_layout(&vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings), None)?
@@ -235,8 +309,8 @@ impl Renderer {
         let n = FRAMES_IN_FLIGHT as u32;
         let sizes = [
             vk::DescriptorPoolSize { ty: T::ACCELERATION_STRUCTURE_KHR, descriptor_count: n },
-            vk::DescriptorPoolSize { ty: T::STORAGE_IMAGE, descriptor_count: 4 * n },
-            vk::DescriptorPoolSize { ty: T::STORAGE_BUFFER, descriptor_count: 8 * n },
+            vk::DescriptorPoolSize { ty: T::STORAGE_IMAGE, descriptor_count: 8 * n },
+            vk::DescriptorPoolSize { ty: T::STORAGE_BUFFER, descriptor_count: 9 * n },
             vk::DescriptorPoolSize { ty: T::UNIFORM_BUFFER, descriptor_count: n },
         ];
         let pool = unsafe {
@@ -462,6 +536,12 @@ impl Renderer {
             MemoryLocation::GpuToCpu,
             "probe",
         )?;
+        let kout = ctx.create_buffer(
+            KOUT_SIZE,
+            ssbo | vk::BufferUsageFlags::TRANSFER_DST,
+            MemoryLocation::GpuToCpu,
+            "kernel out",
+        )?;
         let sls = [self.set_layout];
         let set = unsafe {
             d.allocate_descriptor_sets(
@@ -488,6 +568,7 @@ impl Renderer {
             scratch,
             capture,
             probe,
+            kout,
             set,
             queries,
             pending: None,
@@ -513,6 +594,8 @@ impl Renderer {
             buf(&s.probe),
             buf(&s.capture),
         );
+        let b14 = buf(&s.kout);
+        let (i15, i16, i17, i18) = (img(&t.history), img(&t.motion), img(&t.reference), img(&t.kimg));
         use vk::DescriptorType as T;
         let w = |b: u32| vk::WriteDescriptorSet::default().dst_set(s.set).dst_binding(b);
         let writes = [
@@ -530,6 +613,11 @@ impl Renderer {
             w(11).descriptor_type(T::STORAGE_BUFFER).buffer_info(&b11),
             w(12).descriptor_type(T::STORAGE_BUFFER).buffer_info(&b12),
             w(13).descriptor_type(T::STORAGE_BUFFER).buffer_info(&b13),
+            w(14).descriptor_type(T::STORAGE_BUFFER).buffer_info(&b14),
+            w(15).descriptor_type(T::STORAGE_IMAGE).image_info(&i15),
+            w(16).descriptor_type(T::STORAGE_IMAGE).image_info(&i16),
+            w(17).descriptor_type(T::STORAGE_IMAGE).image_info(&i17),
+            w(18).descriptor_type(T::STORAGE_IMAGE).image_info(&i18),
         ];
         unsafe { self.ctx.device.update_descriptor_sets(&writes, &[]) };
     }
@@ -540,7 +628,7 @@ impl Renderer {
         let extent = if self.ctx.swapchain_fn.is_some() { self.create_swapchain(extent)? } else { extent };
         self.extent = extent;
         if let Some(mut t) = self.targets.take() {
-            for i in [&mut t.radiance, &mut t.depth, &mut t.normal, &mut t.ldr] {
+            for i in t.all() {
                 self.ctx.destroy_image(i);
             }
         }
@@ -551,8 +639,13 @@ impl Renderer {
             depth: self.ctx.create_image(extent, vk::Format::R32_SFLOAT, u, "depth")?,
             normal: self.ctx.create_image(extent, vk::Format::R16G16B16A16_SFLOAT, u, "normal")?,
             ldr: self.ctx.create_image(extent, vk::Format::R8G8B8A8_UNORM, u, "ldr")?,
+            history: self.ctx.create_image(extent, vk::Format::R32G32B32A32_SFLOAT, u | U::TRANSFER_DST, "history")?,
+            motion: self.ctx.create_image(extent, vk::Format::R16G16B16A16_SFLOAT, u, "motion")?,
+            reference: self.ctx.create_image(extent, vk::Format::R32G32B32A32_SFLOAT, u, "reference")?,
+            kimg: self.ctx.create_image(extent, vk::Format::R32G32B32A32_SFLOAT, u, "kernel image")?,
         };
-        let imgs = [t.radiance.image, t.depth.image, t.normal.image, t.ldr.image];
+        let mut t = t;
+        let imgs: Vec<vk::Image> = t.all().iter().map(|i| i.image).collect();
         let dev = self.ctx.device.clone();
         self.ctx.one_shot(|cmd| {
             for i in imgs {
@@ -726,7 +819,20 @@ impl Renderer {
                 vec![ProbeResult { id: job.id, frame: p.frame, values }]
             })
             .unwrap_or_default();
-        Some(FrameDone { frame: p.frame, gpu, captures, probes, eye })
+        let kernel = p.kernel.map(|id| {
+            let km = s.kout.mapped();
+            let bins: Vec<u32> =
+                km[..KERNEL_BINS * 4].chunks_exact(4).map(|c| u32::from_le_bytes(c.try_into().unwrap())).collect();
+            let groups = self.extent.width.div_ceil(8) * self.extent.height.div_ceil(8);
+            let mut partial = [0.0f64; 8];
+            for g in km[KERNEL_BINS * 4..KERNEL_BINS * 4 + groups as usize * 32].chunks_exact(32) {
+                for (i, p) in partial.iter_mut().enumerate() {
+                    *p += f32::from_le_bytes(g[i * 4..i * 4 + 4].try_into().unwrap()) as f64;
+                }
+            }
+            KernelResult { id, frame: p.frame, bins, partial }
+        });
+        Some(FrameDone { frame: p.frame, gpu, captures, probes, kernel, eye })
     }
 
     /// Record, submit and present one frame. Returns false if the swapchain needs recreating.
@@ -735,9 +841,10 @@ impl Renderer {
         u: &FrameUniforms,
         instances: &[DrawInstance],
         lights: &[DrawLight],
-        captures: &[CaptureJob],
-        probe: Option<ProbeJob>,
+        m: Measure,
     ) -> Result<bool> {
+        let Measure { captures, probe, kernel, copy_history } = m;
+        let captures = &captures[..];
         let si = (self.frame % FRAMES_IN_FLIGHT as u64) as usize;
         let d = self.ctx.device.clone();
 
@@ -880,6 +987,18 @@ impl Renderer {
         barrier(&d, cmd, P::COMPUTE_SHADER, rw, P::COMPUTE_SHADER | P::TRANSFER, rw | A::TRANSFER_READ);
         unsafe { d.cmd_write_timestamp2(cmd, P::COMPUTE_SHADER, s.queries, 3) };
 
+        if let Some(k) = &kernel {
+            let pc: [u32; 8] = k.params.map(f32::to_bits);
+            unsafe {
+                d.cmd_fill_buffer(cmd, s.kout.buffer, 0, (KERNEL_BINS * 4) as u64, 0);
+                barrier(&d, cmd, P::TRANSFER, A::TRANSFER_WRITE, P::COMPUTE_SHADER, rw);
+                d.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::COMPUTE, k.pipeline);
+                d.cmd_push_constants(cmd, self.layout, vk::ShaderStageFlags::COMPUTE, 0, bytes_of(&pc));
+                d.cmd_dispatch(cmd, w.div_ceil(8), h.div_ceil(8), 1);
+            }
+            barrier(&d, cmd, P::COMPUTE_SHADER, rw, P::COMPUTE_SHADER | P::HOST, rw | A::HOST_READ);
+        }
+
         for (c, off) in captures.iter().zip(&offsets) {
             let pc = [
                 c.region[0],
@@ -913,6 +1032,26 @@ impl Renderer {
             P::HOST,
             A::HOST_READ,
         );
+        if copy_history {
+            let t = self.targets.as_ref().unwrap();
+            let sub = vk::ImageSubresourceLayers::default().aspect_mask(vk::ImageAspectFlags::COLOR).layer_count(1);
+            let region = [vk::ImageCopy::default().src_subresource(sub).dst_subresource(sub).extent(vk::Extent3D {
+                width: w,
+                height: h,
+                depth: 1,
+            })];
+            unsafe {
+                d.cmd_copy_image(
+                    cmd,
+                    t.radiance.image,
+                    vk::ImageLayout::GENERAL,
+                    t.history.image,
+                    vk::ImageLayout::GENERAL,
+                    &region,
+                );
+            }
+            barrier(&d, cmd, P::TRANSFER, A::TRANSFER_WRITE, P::COMPUTE_SHADER, rw);
+        }
         unsafe { d.cmd_write_timestamp2(cmd, P::COMPUTE_SHADER, s.queries, 4) };
 
         let ldr = self.targets.as_ref().unwrap().ldr.image;
@@ -974,8 +1113,12 @@ impl Renderer {
             .wait_dst_stage_mask(&stages[..waits.len()])
             .signal_semaphores(&signals);
         unsafe { d.queue_submit(self.ctx.queue, &[submit], s.fence)? };
-        s.pending =
-            Some(Pending { frame: self.frame, captures: captures.iter().cloned().zip(offsets).collect(), probe });
+        s.pending = Some(Pending {
+            frame: self.frame,
+            captures: captures.iter().cloned().zip(offsets).collect(),
+            probe,
+            kernel: kernel.map(|k| k.id),
+        });
         self.frame += 1;
 
         if let (Some(sw), Some(ii)) = (&self.swap, image_index) {
@@ -1055,6 +1198,7 @@ impl Drop for Renderer {
                     &mut s.scratch,
                     &mut s.capture,
                     &mut s.probe,
+                    &mut s.kout,
                 ] {
                     ctx.destroy_buffer(b);
                 }
@@ -1064,7 +1208,7 @@ impl Drop for Renderer {
                 ctx.destroy_buffer(&mut b.buf);
             }
             if let Some(mut t) = self.targets.take() {
-                for i in [&mut t.radiance, &mut t.depth, &mut t.normal, &mut t.ldr] {
+                for i in t.all() {
                     ctx.destroy_image(i);
                 }
             }

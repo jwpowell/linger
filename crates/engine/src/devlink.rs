@@ -47,12 +47,21 @@ pub const METHODS: &[(&str, &str)] = &[
     ("shader.status", "Compile errors and last reload latency"),
     ("shader.reload", "Recompile all shaders now"),
     ("shader.set", "{name, source} Replace a shader file's source (then hot reloaded)"),
-    ("frame", "{source?: final|radiance|depth|normal, region?: [x,y,w,h], width?, height?, scale?, path?, inline?}"),
+    (
+        "frame",
+        "{source?: final|radiance|depth|normal|kernel|reference|motion, region?: [x,y,w,h], width?, height?, scale?, path?, inline?}",
+    ),
     ("clip", "{frames, every?, source?, region?, scale?, width?, height?, dir?} Also returns timings during the clip"),
     ("timings", "{frames?: 300, since_frame?} CPU and GPU timing summary"),
     ("probe.light", "{points: [[x,y,z],...], normal?: [x,y,z]} Illuminance (lux) by source at world points"),
     ("probe.pixel", "{x, y} Radiance and luminance at a pixel"),
     ("probe.eye", "Adapted and scene-average luminance"),
+    (
+        "probe.run",
+        "{name, frames?, params?: [..] | {p0..p7}} Run a measurement kernel (shaders/probes/<name>.comp) and summarise it",
+    ),
+    ("probe.list", "Measurement kernels that are loaded"),
+    ("reference.build", "{frames?: 256} Accumulate a supersampled reference image; replies when done"),
     ("hash", "Stable state hashes"),
     ("script.run", "{source | path, name?, wait?} Run a Luau script; wait replies when it ends"),
     ("script.status", "{id}"),
@@ -106,6 +115,24 @@ impl Engine {
                 }
                 Err(e) => reply.err(format!("{e:#}")),
             },
+            "probe.run" => {
+                if let Err(e) = self.start_kernel_run(&p, reply) {
+                    // start_kernel_run hands the reply back on error.
+                    let (reply, e) = *e;
+                    reply.err(format!("{e:#}"));
+                }
+            }
+            "reference.build" => {
+                let frames = p.get("frames").and_then(|v| v.as_u64()).unwrap_or(256).clamp(1, 4096) as u32;
+                if self.reference.is_some() {
+                    reply.err("a reference is already building");
+                } else {
+                    match self.commit(Change::Reference { frames }) {
+                        Ok(_) => self.reference_reply = Some((reply, received)),
+                        Err(e) => reply.err(format!("{e:#}")),
+                    }
+                }
+            }
             "probe.light" => match self.probe_job(&p) {
                 Ok(job) => self.probes.push((job, Some(reply))),
                 Err(e) => reply.err(format!("{e:#}")),
@@ -290,7 +317,7 @@ impl Engine {
         let every = p.get("every").and_then(|v| v.as_u64()).unwrap_or(1).max(1);
         let ext = match source {
             Source::Final | Source::Normal => "png",
-            Source::Radiance | Source::Depth => "pfm",
+            _ => "pfm",
         };
         let session = self
             .log
@@ -399,6 +426,18 @@ impl Engine {
                     "gpu": self.r.ctx.device_name,
                     "replay": self.replay.is_some(),
                 })
+            }
+            "probe.list" => {
+                let names: Vec<&str> = self
+                    .r
+                    .pipelines
+                    .keys()
+                    .filter_map(|k| k.strip_prefix("kernel:"))
+                    .collect::<std::collections::BTreeSet<_>>()
+                    .into_iter()
+                    .collect();
+                json!({"kernels": names, "running": self.kernel_runs.iter().map(|r| &r.name).collect::<Vec<_>>(),
+                       "reference": self.reference_info})
             }
             "param.list" => self.params.list(&s("filter").unwrap_or_default()),
             "param.get" => {

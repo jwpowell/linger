@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
-# Live checks for the tooling milestones T1 and T2. Needs the reference GPU.
+# Live checks for the tooling milestones T1, T2 and T3. Needs the reference GPU.
 # Starts a headless 1440p dev build, measures the done-when lines through lingerctl,
 # replays the session, and writes a JSON report to captures/checks/.
 #
 #   T1: a parameter, scene or shader change shows within 2 s (B14); a logged session replays to the same frame.
 #   T2: idle live-link overhead under 0.5 ms per frame (B13); a clip request returns without breaking B1
 #       (no frame over 50 ms, at least 40 fps).
+#   T3: the starter probes run live: shimmer, shadow grain, ΔE against a supersampled reference, darkness audit.
+#       Their pass/fail is the renderer's state (PG1 entry), not T3's; T3 only needs them to run and report.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 cargo build --release --quiet
@@ -64,6 +66,15 @@ PIX=$($CTL probe.pixel x=1280 y=1300)
 # --- T2: a clip at full resolution must not break B1 ---
 CLIP=$($CTL --timeout 120 clip frames=120 every=1 scale=1 | j 'json.dumps(d["timings_during_clip"])')
 
+# --- T3: starter probes, with the camera still ---
+REF=$($CTL --timeout 120 reference.build frames=128)
+PR_DARK=$($CTL probe.run name=darkness)
+PR_GRAIN=$($CTL probe.run name=grain)
+PR_SHIM=$($CTL probe.run name=shimmer)
+PR_DE=$($CTL probe.run name=delta_e)
+$CTL frame source=kernel scale=0.25 path="$PWD/$OUT/delta_e.pfm" >/dev/null
+PR_T=$($CTL timings frames=60)
+
 # --- Scripted changes, then quit ---
 $CTL script scripts/luau/dusk_lamp.luau --wait >/dev/null
 $CTL view.goto name=check >/dev/null
@@ -80,6 +91,8 @@ import json, sys
 idle = json.loads('''$IDLE''')
 clip = json.loads('''$CLIP''')
 rep = json.loads('''$REPLAY''')
+probes = {k: json.loads(v) for k, v in [("darkness", '''$PR_DARK'''), ("grain", '''$PR_GRAIN'''), ("shimmer", '''$PR_SHIM'''), ("delta_e", '''$PR_DE''')]}
+ref = json.loads('''$REF''')
 lat = {k: json.loads(v)["latency_ms"] for k, v in [("param", '''$P'''), ("scene_place", '''$D'''), ("light", '''$L'''), ("env_time", '''$T''')]}
 sh = float("$SH_MS") if "$SH_MS" else None
 checks = {
@@ -90,7 +103,11 @@ checks = {
   "T2 idle S14 overhead p99 < 0.5 ms (B13)": idle["cpu_ms"]["s14"]["p99"] < 0.5,
   "T2 clip keeps every frame under 50 ms (B1)": clip["frames_over_50ms"] == 0,
   "T2 clip keeps at least 40 fps (B1)": clip["fps"] >= 40,
+  "T3 reference builds and the camera stayed still": ref["frames"] == 128 and not ref["camera_moved_while_building"],
+  "T3 every starter probe runs live and reports": all(v.get("frames", 0) > 0 and "pass" in v for v in probes.values()),
 }
+keep = {"darkness": ("violations", "checked", "p99_ratio_to_bound"), "grain": ("rms", "samples"),
+        "shimmer": ("mean", "p95", "p99", "valid_fraction"), "delta_e": ("mean", "p95", "fraction_over_2", "luminance_ratio")}
 report = {
   "checks": checks,
   "latency_ms": dict(lat, shader_write_to_screen=sh),
@@ -99,6 +116,7 @@ report = {
   "clip_120_frames_1440p": {"fps": clip["fps"], "frames_over_50ms": clip["frames_over_50ms"], "interval_ms": clip["frame_interval_ms"],
                             "s14_ms": clip["cpu_ms"]["s14"]},
   "probe": json.loads('''$PROBE''')["readings"][0], "pixel": json.loads('''$PIX''')["luminance_cd_m2"],
+  "probes": {k: dict({f: probes[k].get(f) for f in keep[k]}, frames=probes[k]["frames"], pass_threshold=probes[k]["pass"]) for k in keep},
   "replay": {k: rep[k] for k in ("frames", "captures_checked", "captures_matched", "states_checked", "states_matched", "mismatched")},
   "session": "$SESSION",
 }

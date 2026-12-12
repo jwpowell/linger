@@ -65,4 +65,6 @@ These come from the architecture spec. Cite the id in a code comment where a rul
   If a decision changes the architecture, propose the change to the spec as well.
 - Update STATUS.md at the end of each work session: what's done, what's next, and anything unresolved.
 - Ask Jeremy before installing system packages or using sudo. Download crates and tools into the project or ~/.cargo.
+- Model choice (Jeremy's rule): Fable for architecture, Opus for principal development, Sonnet for well-scoped
+  tasks such as doc edits or lookups. Pick the subagent model the same way.
 - IMPORTANT: never use or copy code from ~/projects/place. Linger restarted from scratch on purpose.

@@ -8,6 +8,7 @@ mod gfx;
 mod hash;
 mod params;
 mod player;
+mod probes;
 mod scene;
 mod script;
 mod session;

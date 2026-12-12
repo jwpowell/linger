@@ -1,8 +1,8 @@
 #version 460
 // Live-link capture: crops a region of one buffer, box-filters it to the requested size and
 // writes it to the host-visible capture buffer. a = region (x, y, w, h); b = (out w, out h,
-// source, word offset). Source 0 = final image as packed RGBA8; 1 radiance, 2 depth, 3 normal
-// as four floats per pixel.
+// source, word offset). Source 0 = final image as packed RGBA8; 1 radiance, 2 depth, 3 normal,
+// 4 kernel output, 5 reference, 6 motion as four floats per pixel.
 #include "common.glsl"
 layout(local_size_x = 8, local_size_y = 8) in;
 
@@ -10,7 +10,10 @@ vec4 fetch(uint src, ivec2 p) {
     if (src == 0u) return imageLoad(img_ldr, p);
     if (src == 1u) return imageLoad(img_radiance, p);
     if (src == 2u) return imageLoad(img_depth, p);
-    return imageLoad(img_normal, p);
+    if (src == 3u) return imageLoad(img_normal, p);
+    if (src == 4u) return imageLoad(img_kernel, p);
+    if (src == 5u) return imageLoad(img_reference, p);
+    return imageLoad(img_motion, p);
 }
 
 void main() {
