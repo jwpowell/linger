@@ -20,10 +20,12 @@ connector to read them, not web fetch:
 ```sh
 cargo build --release                  # first build compiles shaderc and Luau from source (~1 min)
 scripts/check.sh                       # the gate: fmt, clippy -D warnings, unit tests. Must pass before every commit
+scripts/check-live.sh                  # GPU checks for T1/T2 done-when lines (latency, replay, overhead); report in captures/checks/
 cargo run --release -p linger          # windowed dev build; live link on 127.0.0.1:47800
 cargo run --release -p linger -- --headless --frames 600   # offscreen, no window
 cargo run --release -p linger -- --replay sessions/<dir>   # replay a session log and verify capture hashes
 cargo run --release -p lingerctl -- help                   # drive the running game (params, scene, frames, timings, scripts)
+lingerctl script scripts/luau/dusk_lamp.luau --wait        # run a Luau experiment inside the game loop
 ```
 
 Sessions are written to `sessions/` and captures to `captures/`. Both are gitignored.
@@ -32,9 +34,10 @@ Sessions are written to `sessions/` and captures to `captures/`. Both are gitign
 
 - `crates/link`: IF11 transport (newline-delimited JSON over TCP) and its client. Has no engine dependencies.
 - `crates/engine` (`linger` binary): the game. `gfx/` holds Vulkan, the renderer and shader hot reload. `devlink.rs` is S14.
-  `gen.rs`, `scene.rs`, `env.rs` and `player.rs` are placeholders until the real S1, S5, S7 and S8 work replaces them.
+  `worldgen.rs`, `scene.rs`, `env.rs` and `player.rs` are placeholders until the real S1, S5, S7 and S8 work replaces them.
 - `crates/ctl` (`lingerctl`): command-line client for the live link.
 - `shaders/`: GLSL compute shaders, compiled at runtime and hot reloaded. `common.glsl` holds the shared bindings.
+- `scripts/`: the gate and live checks; `scripts/luau/` holds example in-game experiments.
 
 ## Rules the spec forces
 
@@ -47,6 +50,7 @@ These come from the architecture spec. Cite the id in a code comment where a rul
 - Only simulation changes the world (I8). Live-link directives go through the owning subsystem into the dev overlay (I17).
 - Dev tooling stays behind the `dev` cargo feature and never ships (I16). Its idle cost stays under 0.5 ms per frame (B13).
 - Every live change goes through the session log, so replays are exact. If you add a new kind of change, add it to `session::Change` and to replay.
+- Logged floats must round-trip exactly (serde_json `float_roundtrip` is on). Never log a value you can't parse back bit for bit.
 
 ## How Claude works here
 
