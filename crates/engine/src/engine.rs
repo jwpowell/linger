@@ -247,6 +247,9 @@ pub struct Engine {
     pub start_planet_s: f64,
     /// The site's place on the planet and the planet's motion: drives the sky (S7).
     pub orbit: env::Orbit,
+    pub wind: crate::wind::Wind,
+    pub shrubs: Vec<crate::wind::Shrub>,
+    shrub_index: HashMap<String, usize>,
     pub tick: u64,
     pub input: Input,
     pub tick_phase: Option<u64>,
@@ -345,6 +348,18 @@ impl Engine {
             let w = crate::worldgen::world(seed);
             env::Orbit::new(&w.planet.astro, &w.planet.site)
         };
+        let shrubs: Vec<crate::wind::Shrub> = crate::worldgen::base_objects(seed)
+            .into_iter()
+            .filter(|o| o.kind == crate::worldgen::Kind::Plant)
+            .map(|o| crate::wind::Shrub {
+                omega: crate::wind::natural_omega(o.scale),
+                id: o.id,
+                pos: o.pos,
+                size: o.scale,
+                sway: Default::default(),
+            })
+            .collect();
+        let shrub_index = shrubs.iter().enumerate().map(|(k, s)| (s.id.clone(), k)).collect();
         let start_planet_s = replay.as_ref().map(|r| r.header.start_planet_s).unwrap_or_else(|| orbit.default_start());
         if let Some(rep) = &replay {
             for (k, v) in rep.header.params.as_object().into_iter().flatten() {
@@ -411,6 +426,9 @@ impl Engine {
             seed,
             start_planet_s,
             orbit,
+            wind: crate::wind::Wind::new(seed),
+            shrubs,
+            shrub_index,
             tick: 0,
             input: Input::default(),
             tick_phase: None,
@@ -635,6 +653,17 @@ impl Engine {
     fn step_tick(&mut self) {
         let input = self.input;
         self.camera.tick(&input, TICK_DT, self.seed, &self.params, &self.pp);
+        // Wind and plants (G4).
+        let t = self.planet_time();
+        let w = &self.scene.weather;
+        let (speed, dir) = if w.wind_set {
+            let a = w.wind_dir_deg.to_radians();
+            (w.wind_speed, glam::DVec2::new(-a.sin(), a.cos()))
+        } else {
+            crate::wind::regional(self.seed, t, self.orbit.local_solar_hour(t))
+        };
+        self.wind.update(t, speed, dir);
+        crate::wind::step(&mut self.shrubs, &self.wind, TICK_DT);
         self.tick += 1;
     }
 
@@ -832,6 +861,16 @@ impl Engine {
                 p.f32(rp.manual_ev),
                 if p.bool(rp.auto_exposure) { 1.0 } else { 0.0 },
             ],
+            cam_world: [self.camera.pos[0] as f32, self.camera.pos[1] as f32, self.camera.pos[2] as f32, 0.0],
+            wind: {
+                let (cx, cz) = (self.camera.pos[0], self.camera.pos[2]);
+                let us = self.wind.ustar_at(cx, cz).max(1e-3);
+                // Grains hop at a few times u*; the layer holds flux / (speed x height).
+                let (speed, height) = (4.0 * us, 0.05);
+                let c = self.wind.sand_flux(cx, cz) / (speed * height);
+                [self.wind.dir.x as f32, self.wind.dir.y as f32, c as f32, (self.planet_time() % 100_000.0) as f32]
+            },
+            sand: [(4.0 * self.wind.ustar_at(self.camera.pos[0], self.camera.pos[2])) as f32, 0.05, 0.0, 0.0],
             // Motion and reference fields are filled in by render_and_finish.
             ..Default::default()
         }
@@ -845,14 +884,16 @@ impl Engine {
             pos: -cam,
             yaw: 0.0,
             scale: 1.0,
+            lean: glam::DVec2::ZERO,
         }];
-        for o in self.scene.objects.values() {
+        for (id, o) in self.scene.objects.iter() {
             inst.push(DrawInstance {
                 mesh: renderer::mesh_for(o.kind, o.variant),
                 material: o.material,
                 pos: o.pos - cam,
                 yaw: o.yaw,
                 scale: o.scale,
+                lean: self.shrub_index.get(id).map(|&k| self.shrubs[k].sway.lean).unwrap_or_default(),
             });
         }
         let light = |pos: DVec3, lumens: f64, kelvin: f64, radius: f64| {
@@ -1179,6 +1220,11 @@ impl Engine {
         self.scene.hash_env_into(&mut he);
         he.u64(self.tick);
         he.f64(self.start_planet_s);
+        he.f64(self.wind.speed10);
+        for s in &self.shrubs {
+            he.f64(s.sway.lean.x);
+            he.f64(s.sway.lean.y);
+        }
         let mut hc = StableHasher::default();
         hc.str(&serde_json::to_string(&self.camera).unwrap_or_default());
         let mut hp = StableHasher::default();

@@ -14,6 +14,7 @@ mod scene;
 mod script;
 mod session;
 mod telemetry;
+mod wind;
 mod worldgen;
 
 use std::path::PathBuf;

@@ -33,7 +33,9 @@ void main() {
                 float r = lights[i].pos_radius.w;
                 e += lights[i].intensity.rgb / max(dot(to, to), r * r);
             }
-            bound = nn.w / PI * max3(e);
+            // Blowing sand can scatter more than the surface reflects (forward peak, wind.rs).
+            float medium = F.wind.z > 0.0 ? max3(SAND_ALBEDO) * hg(1.0, SAND_G) : 0.0;
+            bound = max(nn.w / PI, medium) * max3(e);
         }
         bound *= 1.0 + kparam(0);
         float ratio = lmax / max(bound, 1e-30);

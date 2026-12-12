@@ -67,6 +67,8 @@ pub struct DrawInstance {
     pub pos: DVec3,
     pub yaw: f64,
     pub scale: f64,
+    /// Lean of the instance about its base (rad), as a direction and angle (plants in wind).
+    pub lean: glam::DVec2,
 }
 
 pub struct DrawLight {
@@ -112,6 +114,11 @@ pub struct FrameUniforms {
     pub eye2: [f32; 4],
     /// Rod tint strength, glare on, low-light noise on.
     pub eye3: [f32; 4],
+    pub cam_world: [f32; 4],
+    /// Wind toward (x, z), near-ground sand concentration (kg/m³), time (s).
+    pub wind: [f32; 4],
+    /// Grain speed (m/s), saltation scale height (m).
+    pub sand: [f32; 4],
 }
 
 /// The dev measurements to take on a frame: captures, a light probe, a kernel, and whether to keep
@@ -1238,7 +1245,14 @@ impl Renderer {
         let mut tl = Vec::with_capacity(instances.len());
         for (i, inst) in instances.iter().take(MAX_INSTANCES).enumerate() {
             let Some(b) = self.blas.get(&inst.mesh) else { continue };
-            let m = Mat3::from_rotation_y(-inst.yaw as f32) * (inst.scale as f32);
+            let mut m = Mat3::from_rotation_y(-inst.yaw as f32) * (inst.scale as f32);
+            let lean = inst.lean.as_vec2();
+            let a = lean.length();
+            if a > 1e-5 {
+                // Tilt the crown toward the lean direction about the base.
+                let axis = Vec3::new(lean.y, 0.0, -lean.x) / a;
+                m = Mat3::from_axis_angle(axis, a.min(1.2)) * m;
+            }
             let p: Vec3 = inst.pos.as_vec3();
             let c = m.to_cols_array_2d();
             let matrix =

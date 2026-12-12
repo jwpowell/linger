@@ -326,7 +326,7 @@ mod tests {
     fn full_moon_illuminance_is_about_a_quarter_lux() {
         let o = earthish();
         // Find the brightest moon over a month.
-        let w = Weather { cloud_cover: 0.0, wind_speed: 0.0, wind_dir_deg: 0.0 };
+        let w = Weather { cloud_cover: 0.0, wind_speed: 0.0, wind_dir_deg: 0.0, wind_set: false };
         let mut best: f64 = 0.0;
         for k in 0..(30 * 24) {
             best = best.max(o.sky(k as f64 * 3600.0, &w).moon_toa_lux);

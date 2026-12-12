@@ -111,6 +111,8 @@ pub struct Weather {
     pub cloud_cover: f64,
     pub wind_speed: f64,
     pub wind_dir_deg: f64,
+    /// A dev override of the wind is in force; otherwise the wind follows the day (wind.rs).
+    pub wind_set: bool,
 }
 
 pub struct Scene {
@@ -133,7 +135,7 @@ impl Scene {
             objects: BTreeMap::new(),
             lights: BTreeMap::new(),
             time_offset_s: 0.0,
-            weather: Weather { cloud_cover: 0.0, wind_speed: 2.0, wind_dir_deg: 270.0 },
+            weather: Weather { cloud_cover: 0.0, wind_speed: 2.0, wind_dir_deg: 270.0, wind_set: false },
             overlay: Vec::new(),
             next_seq: 1,
             dirty: true,
@@ -163,7 +165,7 @@ impl Scene {
             .collect();
         self.lights.clear();
         self.time_offset_s = 0.0;
-        self.weather = Weather { cloud_cover: 0.0, wind_speed: 2.0, wind_dir_deg: 270.0 };
+        self.weather = Weather { cloud_cover: 0.0, wind_speed: 2.0, wind_dir_deg: 270.0, wind_set: false };
     }
 
     fn rebuild(&mut self) {
@@ -259,9 +261,11 @@ impl Scene {
                 }
                 if let Some(w) = wind_speed {
                     self.weather.wind_speed = w;
+                    self.weather.wind_set = true;
                 }
                 if let Some(d) = wind_dir_deg {
                     self.weather.wind_dir_deg = d;
+                    self.weather.wind_set = true;
                 }
             }
         }

@@ -44,6 +44,7 @@ void main() {
         vec3 es, ek, el, em;
         illuminance(p, n, s, F.ints.w, es, ek, el, em);
         L = albedo / PI * (es + ek + el + em);
+        L = through_sand(L, dir, t, n, es, ek);
         depth = t;
     } else {
         prev = previous_pixel(dir, true);

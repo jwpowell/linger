@@ -41,6 +41,9 @@ layout(std140, set = 0, binding = 9) uniform Frame {
     vec4 stars_info;  // x: starlight on a horizontal surface above the air (lux), y: pixel angle (rad), z: brightest star (lux)
     vec4 eye2;        // cone pigment regeneration tau (s), rod tau (s), display white (cd/m²), photons per scotopic troland per pixel
     vec4 eye3;        // rod tint strength (0 grey, 1 full blue shift), glare on (1/0), low-light noise on (1/0), 0
+    vec4 cam_world;   // camera position in the site frame (m), for world-anchored noise
+    vec4 wind;        // toward x, toward z, near-ground sand concentration (kg/m³), time (s)
+    vec4 sand;        // grain speed (m/s), saltation scale height (m)
 } F;
 
 struct Light { vec4 pos_radius; vec4 intensity; }; // intensity in candela per channel
@@ -93,6 +96,7 @@ uint pcg(inout uint s) {
 float rnd(inout uint s) { return float(pcg(s) >> 8) * (1.0 / 16777216.0); }
 
 #include "sky.glsl"
+#include "sand.glsl"
 
 bool visible(vec3 o, vec3 d, float tmax) {
     rayQueryEXT q;

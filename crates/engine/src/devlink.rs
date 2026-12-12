@@ -59,7 +59,10 @@ pub const METHODS: &[(&str, &str)] = &[
     ("probe.light", "{points: [[x,y,z],...], normal?: [x,y,z]} Illuminance (lux) by source at world points"),
     ("probe.pixel", "{x, y} Radiance and luminance at a pixel"),
     ("probe.eye", "Eye state: adaptation levels, pigments, pupil, threshold elevation, glare"),
-    ("place.why", "{pos?: [x, z], radius?: 3} What the wash dressing put here and why: surface, strata, nearby placements"),
+    (
+        "place.why",
+        "{pos?: [x, z], radius?: 3} What the wash dressing put here and why: surface, strata, nearby placements",
+    ),
     ("player.lamp", "{on?} Light or put out the carried lamp (toggles without on), as the L key does"),
     ("eye.settle", "Adapt the eye to the current view at once (env.time does this itself)"),
     (
@@ -455,6 +458,11 @@ impl Engine {
                     "extent": [self.r.extent.width, self.r.extent.height],
                     "eye": self.eye_json(),
                     "lamp": self.camera.lamp,
+                    "wind": {"speed10_m_s": round2(self.wind.speed10), "toward": [round2(self.wind.dir.x), round2(self.wind.dir.y)],
+                             "here_10m_m_s": round2(self.wind.speed10_at(self.camera.pos[0], self.camera.pos[2])),
+                             "ustar_m_s": round2(self.wind.ustar_at(self.camera.pos[0], self.camera.pos[2])),
+                             "sand_flux_g_m_s": round2(1e3 * self.wind.sand_flux(self.camera.pos[0], self.camera.pos[2])),
+                             "override": self.scene.weather.wind_set},
                     "scripts_running": self.scripts.iter().filter(|s| s.state == crate::script::State::Running).count(),
                     "gpu": self.r.ctx.device_name,
                     "site": site,
@@ -549,8 +557,10 @@ impl Engine {
                     .placements
                     .iter()
                     .filter(|q| (q.pos[0] - x).powi(2) + (q.pos[2] - z).powi(2) <= r * r)
-                    .map(|q| json!({"item": q.item, "pos": [round2(q.pos[0]), round2(q.pos[1]), round2(q.pos[2])],
-                                    "size_m": round2(q.size), "from": q.from, "why": q.why}))
+                    .map(|q| {
+                        json!({"item": q.item, "pos": [round2(q.pos[0]), round2(q.pos[1]), round2(q.pos[2])],
+                                    "size_m": round2(q.size), "from": q.from, "why": q.why})
+                    })
                     .collect();
                 json!({"pos": [x, z], "surface": wash.surface[i], "below_fan_surface_m": round2(depth),
                        "material": crate::worldgen::MATERIALS[crate::worldgen::ground_material(self.seed, i) as usize].0,
