@@ -1,0 +1,32 @@
+#version 460
+// Placeholder for S10, the human eye model: adapts to the scene's log-average luminance with
+// separate time constants for brightening and darkening. Driven by planet time, so replays match.
+#include "common.glsl"
+layout(local_size_x = 256) in;
+shared float partial[256];
+
+void main() {
+    uint i = gl_LocalInvocationID.x;
+    float acc = 0.0;
+    for (uint k = 0u; k < 4u; k++) {
+        uint idx = i * 4u + k;            // 32 x 32 grid
+        vec2 g = (vec2(idx % 32u, idx / 32u) + 0.5) / 32.0;
+        ivec2 px = ivec2(g * F.res.xy);
+        float l = dot(imageLoad(img_radiance, px).rgb, LUMA);
+        acc += log(max(l, 1e-6));
+    }
+    partial[i] = acc;
+    barrier();
+    for (uint s = 128u; s > 0u; s >>= 1) {
+        if (i < s) partial[i] += partial[i + s];
+        barrier();
+    }
+    if (i == 0u) {
+        float avg = exp(partial[0] / 1024.0);
+        float a = max(eye.adapted, 1e-6);
+        float tau = avg > a ? F.eye.y : F.eye.z;
+        float k = 1.0 - exp(-F.eye.x / max(tau, 1e-3));
+        eye.adapted = exp(mix(log(a), log(avg), k));
+        eye.scene_avg = avg;
+    }
+}

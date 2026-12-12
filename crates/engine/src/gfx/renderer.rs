@@ -1,0 +1,1102 @@
+//! Minimal S9 renderer for the tooling track: hardware ray-traced primary visibility, sun and
+//! lamp shadows and sky light, all in physical units, followed by a placeholder eye adaptation
+//! (S10 stand-in) and display mapping. Every pass is a compute shader so it can be hot reloaded,
+//! and every intermediate buffer (radiance, depth, normals) can be captured over the live link.
+
+use std::collections::HashMap;
+
+use anyhow::{Context, Result, bail};
+use ash::vk;
+use glam::{DVec3, Mat3, Vec3};
+use gpu_allocator::MemoryLocation;
+
+use super::ctx::{Buffer, Ctx, Image, barrier, image_barrier};
+use super::mesh::{self, Mesh, Vertex};
+use crate::worldgen::{self, Kind};
+
+pub const FRAMES_IN_FLIGHT: usize = 2;
+pub const MAX_INSTANCES: usize = 8192;
+pub const MAX_LIGHTS: usize = 256;
+pub const MAX_PROBES: usize = 64;
+const N_TIMESTAMPS: u32 = 6;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum MeshKey {
+    Ground,
+    Rock(u32),
+    Cube,
+    Shrub,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Source {
+    Final,
+    Radiance,
+    Depth,
+    Normal,
+}
+
+impl Source {
+    pub fn index(self) -> u32 {
+        self as u32
+    }
+    pub fn bytes_per_pixel(self) -> u64 {
+        if self == Source::Final { 4 } else { 16 }
+    }
+}
+
+pub struct DrawInstance {
+    pub mesh: MeshKey,
+    pub material: u32,
+    pub pos: DVec3,
+    pub yaw: f64,
+    pub scale: f64,
+}
+
+pub struct DrawLight {
+    pub pos: DVec3,
+    /// Luminous intensity in candela, per linear RGB channel.
+    pub intensity: [f32; 3],
+    pub radius: f32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct FrameUniforms {
+    pub cam_right: [f32; 4],
+    pub cam_up: [f32; 4],
+    pub cam_fwd: [f32; 4],
+    pub res: [f32; 4],
+    pub sun_dir: [f32; 4],
+    pub sun_color: [f32; 4],
+    pub sky_zenith: [f32; 4],
+    pub sky_horizon: [f32; 4],
+    pub ints: [u32; 4],
+    pub eye: [f32; 4],
+    pub view: [f32; 4],
+}
+
+#[derive(Clone, Debug)]
+pub struct CaptureJob {
+    pub id: u64,
+    pub source: Source,
+    /// Region of the full image: x, y, width, height.
+    pub region: [u32; 4],
+    /// Output size.
+    pub out: [u32; 2],
+}
+
+pub struct CaptureResult {
+    pub id: u64,
+    pub frame: u64,
+    pub job: CaptureJob,
+    pub data: Vec<u8>,
+}
+
+#[derive(Clone, Debug)]
+pub struct ProbeJob {
+    pub id: u64,
+    /// Camera-relative points and normals.
+    pub points: Vec<[f32; 3]>,
+    pub normals: Vec<[f32; 3]>,
+}
+
+pub struct ProbeResult {
+    pub id: u64,
+    pub frame: u64,
+    /// Per point: illuminance (lux) from sun, sky, lamps, and total.
+    pub values: Vec<[f32; 4]>,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct GpuTimes {
+    pub tlas_ms: f64,
+    pub render_ms: f64,
+    pub post_ms: f64,
+    pub capture_ms: f64,
+    pub total_ms: f64,
+}
+
+pub struct FrameDone {
+    pub frame: u64,
+    pub gpu: GpuTimes,
+    pub captures: Vec<CaptureResult>,
+    pub probes: Vec<ProbeResult>,
+    /// Adapted luminance (cd/m²) and scene log-average luminance from the eye stage.
+    pub eye: [f32; 2],
+}
+
+struct Pending {
+    frame: u64,
+    captures: Vec<(CaptureJob, u64)>,
+    probe: Option<ProbeJob>,
+}
+
+struct Slot {
+    cmd: vk::CommandBuffer,
+    fence: vk::Fence,
+    acquired: vk::Semaphore,
+    ubo: Buffer,
+    instances: Buffer,
+    lights: Buffer,
+    tlas_instances: Buffer,
+    tlas_buf: Buffer,
+    tlas: vk::AccelerationStructureKHR,
+    scratch: Buffer,
+    capture: Buffer,
+    probe: Buffer,
+    set: vk::DescriptorSet,
+    queries: vk::QueryPool,
+    pending: Option<Pending>,
+}
+
+struct Blas {
+    buf: Buffer,
+    accel: vk::AccelerationStructureKHR,
+    address: u64,
+    vtx_off: u32,
+    idx_off: u32,
+}
+
+pub struct SwapTarget {
+    pub swapchain: vk::SwapchainKHR,
+    pub images: Vec<vk::Image>,
+    pub done: Vec<vk::Semaphore>,
+    pub extent: vk::Extent2D,
+}
+
+pub struct Targets {
+    radiance: Image,
+    depth: Image,
+    normal: Image,
+    ldr: Image,
+}
+
+pub struct Renderer {
+    pub ctx: Ctx,
+    set_layout: vk::DescriptorSetLayout,
+    pub layout: vk::PipelineLayout,
+    pool: vk::DescriptorPool,
+    pub pipelines: HashMap<String, vk::Pipeline>,
+    retired: Vec<(u64, vk::Pipeline)>,
+    vertices: Buffer,
+    indices: Buffer,
+    materials: Buffer,
+    eye: Buffer,
+    blas: HashMap<MeshKey, Blas>,
+    slots: Vec<Slot>,
+    targets: Option<Targets>,
+    pub swap: Option<SwapTarget>,
+    pub extent: vk::Extent2D,
+    frame: u64,
+    pub vsync: bool,
+}
+
+impl Renderer {
+    pub fn new(ctx: Ctx, seed: u64, extent: vk::Extent2D, vsync: bool) -> Result<Self> {
+        let d = &ctx.device;
+        let stage = vk::ShaderStageFlags::COMPUTE;
+        let b = |i: u32, t: vk::DescriptorType| {
+            vk::DescriptorSetLayoutBinding::default()
+                .binding(i)
+                .descriptor_type(t)
+                .descriptor_count(1)
+                .stage_flags(stage)
+        };
+        use vk::DescriptorType as T;
+        let bindings = [
+            b(0, T::ACCELERATION_STRUCTURE_KHR),
+            b(1, T::STORAGE_IMAGE),
+            b(2, T::STORAGE_IMAGE),
+            b(3, T::STORAGE_IMAGE),
+            b(4, T::STORAGE_IMAGE),
+            b(5, T::STORAGE_BUFFER),
+            b(6, T::STORAGE_BUFFER),
+            b(7, T::STORAGE_BUFFER),
+            b(8, T::STORAGE_BUFFER),
+            b(9, T::UNIFORM_BUFFER),
+            b(10, T::STORAGE_BUFFER),
+            b(11, T::STORAGE_BUFFER),
+            b(12, T::STORAGE_BUFFER),
+            b(13, T::STORAGE_BUFFER),
+        ];
+        let set_layout = unsafe {
+            d.create_descriptor_set_layout(&vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings), None)?
+        };
+        let pcr = [vk::PushConstantRange::default().stage_flags(stage).offset(0).size(32)];
+        let sls = [set_layout];
+        let layout = unsafe {
+            d.create_pipeline_layout(
+                &vk::PipelineLayoutCreateInfo::default().set_layouts(&sls).push_constant_ranges(&pcr),
+                None,
+            )?
+        };
+        let n = FRAMES_IN_FLIGHT as u32;
+        let sizes = [
+            vk::DescriptorPoolSize { ty: T::ACCELERATION_STRUCTURE_KHR, descriptor_count: n },
+            vk::DescriptorPoolSize { ty: T::STORAGE_IMAGE, descriptor_count: 4 * n },
+            vk::DescriptorPoolSize { ty: T::STORAGE_BUFFER, descriptor_count: 8 * n },
+            vk::DescriptorPoolSize { ty: T::UNIFORM_BUFFER, descriptor_count: n },
+        ];
+        let pool = unsafe {
+            d.create_descriptor_pool(&vk::DescriptorPoolCreateInfo::default().max_sets(n).pool_sizes(&sizes), None)?
+        };
+
+        // Geometry: all meshes in one vertex and one index buffer.
+        let mut meshes: Vec<(MeshKey, Mesh)> = vec![(MeshKey::Ground, mesh::ground(seed, 120.0, 0.5))];
+        for v in 0..worldgen::ROCK_VARIANTS {
+            meshes.push((MeshKey::Rock(v), mesh::rock(seed, v)));
+        }
+        meshes.push((MeshKey::Cube, mesh::cube()));
+        meshes.push((MeshKey::Shrub, mesh::shrub(seed)));
+        let nv: usize = meshes.iter().map(|m| m.1.vertices.len()).sum();
+        let ni: usize = meshes.iter().map(|m| m.1.indices.len()).sum();
+        let geo_usage = vk::BufferUsageFlags::STORAGE_BUFFER
+            | vk::BufferUsageFlags::ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_KHR;
+        let mut vertices =
+            ctx.create_buffer((nv * size_of::<Vertex>()) as u64, geo_usage, MemoryLocation::CpuToGpu, "vertices")?;
+        let mut indices = ctx.create_buffer((ni * 4) as u64, geo_usage, MemoryLocation::CpuToGpu, "indices")?;
+        let mut offs = Vec::new();
+        let (mut vo, mut io) = (0usize, 0usize);
+        for (k, m) in &meshes {
+            vertices.write(vo * size_of::<Vertex>(), &m.vertices);
+            indices.write(io * 4, &m.indices);
+            offs.push((*k, vo as u32, io as u32, m.vertices.len() as u32, m.indices.len() as u32 / 3));
+            vo += m.vertices.len();
+            io += m.indices.len();
+        }
+
+        let mut materials = ctx.create_buffer(
+            (worldgen::MATERIALS.len() * 16) as u64,
+            vk::BufferUsageFlags::STORAGE_BUFFER,
+            MemoryLocation::CpuToGpu,
+            "materials",
+        )?;
+        let mats: Vec<[f32; 4]> = worldgen::MATERIALS.iter().map(|m| [m.1[0], m.1[1], m.1[2], m.2]).collect();
+        materials.write(0, &mats);
+        let mut eye = ctx.create_buffer(
+            16,
+            vk::BufferUsageFlags::STORAGE_BUFFER | vk::BufferUsageFlags::TRANSFER_SRC,
+            MemoryLocation::CpuToGpu,
+            "eye",
+        )?;
+        // Deterministic starting state for adaptation: a daylight-adapted eye.
+        eye.write(0, &[1000.0f32, 1000.0, 0.0, 0.0]);
+
+        let mut r = Self {
+            ctx,
+            set_layout,
+            layout,
+            pool,
+            pipelines: HashMap::new(),
+            retired: Vec::new(),
+            vertices,
+            indices,
+            materials,
+            eye,
+            blas: HashMap::new(),
+            slots: Vec::new(),
+            targets: None,
+            swap: None,
+            extent,
+            frame: 0,
+            vsync,
+        };
+        for (k, vo, io, nvtx, ntri) in offs {
+            let b = r.build_blas(vo, io, nvtx, ntri)?;
+            r.blas.insert(k, b);
+        }
+        for _ in 0..FRAMES_IN_FLIGHT {
+            let s = r.create_slot()?;
+            r.slots.push(s);
+        }
+        r.resize(extent)?;
+        Ok(r)
+    }
+
+    fn build_blas(&self, vtx_off: u32, idx_off: u32, nvtx: u32, ntri: u32) -> Result<Blas> {
+        let ctx = &self.ctx;
+        let tri = vk::AccelerationStructureGeometryTrianglesDataKHR::default()
+            .vertex_format(vk::Format::R32G32B32_SFLOAT)
+            .vertex_data(vk::DeviceOrHostAddressConstKHR {
+                device_address: self.vertices.address + vtx_off as u64 * size_of::<Vertex>() as u64,
+            })
+            .vertex_stride(size_of::<Vertex>() as u64)
+            .max_vertex(nvtx - 1)
+            .index_type(vk::IndexType::UINT32)
+            .index_data(vk::DeviceOrHostAddressConstKHR { device_address: self.indices.address + idx_off as u64 * 4 });
+        let geom = [vk::AccelerationStructureGeometryKHR::default()
+            .geometry_type(vk::GeometryTypeKHR::TRIANGLES)
+            .geometry(vk::AccelerationStructureGeometryDataKHR { triangles: tri })
+            .flags(vk::GeometryFlagsKHR::OPAQUE)];
+        let mut info = vk::AccelerationStructureBuildGeometryInfoKHR::default()
+            .ty(vk::AccelerationStructureTypeKHR::BOTTOM_LEVEL)
+            .flags(vk::BuildAccelerationStructureFlagsKHR::PREFER_FAST_TRACE)
+            .mode(vk::BuildAccelerationStructureModeKHR::BUILD)
+            .geometries(&geom);
+        let mut sizes = vk::AccelerationStructureBuildSizesInfoKHR::default();
+        unsafe {
+            ctx.accel.get_acceleration_structure_build_sizes(
+                vk::AccelerationStructureBuildTypeKHR::DEVICE,
+                &info,
+                &[ntri],
+                &mut sizes,
+            )
+        };
+        let buf = ctx.create_buffer(
+            sizes.acceleration_structure_size,
+            vk::BufferUsageFlags::ACCELERATION_STRUCTURE_STORAGE_KHR,
+            MemoryLocation::GpuOnly,
+            "blas",
+        )?;
+        let accel = unsafe {
+            ctx.accel.create_acceleration_structure(
+                &vk::AccelerationStructureCreateInfoKHR::default()
+                    .buffer(buf.buffer)
+                    .size(sizes.acceleration_structure_size)
+                    .ty(vk::AccelerationStructureTypeKHR::BOTTOM_LEVEL),
+                None,
+            )?
+        };
+        let mut scratch = ctx.create_buffer(
+            sizes.build_scratch_size + ctx.scratch_align,
+            vk::BufferUsageFlags::STORAGE_BUFFER,
+            MemoryLocation::GpuOnly,
+            "blas scratch",
+        )?;
+        info = info
+            .dst_acceleration_structure(accel)
+            .scratch_data(vk::DeviceOrHostAddressKHR { device_address: align(scratch.address, ctx.scratch_align) });
+        let range = [vk::AccelerationStructureBuildRangeInfoKHR::default().primitive_count(ntri)];
+        ctx.one_shot(|cmd| unsafe { ctx.accel.cmd_build_acceleration_structures(cmd, &[info], &[&range]) })?;
+        ctx.destroy_buffer(&mut scratch);
+        let address = unsafe {
+            ctx.accel.get_acceleration_structure_device_address(
+                &vk::AccelerationStructureDeviceAddressInfoKHR::default().acceleration_structure(accel),
+            )
+        };
+        Ok(Blas { buf, accel, address, vtx_off, idx_off })
+    }
+
+    fn tlas_sizes(&self) -> vk::AccelerationStructureBuildSizesInfoKHR<'static> {
+        let geom = [Self::tlas_geometry(0)];
+        let info = vk::AccelerationStructureBuildGeometryInfoKHR::default()
+            .ty(vk::AccelerationStructureTypeKHR::TOP_LEVEL)
+            .flags(vk::BuildAccelerationStructureFlagsKHR::PREFER_FAST_TRACE)
+            .mode(vk::BuildAccelerationStructureModeKHR::BUILD)
+            .geometries(&geom);
+        let mut sizes = vk::AccelerationStructureBuildSizesInfoKHR::default();
+        unsafe {
+            self.ctx.accel.get_acceleration_structure_build_sizes(
+                vk::AccelerationStructureBuildTypeKHR::DEVICE,
+                &info,
+                &[MAX_INSTANCES as u32],
+                &mut sizes,
+            )
+        };
+        sizes
+    }
+
+    fn tlas_geometry(address: u64) -> vk::AccelerationStructureGeometryKHR<'static> {
+        vk::AccelerationStructureGeometryKHR::default().geometry_type(vk::GeometryTypeKHR::INSTANCES).geometry(
+            vk::AccelerationStructureGeometryDataKHR {
+                instances: vk::AccelerationStructureGeometryInstancesDataKHR::default()
+                    .data(vk::DeviceOrHostAddressConstKHR { device_address: address }),
+            },
+        )
+    }
+
+    fn create_slot(&self) -> Result<Slot> {
+        let ctx = &self.ctx;
+        let d = &ctx.device;
+        let cmd = unsafe {
+            d.allocate_command_buffers(
+                &vk::CommandBufferAllocateInfo::default().command_pool(ctx.cmd_pool).command_buffer_count(1),
+            )?[0]
+        };
+        let fence =
+            unsafe { d.create_fence(&vk::FenceCreateInfo::default().flags(vk::FenceCreateFlags::SIGNALED), None)? };
+        let acquired = unsafe { d.create_semaphore(&vk::SemaphoreCreateInfo::default(), None)? };
+        let ssbo = vk::BufferUsageFlags::STORAGE_BUFFER;
+        let ubo = ctx.create_buffer(
+            size_of::<FrameUniforms>() as u64,
+            vk::BufferUsageFlags::UNIFORM_BUFFER,
+            MemoryLocation::CpuToGpu,
+            "ubo",
+        )?;
+        let instances = ctx.create_buffer((MAX_INSTANCES * 16) as u64, ssbo, MemoryLocation::CpuToGpu, "instances")?;
+        let lights = ctx.create_buffer((MAX_LIGHTS * 32) as u64, ssbo, MemoryLocation::CpuToGpu, "lights")?;
+        let tlas_instances = ctx.create_buffer(
+            (MAX_INSTANCES * size_of::<vk::AccelerationStructureInstanceKHR>()) as u64,
+            vk::BufferUsageFlags::ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_KHR,
+            MemoryLocation::CpuToGpu,
+            "tlas instances",
+        )?;
+        let sizes = self.tlas_sizes();
+        let tlas_buf = ctx.create_buffer(
+            sizes.acceleration_structure_size,
+            vk::BufferUsageFlags::ACCELERATION_STRUCTURE_STORAGE_KHR,
+            MemoryLocation::GpuOnly,
+            "tlas",
+        )?;
+        let tlas = unsafe {
+            ctx.accel.create_acceleration_structure(
+                &vk::AccelerationStructureCreateInfoKHR::default()
+                    .buffer(tlas_buf.buffer)
+                    .size(sizes.acceleration_structure_size)
+                    .ty(vk::AccelerationStructureTypeKHR::TOP_LEVEL),
+                None,
+            )?
+        };
+        let scratch = ctx.create_buffer(
+            sizes.build_scratch_size + ctx.scratch_align,
+            ssbo,
+            MemoryLocation::GpuOnly,
+            "tlas scratch",
+        )?;
+        let capture = ctx.create_buffer(1 << 20, ssbo, MemoryLocation::GpuToCpu, "capture")?;
+        let probe = ctx.create_buffer(
+            (16 + MAX_PROBES * 48) as u64,
+            ssbo | vk::BufferUsageFlags::TRANSFER_DST,
+            MemoryLocation::GpuToCpu,
+            "probe",
+        )?;
+        let sls = [self.set_layout];
+        let set = unsafe {
+            d.allocate_descriptor_sets(
+                &vk::DescriptorSetAllocateInfo::default().descriptor_pool(self.pool).set_layouts(&sls),
+            )?[0]
+        };
+        let queries = unsafe {
+            d.create_query_pool(
+                &vk::QueryPoolCreateInfo::default().query_type(vk::QueryType::TIMESTAMP).query_count(N_TIMESTAMPS),
+                None,
+            )?
+        };
+        unsafe { d.reset_query_pool(queries, 0, N_TIMESTAMPS) };
+        Ok(Slot {
+            cmd,
+            fence,
+            acquired,
+            ubo,
+            instances,
+            lights,
+            tlas_instances,
+            tlas_buf,
+            tlas,
+            scratch,
+            capture,
+            probe,
+            set,
+            queries,
+            pending: None,
+        })
+    }
+
+    fn write_set(&self, s: &Slot) {
+        let t = self.targets.as_ref().unwrap();
+        let img =
+            |i: &Image| [vk::DescriptorImageInfo::default().image_view(i.view).image_layout(vk::ImageLayout::GENERAL)];
+        let buf = |b: &Buffer| [vk::DescriptorBufferInfo::default().buffer(b.buffer).range(vk::WHOLE_SIZE)];
+        let tl = [s.tlas];
+        let mut asw = vk::WriteDescriptorSetAccelerationStructureKHR::default().acceleration_structures(&tl);
+        let (i1, i2, i3, i4) = (img(&t.radiance), img(&t.depth), img(&t.normal), img(&t.ldr));
+        let (b5, b6, b7, b8, b9, b10, b11, b12, b13) = (
+            buf(&self.vertices),
+            buf(&self.indices),
+            buf(&s.instances),
+            buf(&self.materials),
+            buf(&s.ubo),
+            buf(&s.lights),
+            buf(&self.eye),
+            buf(&s.probe),
+            buf(&s.capture),
+        );
+        use vk::DescriptorType as T;
+        let w = |b: u32| vk::WriteDescriptorSet::default().dst_set(s.set).dst_binding(b);
+        let writes = [
+            w(0).descriptor_type(T::ACCELERATION_STRUCTURE_KHR).descriptor_count(1).push_next(&mut asw),
+            w(1).descriptor_type(T::STORAGE_IMAGE).image_info(&i1),
+            w(2).descriptor_type(T::STORAGE_IMAGE).image_info(&i2),
+            w(3).descriptor_type(T::STORAGE_IMAGE).image_info(&i3),
+            w(4).descriptor_type(T::STORAGE_IMAGE).image_info(&i4),
+            w(5).descriptor_type(T::STORAGE_BUFFER).buffer_info(&b5),
+            w(6).descriptor_type(T::STORAGE_BUFFER).buffer_info(&b6),
+            w(7).descriptor_type(T::STORAGE_BUFFER).buffer_info(&b7),
+            w(8).descriptor_type(T::STORAGE_BUFFER).buffer_info(&b8),
+            w(9).descriptor_type(T::UNIFORM_BUFFER).buffer_info(&b9),
+            w(10).descriptor_type(T::STORAGE_BUFFER).buffer_info(&b10),
+            w(11).descriptor_type(T::STORAGE_BUFFER).buffer_info(&b11),
+            w(12).descriptor_type(T::STORAGE_BUFFER).buffer_info(&b12),
+            w(13).descriptor_type(T::STORAGE_BUFFER).buffer_info(&b13),
+        ];
+        unsafe { self.ctx.device.update_descriptor_sets(&writes, &[]) };
+    }
+
+    /// (Re)create render targets and, if windowed, the swapchain.
+    pub fn resize(&mut self, extent: vk::Extent2D) -> Result<()> {
+        unsafe { self.ctx.device.device_wait_idle()? };
+        let extent = if self.ctx.swapchain_fn.is_some() { self.create_swapchain(extent)? } else { extent };
+        self.extent = extent;
+        if let Some(mut t) = self.targets.take() {
+            for i in [&mut t.radiance, &mut t.depth, &mut t.normal, &mut t.ldr] {
+                self.ctx.destroy_image(i);
+            }
+        }
+        use vk::ImageUsageFlags as U;
+        let u = U::STORAGE | U::TRANSFER_SRC;
+        let t = Targets {
+            radiance: self.ctx.create_image(extent, vk::Format::R32G32B32A32_SFLOAT, u, "radiance")?,
+            depth: self.ctx.create_image(extent, vk::Format::R32_SFLOAT, u, "depth")?,
+            normal: self.ctx.create_image(extent, vk::Format::R16G16B16A16_SFLOAT, u, "normal")?,
+            ldr: self.ctx.create_image(extent, vk::Format::R8G8B8A8_UNORM, u, "ldr")?,
+        };
+        let imgs = [t.radiance.image, t.depth.image, t.normal.image, t.ldr.image];
+        let dev = self.ctx.device.clone();
+        self.ctx.one_shot(|cmd| {
+            for i in imgs {
+                image_barrier(
+                    &dev,
+                    cmd,
+                    i,
+                    vk::ImageLayout::UNDEFINED,
+                    vk::ImageLayout::GENERAL,
+                    (vk::PipelineStageFlags2::NONE, vk::AccessFlags2::NONE),
+                    (vk::PipelineStageFlags2::COMPUTE_SHADER, vk::AccessFlags2::SHADER_STORAGE_WRITE),
+                );
+            }
+        })?;
+        self.targets = Some(t);
+        for s in &self.slots {
+            self.write_set(s);
+        }
+        Ok(())
+    }
+
+    fn create_swapchain(&mut self, want: vk::Extent2D) -> Result<vk::Extent2D> {
+        let ctx = &self.ctx;
+        let sf = ctx.surface_fn.as_ref().unwrap();
+        let sw = ctx.swapchain_fn.as_ref().unwrap();
+        let caps = unsafe { sf.get_physical_device_surface_capabilities(ctx.pdev, ctx.surface)? };
+        let formats = unsafe { sf.get_physical_device_surface_formats(ctx.pdev, ctx.surface)? };
+        let format = formats
+            .iter()
+            .find(|f| f.format == vk::Format::B8G8R8A8_UNORM || f.format == vk::Format::R8G8B8A8_UNORM)
+            .copied()
+            .unwrap_or(formats[0]);
+        let extent = if caps.current_extent.width != u32::MAX {
+            caps.current_extent
+        } else {
+            vk::Extent2D {
+                width: want.width.clamp(caps.min_image_extent.width, caps.max_image_extent.width),
+                height: want.height.clamp(caps.min_image_extent.height, caps.max_image_extent.height),
+            }
+        };
+        let modes = unsafe { sf.get_physical_device_surface_present_modes(ctx.pdev, ctx.surface)? };
+        let mode = if self.vsync || !modes.contains(&vk::PresentModeKHR::MAILBOX) {
+            vk::PresentModeKHR::FIFO
+        } else {
+            vk::PresentModeKHR::MAILBOX
+        };
+        let mut count = caps.min_image_count + 1;
+        if caps.max_image_count > 0 {
+            count = count.min(caps.max_image_count);
+        }
+        let old = self.swap.as_ref().map(|s| s.swapchain).unwrap_or_default();
+        let ci = vk::SwapchainCreateInfoKHR::default()
+            .surface(ctx.surface)
+            .min_image_count(count)
+            .image_format(format.format)
+            .image_color_space(format.color_space)
+            .image_extent(extent)
+            .image_array_layers(1)
+            .image_usage(vk::ImageUsageFlags::TRANSFER_DST)
+            .pre_transform(caps.current_transform)
+            .composite_alpha(vk::CompositeAlphaFlagsKHR::OPAQUE)
+            .present_mode(mode)
+            .clipped(true)
+            .old_swapchain(old);
+        let swapchain = unsafe { sw.create_swapchain(&ci, None).context("creating swapchain")? };
+        if let Some(s) = self.swap.take() {
+            unsafe {
+                for sem in s.done {
+                    ctx.device.destroy_semaphore(sem, None);
+                }
+                sw.destroy_swapchain(s.swapchain, None);
+            }
+        }
+        let images = unsafe { sw.get_swapchain_images(swapchain)? };
+        let done = images
+            .iter()
+            .map(|_| unsafe { ctx.device.create_semaphore(&vk::SemaphoreCreateInfo::default(), None) })
+            .collect::<Result<Vec<_>, _>>()?;
+        self.swap = Some(SwapTarget { swapchain, images, done, extent });
+        Ok(extent)
+    }
+
+    pub fn create_pipeline(device: &ash::Device, layout: vk::PipelineLayout, spirv: &[u32]) -> Result<vk::Pipeline> {
+        unsafe {
+            let module = device.create_shader_module(&vk::ShaderModuleCreateInfo::default().code(spirv), None)?;
+            let stage = vk::PipelineShaderStageCreateInfo::default()
+                .stage(vk::ShaderStageFlags::COMPUTE)
+                .module(module)
+                .name(c"main");
+            let ci = [vk::ComputePipelineCreateInfo::default().stage(stage).layout(layout)];
+            let r = device.create_compute_pipelines(vk::PipelineCache::null(), &ci, None);
+            device.destroy_shader_module(module, None);
+            match r {
+                Ok(p) => Ok(p[0]),
+                Err((_, e)) => bail!("creating compute pipeline: {e}"),
+            }
+        }
+    }
+
+    /// Swap in a new pipeline; the old one is destroyed once no frame in flight can use it.
+    pub fn install_pipeline(&mut self, name: &str, p: vk::Pipeline) {
+        if let Some(old) = self.pipelines.insert(name.to_string(), p) {
+            self.retired.push((self.frame, old));
+        }
+    }
+
+    pub fn frame_index(&self) -> u64 {
+        self.frame
+    }
+
+    /// Wait for the slot of the next frame and collect its finished work.
+    pub fn begin_frame(&mut self) -> Result<Option<FrameDone>> {
+        let si = (self.frame % FRAMES_IN_FLIGHT as u64) as usize;
+        let d = self.ctx.device.clone();
+        unsafe { d.wait_for_fences(&[self.slots[si].fence], true, u64::MAX)? };
+        let frame = self.frame;
+        self.retired.retain(|(f, p)| {
+            if frame > f + FRAMES_IN_FLIGHT as u64 {
+                unsafe { d.destroy_pipeline(*p, None) };
+                false
+            } else {
+                true
+            }
+        });
+        Ok(self.collect(si))
+    }
+
+    fn collect(&mut self, si: usize) -> Option<FrameDone> {
+        let period = self.ctx.timestamp_period_ns as f64 * 1e-6;
+        let s = &mut self.slots[si];
+        let p = s.pending.take()?;
+        let mut ts = [0u64; N_TIMESTAMPS as usize];
+        let ok = unsafe {
+            self.ctx.device.get_query_pool_results(s.queries, 0, &mut ts, vk::QueryResultFlags::TYPE_64).is_ok()
+        };
+        let ms = |a: usize, b: usize| if ok { ts[b].saturating_sub(ts[a]) as f64 * period } else { 0.0 };
+        let gpu = GpuTimes {
+            tlas_ms: ms(0, 1),
+            render_ms: ms(1, 2),
+            post_ms: ms(2, 3),
+            capture_ms: ms(3, 4),
+            total_ms: ms(0, 5),
+        };
+        let mapped = s.capture.mapped();
+        let captures = p
+            .captures
+            .into_iter()
+            .map(|(job, off)| {
+                let n = (job.out[0] * job.out[1]) as u64 * job.source.bytes_per_pixel();
+                CaptureResult {
+                    id: job.id,
+                    frame: p.frame,
+                    data: mapped[off as usize..(off + n) as usize].to_vec(),
+                    job,
+                }
+            })
+            .collect();
+        let pm = s.probe.mapped();
+        let f = |o: usize| f32::from_le_bytes(pm[o..o + 4].try_into().unwrap());
+        let eye = [f(0), f(4)];
+        let probes = p
+            .probe
+            .map(|job| {
+                let base = 16 + MAX_PROBES * 32;
+                let values = (0..job.points.len())
+                    .map(|i| {
+                        let o = base + i * 16;
+                        [f(o), f(o + 4), f(o + 8), f(o + 12)]
+                    })
+                    .collect();
+                vec![ProbeResult { id: job.id, frame: p.frame, values }]
+            })
+            .unwrap_or_default();
+        Some(FrameDone { frame: p.frame, gpu, captures, probes, eye })
+    }
+
+    /// Record, submit and present one frame. Returns false if the swapchain needs recreating.
+    pub fn render(
+        &mut self,
+        u: &FrameUniforms,
+        instances: &[DrawInstance],
+        lights: &[DrawLight],
+        captures: &[CaptureJob],
+        probe: Option<ProbeJob>,
+    ) -> Result<bool> {
+        let si = (self.frame % FRAMES_IN_FLIGHT as u64) as usize;
+        let d = self.ctx.device.clone();
+
+        // Size the capture buffer for this frame's jobs.
+        let mut offsets = Vec::new();
+        let mut total = 0u64;
+        for c in captures {
+            offsets.push(total);
+            total += align((c.out[0] * c.out[1]) as u64 * c.source.bytes_per_pixel(), 256);
+        }
+        if total > self.slots[si].capture.size {
+            let mut old = std::mem::replace(
+                &mut self.slots[si].capture,
+                self.ctx.create_buffer(
+                    total.next_power_of_two(),
+                    vk::BufferUsageFlags::STORAGE_BUFFER,
+                    MemoryLocation::GpuToCpu,
+                    "capture",
+                )?,
+            );
+            self.ctx.destroy_buffer(&mut old);
+            let s = &self.slots[si];
+            self.write_set(s);
+        }
+
+        let image_index = if let Some(sw) = &self.swap {
+            let r = unsafe {
+                self.ctx.swapchain_fn.as_ref().unwrap().acquire_next_image(
+                    sw.swapchain,
+                    u64::MAX,
+                    self.slots[si].acquired,
+                    vk::Fence::null(),
+                )
+            };
+            match r {
+                Ok((i, _)) => Some(i),
+                Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => return Ok(false),
+                Err(e) => return Err(e.into()),
+            }
+        } else {
+            None
+        };
+
+        // Upload per-frame data.
+        let (inst_table, tlas_inst) = self.instance_data(instances);
+        let s = &mut self.slots[si];
+        s.ubo.write(0, std::slice::from_ref(u));
+        s.instances.write(0, &inst_table);
+        s.tlas_instances.write(0, &tlas_inst);
+        let ld: Vec<[f32; 8]> = lights
+            .iter()
+            .take(MAX_LIGHTS)
+            .map(|l| {
+                [
+                    l.pos.x as f32,
+                    l.pos.y as f32,
+                    l.pos.z as f32,
+                    l.radius,
+                    l.intensity[0],
+                    l.intensity[1],
+                    l.intensity[2],
+                    0.0,
+                ]
+            })
+            .collect();
+        s.lights.write(0, &ld);
+        if let Some(pj) = &probe {
+            let mut buf = vec![[0f32; 4]; MAX_PROBES * 2];
+            for (i, (p, n)) in pj.points.iter().zip(&pj.normals).enumerate().take(MAX_PROBES) {
+                buf[i] = [p[0], p[1], p[2], pj.points.len() as f32];
+                buf[MAX_PROBES + i] = [n[0], n[1], n[2], 0.0];
+            }
+            s.probe.write(16, &buf);
+        }
+
+        let cmd = s.cmd;
+        unsafe {
+            d.reset_fences(&[s.fence])?;
+            d.reset_command_buffer(cmd, vk::CommandBufferResetFlags::empty())?;
+            d.begin_command_buffer(
+                cmd,
+                &vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
+            )?;
+            d.cmd_reset_query_pool(cmd, s.queries, 0, N_TIMESTAMPS);
+            d.cmd_write_timestamp2(cmd, vk::PipelineStageFlags2::TOP_OF_PIPE, s.queries, 0);
+        }
+
+        // Top-level acceleration structure, rebuilt each frame relative to the camera.
+        let geom = [Self::tlas_geometry(s.tlas_instances.address)];
+        let info = vk::AccelerationStructureBuildGeometryInfoKHR::default()
+            .ty(vk::AccelerationStructureTypeKHR::TOP_LEVEL)
+            .flags(vk::BuildAccelerationStructureFlagsKHR::PREFER_FAST_TRACE)
+            .mode(vk::BuildAccelerationStructureModeKHR::BUILD)
+            .geometries(&geom)
+            .dst_acceleration_structure(s.tlas)
+            .scratch_data(vk::DeviceOrHostAddressKHR {
+                device_address: align(s.scratch.address, self.ctx.scratch_align),
+            });
+        let range = [vk::AccelerationStructureBuildRangeInfoKHR::default().primitive_count(tlas_inst.len() as u32)];
+        use vk::AccessFlags2 as A;
+        use vk::PipelineStageFlags2 as P;
+        unsafe {
+            barrier(
+                &d,
+                cmd,
+                P::COMPUTE_SHADER,
+                A::SHADER_READ,
+                P::ACCELERATION_STRUCTURE_BUILD_KHR,
+                A::ACCELERATION_STRUCTURE_WRITE_KHR,
+            );
+            self.ctx.accel.cmd_build_acceleration_structures(cmd, &[info], &[&range]);
+            barrier(
+                &d,
+                cmd,
+                P::ACCELERATION_STRUCTURE_BUILD_KHR,
+                A::ACCELERATION_STRUCTURE_WRITE_KHR,
+                P::COMPUTE_SHADER,
+                A::ACCELERATION_STRUCTURE_READ_KHR,
+            );
+            d.cmd_write_timestamp2(cmd, P::COMPUTE_SHADER, s.queries, 1);
+            d.cmd_bind_descriptor_sets(cmd, vk::PipelineBindPoint::COMPUTE, self.layout, 0, &[s.set], &[]);
+        }
+        let (w, h) = (self.extent.width, self.extent.height);
+        let rw = A::SHADER_STORAGE_READ | A::SHADER_STORAGE_WRITE;
+        let dispatch = |name: &str, x: u32, y: u32, pc: &[u32; 8]| -> Result<()> {
+            let p = *self.pipelines.get(name).with_context(|| format!("pipeline {name} is not loaded"))?;
+            unsafe {
+                d.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::COMPUTE, p);
+                d.cmd_push_constants(cmd, self.layout, vk::ShaderStageFlags::COMPUTE, 0, bytes_of(pc));
+                d.cmd_dispatch(cmd, x, y, 1);
+            }
+            Ok(())
+        };
+        dispatch("render", w.div_ceil(8), h.div_ceil(8), &[0; 8])?;
+        barrier(&d, cmd, P::COMPUTE_SHADER, rw, P::COMPUTE_SHADER, rw);
+        unsafe { d.cmd_write_timestamp2(cmd, P::COMPUTE_SHADER, s.queries, 2) };
+        dispatch("adapt", 1, 1, &[0; 8])?;
+        barrier(&d, cmd, P::COMPUTE_SHADER, rw, P::COMPUTE_SHADER, rw);
+        dispatch("post", w.div_ceil(8), h.div_ceil(8), &[0; 8])?;
+        barrier(&d, cmd, P::COMPUTE_SHADER, rw, P::COMPUTE_SHADER | P::TRANSFER, rw | A::TRANSFER_READ);
+        unsafe { d.cmd_write_timestamp2(cmd, P::COMPUTE_SHADER, s.queries, 3) };
+
+        for (c, off) in captures.iter().zip(&offsets) {
+            let pc = [
+                c.region[0],
+                c.region[1],
+                c.region[2],
+                c.region[3],
+                c.out[0],
+                c.out[1],
+                c.source.index(),
+                (*off / 4) as u32,
+            ];
+            dispatch("capture", c.out[0].div_ceil(8), c.out[1].div_ceil(8), &pc)?;
+        }
+        if let Some(pj) = &probe {
+            dispatch("probe", 1, 1, &[pj.points.len().min(MAX_PROBES) as u32, 0, 0, 0, 0, 0, 0, 0])?;
+        }
+        barrier(&d, cmd, P::COMPUTE_SHADER, A::SHADER_STORAGE_WRITE, P::TRANSFER, A::TRANSFER_READ);
+        unsafe {
+            d.cmd_copy_buffer(
+                cmd,
+                self.eye.buffer,
+                s.probe.buffer,
+                &[vk::BufferCopy { src_offset: 0, dst_offset: 0, size: 16 }],
+            );
+        }
+        barrier(
+            &d,
+            cmd,
+            P::COMPUTE_SHADER | P::TRANSFER,
+            A::SHADER_STORAGE_WRITE | A::TRANSFER_WRITE,
+            P::HOST,
+            A::HOST_READ,
+        );
+        unsafe { d.cmd_write_timestamp2(cmd, P::COMPUTE_SHADER, s.queries, 4) };
+
+        let ldr = self.targets.as_ref().unwrap().ldr.image;
+        if let (Some(sw), Some(ii)) = (&self.swap, image_index) {
+            let simg = sw.images[ii as usize];
+            image_barrier(
+                &d,
+                cmd,
+                simg,
+                vk::ImageLayout::UNDEFINED,
+                vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                (P::TRANSFER, A::NONE),
+                (P::TRANSFER, A::TRANSFER_WRITE),
+            );
+            let sub = vk::ImageSubresourceLayers::default().aspect_mask(vk::ImageAspectFlags::COLOR).layer_count(1);
+            let corner = [vk::Offset3D::default(), vk::Offset3D { x: w as i32, y: h as i32, z: 1 }];
+            let se = sw.extent;
+            let dcorner = [vk::Offset3D::default(), vk::Offset3D { x: se.width as i32, y: se.height as i32, z: 1 }];
+            let region = [vk::ImageBlit::default()
+                .src_subresource(sub)
+                .src_offsets(corner)
+                .dst_subresource(sub)
+                .dst_offsets(dcorner)];
+            unsafe {
+                d.cmd_blit_image(
+                    cmd,
+                    ldr,
+                    vk::ImageLayout::GENERAL,
+                    simg,
+                    vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                    &region,
+                    vk::Filter::NEAREST,
+                );
+            }
+            image_barrier(
+                &d,
+                cmd,
+                simg,
+                vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                vk::ImageLayout::PRESENT_SRC_KHR,
+                (P::TRANSFER, A::TRANSFER_WRITE),
+                (P::BOTTOM_OF_PIPE, A::NONE),
+            );
+        }
+        unsafe {
+            d.cmd_write_timestamp2(cmd, P::BOTTOM_OF_PIPE, s.queries, 5);
+            d.end_command_buffer(cmd)?;
+        }
+
+        let cmds = [cmd];
+        let (waits, signals): (Vec<vk::Semaphore>, Vec<vk::Semaphore>) = match (&self.swap, image_index) {
+            (Some(sw), Some(ii)) => (vec![s.acquired], vec![sw.done[ii as usize]]),
+            _ => (vec![], vec![]),
+        };
+        let stages = [vk::PipelineStageFlags::TRANSFER];
+        let submit = vk::SubmitInfo::default()
+            .command_buffers(&cmds)
+            .wait_semaphores(&waits)
+            .wait_dst_stage_mask(&stages[..waits.len()])
+            .signal_semaphores(&signals);
+        unsafe { d.queue_submit(self.ctx.queue, &[submit], s.fence)? };
+        s.pending =
+            Some(Pending { frame: self.frame, captures: captures.iter().cloned().zip(offsets).collect(), probe });
+        self.frame += 1;
+
+        if let (Some(sw), Some(ii)) = (&self.swap, image_index) {
+            let scs = [sw.swapchain];
+            let idx = [ii];
+            let pi = vk::PresentInfoKHR::default().wait_semaphores(&signals).swapchains(&scs).image_indices(&idx);
+            match unsafe { self.ctx.swapchain_fn.as_ref().unwrap().queue_present(self.ctx.queue, &pi) } {
+                Ok(false) => {}
+                Ok(true) | Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => return Ok(false),
+                Err(e) => return Err(e.into()),
+            }
+        }
+        Ok(true)
+    }
+
+    fn instance_data(&self, instances: &[DrawInstance]) -> (Vec<[u32; 4]>, Vec<vk::AccelerationStructureInstanceKHR>) {
+        let mut table = Vec::with_capacity(instances.len());
+        let mut tl = Vec::with_capacity(instances.len());
+        for (i, inst) in instances.iter().take(MAX_INSTANCES).enumerate() {
+            let Some(b) = self.blas.get(&inst.mesh) else { continue };
+            let m = Mat3::from_rotation_y(-inst.yaw as f32) * (inst.scale as f32);
+            let p: Vec3 = inst.pos.as_vec3();
+            let c = m.to_cols_array_2d();
+            let matrix =
+                [c[0][0], c[1][0], c[2][0], p.x, c[0][1], c[1][1], c[2][1], p.y, c[0][2], c[1][2], c[2][2], p.z];
+            table.push([b.vtx_off, b.idx_off, inst.material, 0]);
+            tl.push(vk::AccelerationStructureInstanceKHR {
+                transform: vk::TransformMatrixKHR { matrix },
+                instance_custom_index_and_mask: vk::Packed24_8::new(i as u32, 0xff),
+                instance_shader_binding_table_record_offset_and_flags: vk::Packed24_8::new(
+                    0,
+                    vk::GeometryInstanceFlagsKHR::TRIANGLE_FACING_CULL_DISABLE.as_raw() as u8,
+                ),
+                acceleration_structure_reference: vk::AccelerationStructureReferenceKHR { device_handle: b.address },
+            });
+        }
+        (table, tl)
+    }
+
+    /// Wait for all frames and collect their results (used at shutdown and in replay).
+    pub fn drain(&mut self) -> Result<Vec<FrameDone>> {
+        unsafe { self.ctx.device.device_wait_idle()? };
+        let mut out = Vec::new();
+        for k in 0..FRAMES_IN_FLIGHT as u64 {
+            let si = ((self.frame + k) % FRAMES_IN_FLIGHT as u64) as usize;
+            if let Some(f) = self.collect(si) {
+                out.push(f);
+            }
+        }
+        out.sort_by_key(|f| f.frame);
+        Ok(out)
+    }
+}
+
+impl Drop for Renderer {
+    fn drop(&mut self) {
+        let ctx = &self.ctx;
+        unsafe {
+            let _ = ctx.device.device_wait_idle();
+            for (_, p) in self.retired.drain(..) {
+                ctx.device.destroy_pipeline(p, None);
+            }
+            for (_, p) in self.pipelines.drain() {
+                ctx.device.destroy_pipeline(p, None);
+            }
+            for mut s in self.slots.drain(..) {
+                ctx.device.destroy_fence(s.fence, None);
+                ctx.device.destroy_semaphore(s.acquired, None);
+                ctx.device.destroy_query_pool(s.queries, None);
+                ctx.accel.destroy_acceleration_structure(s.tlas, None);
+                for b in [
+                    &mut s.ubo,
+                    &mut s.instances,
+                    &mut s.lights,
+                    &mut s.tlas_instances,
+                    &mut s.tlas_buf,
+                    &mut s.scratch,
+                    &mut s.capture,
+                    &mut s.probe,
+                ] {
+                    ctx.destroy_buffer(b);
+                }
+            }
+            for (_, mut b) in self.blas.drain() {
+                ctx.accel.destroy_acceleration_structure(b.accel, None);
+                ctx.destroy_buffer(&mut b.buf);
+            }
+            if let Some(mut t) = self.targets.take() {
+                for i in [&mut t.radiance, &mut t.depth, &mut t.normal, &mut t.ldr] {
+                    ctx.destroy_image(i);
+                }
+            }
+            if let Some(s) = self.swap.take() {
+                for sem in s.done {
+                    ctx.device.destroy_semaphore(sem, None);
+                }
+                ctx.swapchain_fn.as_ref().unwrap().destroy_swapchain(s.swapchain, None);
+            }
+            for b in [&mut self.vertices, &mut self.indices, &mut self.materials, &mut self.eye] {
+                ctx.destroy_buffer(b);
+            }
+            ctx.device.destroy_descriptor_pool(self.pool, None);
+            ctx.device.destroy_pipeline_layout(self.layout, None);
+            ctx.device.destroy_descriptor_set_layout(self.set_layout, None);
+        }
+    }
+}
+
+pub fn align(v: u64, a: u64) -> u64 {
+    v.div_ceil(a.max(1)) * a.max(1)
+}
+
+fn bytes_of(pc: &[u32; 8]) -> &[u8] {
+    unsafe { std::slice::from_raw_parts(pc.as_ptr() as *const u8, 32) }
+}
+
+/// Which mesh draws a scene object.
+pub fn mesh_for(kind: Kind, variant: u32) -> MeshKey {
+    match kind {
+        Kind::Rock => MeshKey::Rock(variant),
+        Kind::Box => MeshKey::Cube,
+        Kind::Plant => MeshKey::Shrub,
+    }
+}

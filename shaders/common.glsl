@@ -1,0 +1,99 @@
+// Shared bindings and lighting for every compute pass. Units: radiance and luminance in cd/m²
+// (per linear-sRGB channel, normalised so luminance = Y), illuminance in lux. Positions are
+// relative to the camera (P3).
+#extension GL_EXT_ray_query : require
+
+layout(set = 0, binding = 0) uniform accelerationStructureEXT tlas;
+layout(set = 0, binding = 1, rgba32f) uniform image2D img_radiance;
+layout(set = 0, binding = 2, r32f) uniform image2D img_depth;
+layout(set = 0, binding = 3, rgba16f) uniform image2D img_normal;
+layout(set = 0, binding = 4, rgba8) uniform image2D img_ldr;
+
+struct Vertex { vec4 pos; vec4 nrm; };
+layout(std430, set = 0, binding = 5) readonly buffer Vertices { Vertex vertices[]; };
+layout(std430, set = 0, binding = 6) readonly buffer Indices { uint indices[]; };
+// x: first vertex, y: first index, z: material, w: flags
+layout(std430, set = 0, binding = 7) readonly buffer Instances { uvec4 instances[]; };
+// rgb: albedo (linear), a: roughness
+layout(std430, set = 0, binding = 8) readonly buffer Materials { vec4 materials[]; };
+
+layout(std140, set = 0, binding = 9) uniform Frame {
+    vec4 cam_right;   // xyz right, w tan(fov_y / 2)
+    vec4 cam_up;      // xyz up, w aspect
+    vec4 cam_fwd;
+    vec4 res;         // w, h, 1/w, 1/h
+    vec4 sun_dir;     // xyz toward the sun, w illuminance at ground (lux)
+    vec4 sun_color;   // rgb luminance-normalised, w angular radius (rad)
+    vec4 sky_zenith;  // rgb cd/m²
+    vec4 sky_horizon; // rgb cd/m²
+    uvec4 ints;       // frame index, tick, light count, sky samples per pixel
+    vec4 eye;         // dt (s), tau light (s), tau dark (s), key
+    vec4 view;        // view mode, exposure bias (EV), manual EV100, auto (1/0)
+} F;
+
+struct Light { vec4 pos_radius; vec4 intensity; }; // intensity in candela per channel
+layout(std430, set = 0, binding = 10) readonly buffer Lights { Light lights[]; };
+layout(std430, set = 0, binding = 11) buffer Eye { float adapted; float scene_avg; float pad0; float pad1; } eye;
+layout(std430, set = 0, binding = 12) buffer Probe { vec4 head; vec4 points[64]; vec4 normals[64]; vec4 results[64]; } probe;
+layout(std430, set = 0, binding = 13) buffer Capture { uint cap[]; };
+
+layout(push_constant) uniform PC { uvec4 a; uvec4 b; } pc;
+
+const float PI = 3.14159265358979;
+const vec3 LUMA = vec3(0.2126, 0.7152, 0.0722);
+
+uint pcg(inout uint s) {
+    s = s * 747796405u + 2891336453u;
+    uint w = ((s >> ((s >> 28u) + 4u)) ^ s) * 277803737u;
+    return (w >> 22u) ^ w;
+}
+float rnd(inout uint s) { return float(pcg(s) >> 8) * (1.0 / 16777216.0); }
+
+vec3 sky_radiance(vec3 d) {
+    float t = sqrt(clamp(d.y, 0.0, 1.0));
+    vec3 L = mix(F.sky_horizon.rgb, F.sky_zenith.rgb, t);
+    float c = max(dot(d, F.sun_dir.xyz), 0.0);
+    L *= 1.0 + 3.0 * pow(c, 12.0) * smoothstep(-0.1, 0.05, F.sun_dir.y);
+    if (d.y < 0.0) L *= 0.2;
+    return L;
+}
+
+bool visible(vec3 o, vec3 d, float tmax) {
+    rayQueryEXT q;
+    rayQueryInitializeEXT(q, tlas, gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsOpaqueEXT, 0xff, o, 1e-3, d, tmax);
+    while (rayQueryProceedEXT(q)) {}
+    return rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT;
+}
+
+vec3 cosine_dir(vec3 n, inout uint s) {
+    float u = rnd(s), v = rnd(s);
+    float r = sqrt(u), phi = 2.0 * PI * v;
+    vec3 t = normalize(abs(n.y) < 0.99 ? cross(n, vec3(0, 1, 0)) : cross(n, vec3(1, 0, 0)));
+    vec3 b = cross(n, t);
+    return normalize(t * (r * cos(phi)) + b * (r * sin(phi)) + n * sqrt(max(0.0, 1.0 - u)));
+}
+
+// Illuminance on a surface at p with normal n, split by source. Only registered sources light
+// the world (I5): sun, sky and lamps. No ambient term.
+void illuminance(vec3 p, vec3 n, inout uint s, uint sky_samples, out vec3 e_sun, out vec3 e_sky, out vec3 e_lamp) {
+    vec3 o = p + n * 2e-3;
+    e_sun = vec3(0);
+    float ndl = dot(n, F.sun_dir.xyz);
+    if (ndl > 0.0 && F.sun_dir.w > 0.0 && visible(o, F.sun_dir.xyz, 1e5))
+        e_sun = F.sun_color.rgb * F.sun_dir.w * ndl;
+    e_sky = vec3(0);
+    for (uint i = 0u; i < sky_samples; i++) {
+        vec3 d = cosine_dir(n, s);
+        if (visible(o, d, 1e4)) e_sky += sky_radiance(d);
+    }
+    if (sky_samples > 0u) e_sky *= PI / float(sky_samples);
+    e_lamp = vec3(0);
+    for (uint i = 0u; i < F.ints.z; i++) {
+        vec3 to = lights[i].pos_radius.xyz - p;
+        float d2 = dot(to, to);
+        vec3 l = to * inversesqrt(d2);
+        float c = dot(n, l);
+        if (c > 0.0 && visible(o, l, sqrt(d2) - lights[i].pos_radius.w))
+            e_lamp += lights[i].intensity.rgb * c / d2;
+    }
+}

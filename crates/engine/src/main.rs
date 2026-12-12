@@ -1,0 +1,281 @@
+//! Linger development build. Windowed by default; `--headless` renders offscreen and
+//! `--replay <session>` replays a session log and checks every capture hash.
+
+mod devlink;
+mod engine;
+mod env;
+mod gfx;
+mod hash;
+mod params;
+mod player;
+mod scene;
+mod script;
+mod session;
+mod telemetry;
+mod worldgen;
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result, bail};
+use ash::vk;
+use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
+use winit::application::ApplicationHandler;
+use winit::event::{DeviceEvent, DeviceId, ElementState, MouseButton, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, EventLoop};
+use winit::keyboard::{KeyCode, PhysicalKey};
+use winit::window::{Window, WindowId};
+
+use engine::{Engine, Options, Reply};
+use player::{Input, keys};
+
+struct Args {
+    headless: bool,
+    frames: Option<u64>,
+    replay: Option<PathBuf>,
+    link: Option<String>,
+    width: u32,
+    height: u32,
+    vsync: bool,
+    validation: bool,
+    seed: u64,
+    script: Option<PathBuf>,
+    no_log: bool,
+}
+
+const USAGE: &str = "linger [--headless] [--frames N] [--replay SESSION] [--link ADDR | --no-link] [--size WxH]
+       [--no-vsync] [--validation] [--seed N] [--script FILE.luau] [--no-log]";
+
+fn parse_args() -> Result<Args> {
+    let mut a = Args {
+        headless: false,
+        frames: None,
+        replay: None,
+        link: Some(linger_link::DEFAULT_ADDR.into()),
+        width: 2560,
+        height: 1440,
+        vsync: true,
+        validation: false,
+        seed: 1,
+        script: None,
+        no_log: false,
+    };
+    let mut it = std::env::args().skip(1);
+    while let Some(arg) = it.next() {
+        let mut val = || it.next().with_context(|| format!("{arg} needs a value"));
+        match arg.as_str() {
+            "--headless" => a.headless = true,
+            "--frames" => a.frames = Some(val()?.parse()?),
+            "--replay" => a.replay = Some(val()?.into()),
+            "--link" => a.link = Some(val()?),
+            "--no-link" => a.link = None,
+            "--size" => {
+                let v = val()?;
+                let (w, h) = v.split_once('x').context("--size WxH")?;
+                a.width = w.parse()?;
+                a.height = h.parse()?;
+            }
+            "--no-vsync" => a.vsync = false,
+            "--validation" => a.validation = true,
+            "--seed" => a.seed = val()?.parse()?,
+            "--script" => a.script = Some(val()?.into()),
+            "--no-log" => a.no_log = true,
+            "-h" | "--help" => {
+                println!("{USAGE}");
+                std::process::exit(0);
+            }
+            other => bail!("unknown argument {other}\n{USAGE}"),
+        }
+    }
+    Ok(a)
+}
+
+fn options(a: &Args) -> Options {
+    let root = std::env::current_dir().unwrap_or_default();
+    Options {
+        seed: a.seed,
+        shaders_dir: root.join("shaders"),
+        sessions_dir: root.join("sessions"),
+        captures_dir: root.join("captures"),
+        link_addr: a.link.clone(),
+        replay: a.replay.clone(),
+        log: !a.no_log,
+    }
+}
+
+fn start_script(e: &mut Engine, path: &Option<PathBuf>) {
+    if let Some(p) = path {
+        let params = serde_json::json!({"path": p.display().to_string()});
+        e.handle("script.run", params, Reply::Silent, Instant::now());
+    }
+}
+
+fn main() -> Result<()> {
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+    let args = parse_args()?;
+    if args.headless || args.replay.is_some() {
+        run_headless(args)
+    } else {
+        let el = EventLoop::new()?;
+        let mut app = App { args, engine: None, window: None, keys: 0, look: [0.0; 2], looking: false, error: None };
+        el.run_app(&mut app)?;
+        match app.error {
+            Some(e) => Err(e),
+            None => Ok(()),
+        }
+    }
+}
+
+fn run_headless(args: Args) -> Result<()> {
+    let ctx = gfx::ctx::Ctx::new(None, args.validation)?;
+    let extent = vk::Extent2D { width: args.width, height: args.height };
+    let mut e = Engine::new(ctx, extent, args.vsync, options(&args))?;
+    let replay = args.replay.is_some();
+    start_script(&mut e, &args.script);
+    let pace = Duration::from_secs_f64(1.0 / 60.0);
+    let mut next = Instant::now();
+    loop {
+        if replay {
+            if !e.frame_replay()? {
+                break;
+            }
+        } else {
+            e.frame_live(Input::default())?;
+            next += pace;
+            let now = Instant::now();
+            if next > now {
+                std::thread::sleep(next - now);
+            } else {
+                next = now;
+            }
+        }
+        if e.quit || args.frames.is_some_and(|n| e.frame_index() >= n) {
+            break;
+        }
+    }
+    let report = e.shutdown()?;
+    println!("{}", serde_json::to_string_pretty(&report)?);
+    if replay && report["mismatched"].as_array().is_some_and(|m| !m.is_empty()) {
+        bail!("replay did not reproduce every captured frame");
+    }
+    Ok(())
+}
+
+// Field order matters: the engine (and its Vulkan surface) must drop before the window.
+struct App {
+    args: Args,
+    engine: Option<Engine>,
+    window: Option<Arc<Window>>,
+    keys: u32,
+    look: [f64; 2],
+    looking: bool,
+    error: Option<anyhow::Error>,
+}
+
+impl App {
+    fn init(&mut self, el: &ActiveEventLoop) -> Result<()> {
+        let attrs = Window::default_attributes()
+            .with_title("Linger [dev]")
+            .with_inner_size(winit::dpi::PhysicalSize::new(self.args.width, self.args.height));
+        let window = Arc::new(el.create_window(attrs)?);
+        let handles = (window.display_handle()?.as_raw(), window.window_handle()?.as_raw());
+        let ctx = gfx::ctx::Ctx::new(Some(handles), self.args.validation)?;
+        let sz = window.inner_size();
+        let mut e = Engine::new(
+            ctx,
+            vk::Extent2D { width: sz.width, height: sz.height },
+            self.args.vsync,
+            options(&self.args),
+        )?;
+        start_script(&mut e, &self.args.script);
+        self.engine = Some(e);
+        self.window = Some(window);
+        Ok(())
+    }
+
+    fn fail(&mut self, el: &ActiveEventLoop, e: anyhow::Error) {
+        log::error!("{e:#}");
+        self.error = Some(e);
+        el.exit();
+    }
+}
+
+impl ApplicationHandler for App {
+    fn resumed(&mut self, el: &ActiveEventLoop) {
+        if self.engine.is_none()
+            && let Err(e) = self.init(el)
+        {
+            self.fail(el, e);
+        }
+    }
+
+    fn window_event(&mut self, el: &ActiveEventLoop, _id: WindowId, ev: WindowEvent) {
+        let Some(e) = self.engine.as_mut() else { return };
+        match ev {
+            WindowEvent::CloseRequested => {
+                if let Err(err) = e.shutdown() {
+                    log::error!("{err:#}");
+                }
+                self.engine = None;
+                el.exit();
+            }
+            WindowEvent::Resized(sz) => e.resize_to = Some((sz.width, sz.height)),
+            WindowEvent::KeyboardInput { event, .. } => {
+                let bit = match event.physical_key {
+                    PhysicalKey::Code(KeyCode::KeyW | KeyCode::ArrowUp) => keys::FORWARD,
+                    PhysicalKey::Code(KeyCode::KeyS | KeyCode::ArrowDown) => keys::BACK,
+                    PhysicalKey::Code(KeyCode::KeyA | KeyCode::ArrowLeft) => keys::LEFT,
+                    PhysicalKey::Code(KeyCode::KeyD | KeyCode::ArrowRight) => keys::RIGHT,
+                    PhysicalKey::Code(KeyCode::ShiftLeft | KeyCode::ShiftRight) => keys::BRISK,
+                    _ => 0,
+                };
+                if event.state == ElementState::Pressed {
+                    self.keys |= bit;
+                } else {
+                    self.keys &= !bit;
+                }
+            }
+            WindowEvent::MouseInput { button: MouseButton::Right | MouseButton::Left, state, .. } => {
+                self.looking = state == ElementState::Pressed;
+            }
+            WindowEvent::RedrawRequested => {
+                let input = Input { keys: self.keys, look: std::mem::take(&mut self.look) };
+                if let Err(err) = e.frame_live(input) {
+                    self.fail(el, err);
+                    return;
+                }
+                if e.frame_index() % 30 == 0
+                    && let Some(w) = &self.window
+                {
+                    w.set_title(&e.title());
+                }
+                let quit = e.quit || self.args.frames.is_some_and(|n| e.frame_index() >= n);
+                if quit {
+                    match e.shutdown() {
+                        Ok(r) => println!("{}", serde_json::to_string_pretty(&r).unwrap_or_default()),
+                        Err(err) => log::error!("{err:#}"),
+                    }
+                    self.engine = None;
+                    el.exit();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn device_event(&mut self, _el: &ActiveEventLoop, _id: DeviceId, ev: DeviceEvent) {
+        if let DeviceEvent::MouseMotion { delta } = ev
+            && self.looking
+        {
+            self.look[0] += delta.0 * 0.0025;
+            self.look[1] -= delta.1 * 0.0025;
+        }
+    }
+
+    fn about_to_wait(&mut self, _el: &ActiveEventLoop) {
+        if let Some(w) = &self.window {
+            w.request_redraw();
+        }
+    }
+}

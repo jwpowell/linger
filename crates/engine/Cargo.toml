@@ -1,0 +1,30 @@
+[package]
+name = "linger"
+edition.workspace = true
+version.workspace = true
+
+[features]
+default = ["dev"]
+# Development and playtest builds carry the live link (S14). Game builds omit it (I16).
+dev = []
+
+[dependencies]
+linger-link = { path = "../link" }
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+log.workspace = true
+env_logger.workspace = true
+crossbeam-channel.workspace = true
+ash = "0.38"
+ash-window = "0.13"
+gpu-allocator = { version = "0.28", default-features = false, features = ["vulkan", "std"] }
+winit = "0.30"
+raw-window-handle = "0.6"
+glam = "0.34"
+shaderc = "0.10"
+png = "0.18"
+mlua = { version = "0.12.3", features = ["luau", "serialize"] }
+
+[lints]
+workspace = true

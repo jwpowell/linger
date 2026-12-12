@@ -1,0 +1,43 @@
+#version 460
+// Live-link capture: crops a region of one buffer, box-filters it to the requested size and
+// writes it to the host-visible capture buffer. a = region (x, y, w, h); b = (out w, out h,
+// source, word offset). Source 0 = final image as packed RGBA8; 1 radiance, 2 depth, 3 normal
+// as four floats per pixel.
+#include "common.glsl"
+layout(local_size_x = 8, local_size_y = 8) in;
+
+vec4 fetch(uint src, ivec2 p) {
+    if (src == 0u) return imageLoad(img_ldr, p);
+    if (src == 1u) return imageLoad(img_radiance, p);
+    if (src == 2u) return imageLoad(img_depth, p);
+    return imageLoad(img_normal, p);
+}
+
+void main() {
+    uvec2 o = gl_GlobalInvocationID.xy;
+    uvec2 outsz = pc.b.xy;
+    if (o.x >= outsz.x || o.y >= outsz.y) return;
+    uvec4 r = pc.a;
+    uint src = pc.b.z;
+    uvec2 p0 = r.xy + (o * r.zw) / outsz;
+    uvec2 p1 = max(r.xy + ((o + 1u) * r.zw) / outsz, p0 + 1u);
+    uvec2 step = max((p1 - p0) / 8u, uvec2(1));
+    vec4 acc = vec4(0);
+    float n = 0.0;
+    for (uint y = p0.y; y < p1.y; y += step.y)
+        for (uint x = p0.x; x < p1.x; x += step.x) {
+            acc += fetch(src, ivec2(x, y));
+            n += 1.0;
+        }
+    acc /= n;
+    uint idx = o.y * outsz.x + o.x;
+    if (src == 0u) {
+        cap[pc.b.w + idx] = packUnorm4x8(acc);
+    } else {
+        uint base = pc.b.w + idx * 4u;
+        cap[base] = floatBitsToUint(acc.x);
+        cap[base + 1u] = floatBitsToUint(acc.y);
+        cap[base + 2u] = floatBitsToUint(acc.z);
+        cap[base + 3u] = floatBitsToUint(acc.w);
+    }
+}

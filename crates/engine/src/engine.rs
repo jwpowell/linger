@@ -1,0 +1,947 @@
+//! The frame loop. One frame:
+//!
+//! 1. wait for the frame slot and collect finished GPU work (timings, captures, probes);
+//! 2. live: drain live-link requests, shader reloads and frame-phase scripts. Replay: apply the logged changes;
+//! 3. run this frame's simulation ticks (tick-phase scripts resume just before their tick);
+//! 4. render and present, then answer requests that wait for the change to be on screen (B14).
+//!
+//! Every change is logged by frame (and tick), together with the tick each frame rendered at,
+//! so a replay reproduces the same frames.
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
+use std::time::Instant;
+
+use anyhow::{Context, Result, bail};
+use ash::vk;
+use crossbeam_channel::{Receiver, Sender};
+use glam::DVec3;
+use serde_json::{Value, json};
+
+use crate::env::{self, EnvParams, TICK_DT};
+use crate::gfx::ctx::Ctx;
+use crate::gfx::renderer::{
+    self, CaptureJob, DrawInstance, DrawLight, FrameUniforms, MeshKey, ProbeJob, Renderer, Source,
+};
+use crate::gfx::shaders::{self, ShaderWatcher};
+use crate::hash::{self, StableHasher};
+use crate::params::{PValue, ParamId, Params};
+use crate::player::{Camera, Input, PlayerParams};
+use crate::scene::Scene;
+use crate::script::{Script, Slot};
+use crate::session::{CaptureRecord, Change, Header, Replay, SessionLog};
+use crate::telemetry::{self, FrameRec, Telemetry, WorkerDone, WorkerJob};
+use linger_link::{LinkServer, Replier};
+
+/// Where an answer goes: a live-link client, a waiting script, or nowhere.
+pub enum Reply {
+    Link(Replier),
+    Slot(Slot),
+    Silent,
+}
+
+impl Reply {
+    pub fn ok(self, v: Value) {
+        match self {
+            Reply::Link(r) => r.ok(v),
+            Reply::Slot(s) => *s.borrow_mut() = Some(Ok(v)),
+            Reply::Silent => {}
+        }
+    }
+    pub fn err(self, e: impl Into<String>) {
+        let e = e.into();
+        match self {
+            Reply::Link(r) => r.err(e),
+            Reply::Slot(s) => *s.borrow_mut() = Some(Err(e)),
+            Reply::Silent => {}
+        }
+    }
+    pub fn result(self, r: Result<Value>) {
+        match r {
+            Ok(v) => self.ok(v),
+            Err(e) => self.err(format!("{e:#}")),
+        }
+    }
+}
+
+pub struct RenderParams {
+    pub sky_samples: ParamId,
+    pub view_mode: ParamId,
+    pub exposure_bias: ParamId,
+    pub auto_exposure: ParamId,
+    pub manual_ev: ParamId,
+    pub key: ParamId,
+    pub tau_light: ParamId,
+    pub tau_dark: ParamId,
+}
+
+impl RenderParams {
+    fn register(p: &mut Params) -> Self {
+        Self {
+            sky_samples: p.register(
+                "render.sky_samples",
+                "S9",
+                PValue::I32(4),
+                (0.0, 64.0),
+                "rays/px",
+                "Sky visibility rays per pixel (noisy until a denoiser lands)",
+            ),
+            view_mode: p.register(
+                "render.view_mode",
+                "S9",
+                PValue::I32(0),
+                (0.0, 3.0),
+                "",
+                "0 final, 1 normals, 2 depth, 3 false-colour luminance",
+            ),
+            exposure_bias: p.register(
+                "eye.exposure_bias_ev",
+                "S10",
+                PValue::F32(0.0),
+                (-10.0, 10.0),
+                "EV",
+                "Development exposure bias on top of adaptation",
+            ),
+            auto_exposure: p.register(
+                "eye.auto",
+                "S10",
+                PValue::Bool(true),
+                (0.0, 1.0),
+                "",
+                "Adapt to the scene (placeholder eye model)",
+            ),
+            manual_ev: p.register(
+                "eye.manual_ev100",
+                "S10",
+                PValue::F32(12.0),
+                (-10.0, 20.0),
+                "EV100",
+                "Fixed exposure when eye.auto is off",
+            ),
+            key: p.register(
+                "eye.key",
+                "S10",
+                PValue::F32(0.18),
+                (0.01, 1.0),
+                "",
+                "Display value of the adapted luminance",
+            ),
+            tau_light: p.register(
+                "eye.tau_light_s",
+                "S10",
+                PValue::F32(0.4),
+                (0.01, 30.0),
+                "s",
+                "Time constant when brightening",
+            ),
+            tau_dark: p.register(
+                "eye.tau_dark_s",
+                "S10",
+                PValue::F32(90.0),
+                (0.1, 1800.0),
+                "s",
+                "Time constant when darkening (human dark adaptation takes minutes)",
+            ),
+        }
+    }
+}
+
+pub struct Options {
+    pub seed: u64,
+    pub shaders_dir: PathBuf,
+    pub sessions_dir: PathBuf,
+    pub captures_dir: PathBuf,
+    pub link_addr: Option<String>,
+    pub replay: Option<PathBuf>,
+    pub log: bool,
+}
+
+pub struct CaptureTask {
+    pub reply: Option<Reply>,
+    pub source: Source,
+    pub region: [u32; 4],
+    pub out: [u32; 2],
+    pub total: usize,
+    pub every: u64,
+    pub next_frame: u64,
+    pub issued: usize,
+    pub results: Vec<Option<Value>>,
+    pub paths: Vec<Option<PathBuf>>,
+    pub inline: bool,
+    pub clip: bool,
+    pub start_frame: u64,
+}
+
+pub struct ReplayDriver {
+    pub replay: Replay,
+    pub expected: HashMap<(u64, String), String>,
+    pub matched: usize,
+    pub states_matched: usize,
+    pub mismatched: Vec<Value>,
+}
+
+pub struct Engine {
+    pub r: Renderer,
+    pub params: Params,
+    pub pp: PlayerParams,
+    pub ep: EnvParams,
+    pub rp: RenderParams,
+    pub scene: Scene,
+    pub camera: Camera,
+    pub seed: u64,
+    pub start_planet_s: f64,
+    pub tick: u64,
+    pub input: Input,
+    pub tick_phase: Option<u64>,
+    pub log: Option<SessionLog>,
+    pub replay: Option<ReplayDriver>,
+    pub opts: Options,
+    pub watcher: Option<ShaderWatcher>,
+    pub shader_hashes: BTreeMap<String, String>,
+    pub shader_status: Value,
+    pending_reload: Option<(Instant, f64)>,
+    link: Option<LinkServer>,
+    pub views: BTreeMap<String, Camera>,
+    pub telemetry: Telemetry,
+    cap_tx: Sender<WorkerJob>,
+    cap_rx: Receiver<WorkerDone>,
+    pub tasks: HashMap<u64, CaptureTask>,
+    pub next_task: u64,
+    pub probes: Vec<(ProbeJob, Option<Reply>)>,
+    pub probe_waiters: HashMap<u64, Reply>,
+    pub scripts: Vec<Script>,
+    pub next_script: u64,
+    pub deferred: Vec<(Reply, Value, Instant)>,
+    last_frame_start: Option<Instant>,
+    acc: f64,
+    pub quit: bool,
+    pub eye: [f32; 2],
+    pub resize_to: Option<(u32, u32)>,
+    pub last_sky: Option<env::Sky>,
+}
+
+impl Engine {
+    pub fn new(ctx: Ctx, extent: vk::Extent2D, vsync: bool, opts: Options) -> Result<Self> {
+        let replay = match &opts.replay {
+            Some(p) => Some(Replay::load(p)?),
+            None => None,
+        };
+        let seed = replay.as_ref().map(|r| r.header.seed).unwrap_or(opts.seed);
+        let extent =
+            replay.as_ref().map(|r| vk::Extent2D { width: r.header.width, height: r.header.height }).unwrap_or(extent);
+        let mut r = Renderer::new(ctx, seed, extent, vsync)?;
+
+        let mut params = Params::default();
+        let pp = PlayerParams::register(&mut params);
+        let ep = EnvParams::register(&mut params);
+        let rp = RenderParams::register(&mut params);
+
+        // Pipelines: from the session in replay, else compiled from the shader directory.
+        let mut shader_hashes = BTreeMap::new();
+        let mut spirv_store = BTreeMap::new();
+        if let Some(rep) = &replay {
+            for (name, h) in &rep.header.shaders {
+                let words = rep.load_spirv(h)?;
+                let p = Renderer::create_pipeline(&r.ctx.device, r.layout, &words)?;
+                r.install_pipeline(name, p);
+                shader_hashes.insert(name.clone(), h.clone());
+            }
+        } else {
+            let res = shaders::compile_all(&opts.shaders_dir, Instant::now(), None);
+            if let Some((name, e)) = res.errors.first() {
+                bail!("shader {name} failed to compile:\n{e}");
+            }
+            for c in res.compiled {
+                let p = Renderer::create_pipeline(&r.ctx.device, r.layout, &c.spirv)?;
+                r.install_pipeline(&c.name, p);
+                let h = hash::hex(c.hash);
+                shader_hashes.insert(c.name.clone(), h.clone());
+                spirv_store.insert(h, c.spirv);
+            }
+        }
+
+        let camera = replay.as_ref().map(|r| r.header.camera.clone()).unwrap_or_else(|| Camera::spawn(seed));
+        let start_planet_s = replay.as_ref().map(|r| r.header.start_planet_s).unwrap_or(env::DEFAULT_START_S);
+        if let Some(rep) = &replay {
+            for (k, v) in rep.header.params.as_object().into_iter().flatten() {
+                if let Ok(pv) = params.parse(k, v) {
+                    let _ = params.set(k, pv);
+                }
+            }
+        }
+
+        let log = if opts.log && replay.is_none() {
+            let header = Header {
+                linger_session: 1,
+                seed,
+                start_planet_s,
+                width: extent.width,
+                height: extent.height,
+                params: params.snapshot(),
+                camera: camera.clone(),
+                shaders: shader_hashes.clone(),
+                created: now_stamp(),
+            };
+            Some(SessionLog::create(&opts.sessions_dir, &header, &spirv_store)?)
+        } else {
+            None
+        };
+
+        let watcher = if cfg!(feature = "dev") && replay.is_none() {
+            let device = r.ctx.device.clone();
+            let layout = r.layout;
+            Some(ShaderWatcher::start(
+                opts.shaders_dir.clone(),
+                Box::new(move |spirv: &[u32]| Renderer::create_pipeline(&device, layout, spirv)),
+            ))
+        } else {
+            None
+        };
+        let link = match (&opts.link_addr, &replay) {
+            (Some(a), None) if cfg!(feature = "dev") => {
+                let l = LinkServer::start(a)?;
+                log::info!("live link listening on {}", l.addr);
+                Some(l)
+            }
+            _ => None,
+        };
+        let views = load_views(&opts.sessions_dir);
+        let (cap_tx, cap_rx) = telemetry::start_worker();
+        let replay = replay.map(|rep| {
+            let expected = rep
+                .captures
+                .iter()
+                .map(|c| ((c.frame, format!("{:?}{:?}{:?}", c.source, c.region, c.out)), c.hash.clone()))
+                .collect();
+            ReplayDriver { replay: rep, expected, matched: 0, states_matched: 0, mismatched: Vec::new() }
+        });
+        r.extent = extent;
+        Ok(Self {
+            r,
+            params,
+            pp,
+            ep,
+            rp,
+            scene: Scene::new(seed),
+            camera,
+            seed,
+            start_planet_s,
+            tick: 0,
+            input: Input::default(),
+            tick_phase: None,
+            log,
+            replay,
+            opts,
+            watcher,
+            shader_hashes,
+            shader_status: json!({"errors": []}),
+            pending_reload: None,
+            link,
+            views,
+            telemetry: Telemetry::default(),
+            cap_tx,
+            cap_rx,
+            tasks: HashMap::new(),
+            next_task: 1,
+            probes: Vec::new(),
+            probe_waiters: HashMap::new(),
+            scripts: Vec::new(),
+            next_script: 1,
+            deferred: Vec::new(),
+            last_frame_start: None,
+            acc: 0.0,
+            quit: false,
+            eye: [0.0; 2],
+            resize_to: None,
+            last_sky: None,
+        })
+    }
+
+    pub fn frame_index(&self) -> u64 {
+        self.r.frame_index()
+    }
+
+    pub fn planet_time(&self) -> f64 {
+        env::planet_time(self.start_planet_s, self.tick, self.scene.time_offset_s)
+    }
+
+    /// Apply a change to the world or the dev state. Shared by live play and replay.
+    pub fn apply_change(&mut self, c: &Change) -> Result<Value> {
+        Ok(match c {
+            Change::Param { name, value } => {
+                let v = self.params.parse(name, value)?;
+                let old = self.params.set(name, v)?;
+                json!({"name": name, "value": v.to_json(), "previous": old.to_json()})
+            }
+            Change::ParamReset => {
+                self.params.reset_all();
+                json!({})
+            }
+            Change::Dev { op } => {
+                let seq = self.scene.apply(op.clone(), self.frame_index())?;
+                json!({"overlay_seq": seq})
+            }
+            Change::OverlayRemove { seq } => {
+                self.scene.remove_overlay_entry(*seq)?;
+                json!({})
+            }
+            Change::OverlayClear => {
+                self.scene.clear_overlay();
+                json!({})
+            }
+            Change::Shader { name, hash } => {
+                if let Some(rd) = &self.replay {
+                    let words = rd.replay.load_spirv(hash)?;
+                    let p = Renderer::create_pipeline(&self.r.ctx.device, self.r.layout, &words)?;
+                    self.r.install_pipeline(name, p);
+                }
+                self.shader_hashes.insert(name.clone(), hash.clone());
+                json!({})
+            }
+            Change::Input { input } => {
+                self.input = *input;
+                self.camera.apply_look(input.look);
+                json!({})
+            }
+            Change::Camera { camera } => {
+                self.camera = camera.clone();
+                json!({"camera": camera})
+            }
+            Change::Resize { width, height } => {
+                self.r.resize(vk::Extent2D { width: *width, height: *height })?;
+                json!({})
+            }
+        })
+    }
+
+    /// Live path: apply a change and log it at the current frame (and tick, inside the tick loop).
+    pub fn commit(&mut self, c: Change) -> Result<Value> {
+        let v = self.apply_change(&c)?;
+        let (f, t) = (self.frame_index(), self.tick_phase);
+        if let Some(log) = &mut self.log {
+            log.change(f, t, &c)?;
+        }
+        Ok(v)
+    }
+
+    /// One live frame. `input` is the player's input gathered since the last frame.
+    pub fn frame_live(&mut self, input: Input) -> Result<()> {
+        let start = Instant::now();
+        let interval = self.last_frame_start.map(|t| start.duration_since(t).as_secs_f64()).unwrap_or(0.0);
+        self.last_frame_start = Some(start);
+        self.acc += interval;
+        let ticks = ((self.acc / TICK_DT).floor() as u64).min(600);
+        self.acc -= ticks as f64 * TICK_DT;
+        if self.acc > 1.0 {
+            self.acc = 0.0;
+        }
+
+        let t_wait = Instant::now();
+        let done = self.r.begin_frame()?;
+        let wait_ms = ms(t_wait);
+        let t_s14 = Instant::now();
+        if let Some(d) = done {
+            self.frame_done(d);
+        }
+        if let Some((w, h)) = self.resize_to.take()
+            && (w, h) != (self.r.extent.width, self.r.extent.height)
+            && w > 0
+            && h > 0
+        {
+            self.commit(Change::Resize { width: w, height: h })?;
+        }
+        self.poll_link();
+        self.poll_shaders()?;
+        self.poll_capture_worker();
+        self.run_scripts(None);
+        let s14_ms = ms(t_s14);
+
+        if input.keys != self.input.keys || input.look != [0.0, 0.0] {
+            self.commit(Change::Input { input })?;
+        }
+        let t_sim = Instant::now();
+        let s14_tick_ms = self.run_ticks(ticks, None)?;
+        let sim_ms = ms(t_sim) - s14_tick_ms;
+        self.render_and_finish(start, interval, ticks, [wait_ms, s14_ms + s14_tick_ms, sim_ms])
+    }
+
+    /// One replayed frame. Returns false when the log has no more frames.
+    pub fn frame_replay(&mut self) -> Result<bool> {
+        let start = Instant::now();
+        let f = self.frame_index();
+        let Some(target) = self.replay.as_ref().and_then(|r| r.replay.schedule.get(f as usize).copied()) else {
+            return Ok(false);
+        };
+        let done = self.r.begin_frame()?;
+        if let Some(d) = done {
+            self.frame_done(d);
+        }
+        self.poll_capture_worker();
+        let entries = self.replay.as_mut().unwrap().replay.changes.remove(&f).unwrap_or_default();
+        let (pre, tick_entries): (Vec<_>, Vec<_>) = entries.into_iter().partition(|e| e.tick.is_none());
+        for e in &pre {
+            self.apply_change(&e.change).with_context(|| format!("replaying frame {f}"))?;
+        }
+        // Captures recorded for this frame.
+        let wanted: Vec<CaptureRecord> =
+            self.replay.as_ref().unwrap().replay.captures.iter().filter(|c| c.frame == f).cloned().collect();
+        for c in wanted {
+            let source: Source = serde_json::from_value(json!(c.source))?;
+            self.add_task(CaptureTask {
+                reply: None,
+                source,
+                region: c.region,
+                out: c.out,
+                total: 1,
+                every: 1,
+                next_frame: f,
+                issued: 0,
+                results: vec![None],
+                paths: vec![None],
+                inline: false,
+                clip: false,
+                start_frame: f,
+            });
+        }
+        let ticks = target.checked_sub(self.tick).context("replay schedule goes backwards")?;
+        let mut tick_entries = tick_entries.into_iter().peekable();
+        for _ in 0..ticks {
+            while let Some(e) = tick_entries.next_if(|e| e.tick == Some(self.tick)) {
+                self.apply_change(&e.change)?;
+            }
+            self.step_tick();
+        }
+        self.render_and_finish(start, 0.0, ticks, [0.0; 3])?;
+        Ok(true)
+    }
+
+    fn step_tick(&mut self) {
+        let input = self.input;
+        self.camera.tick(&input, TICK_DT, self.seed, &self.params, &self.pp);
+        self.tick += 1;
+    }
+
+    /// Run `ticks` simulation steps, resuming tick-phase scripts before each. Returns script time in ms.
+    fn run_ticks(&mut self, ticks: u64, _unused: Option<()>) -> Result<f64> {
+        let mut script_ms = 0.0;
+        for _ in 0..ticks {
+            if self.scripts.iter().any(|s| s.due(self.frame_index(), self.tick, true)) {
+                let t = Instant::now();
+                self.tick_phase = Some(self.tick);
+                self.run_scripts(Some(self.tick));
+                self.tick_phase = None;
+                script_ms += ms(t);
+            }
+            self.step_tick();
+        }
+        Ok(script_ms)
+    }
+
+    fn render_and_finish(&mut self, start: Instant, interval: f64, ticks: u64, cpu: [f64; 3]) -> Result<()> {
+        let t_build = Instant::now();
+        let f = self.frame_index();
+        let pt = self.planet_time();
+        let sky = env::sky(pt, self.params.f32(self.ep.latitude) as f64, &self.scene.weather);
+        self.last_sky = Some(sky);
+        let u = self.uniforms(&sky, ticks);
+        let (instances, lights) = self.draw_lists();
+
+        // Capture jobs due this frame.
+        let mut jobs = Vec::new();
+        for (&tid, t) in self.tasks.iter_mut() {
+            if t.issued < t.total && t.next_frame <= f {
+                jobs.push(CaptureJob {
+                    id: (tid << 16) | t.issued as u64,
+                    source: t.source,
+                    region: t.region,
+                    out: t.out,
+                });
+                t.issued += 1;
+                t.next_frame = f + t.every;
+            }
+        }
+        let probe = if self.probes.is_empty() {
+            None
+        } else {
+            let (job, reply) = self.probes.remove(0);
+            if let Some(r) = reply {
+                self.probe_waiters.insert(job.id, r);
+            }
+            Some(job)
+        };
+        let build_ms = ms(t_build);
+        let t_render = Instant::now();
+        let ok = self.r.render(&u, &instances, &lights, &jobs, probe)?;
+        if !ok && self.r.swap.is_some() {
+            let e = self.r.extent;
+            self.r.resize(e)?;
+        }
+        let render_ms = ms(t_render);
+
+        let t_after = Instant::now();
+        let now = Instant::now();
+        for (reply, mut v, received) in self.deferred.drain(..) {
+            v["latency_ms"] = json!(round2(now.duration_since(received).as_secs_f64() * 1e3));
+            v["shown_frame"] = json!(f);
+            reply.ok(v);
+        }
+        if let Some((detected, compile_ms)) = self.pending_reload.take() {
+            self.shader_status["last_reload"] = json!({
+                "compile_ms": round2(compile_ms),
+                "detected_to_present_ms": round2(now.duration_since(detected).as_secs_f64() * 1e3),
+                "shown_frame": f,
+            });
+        }
+        if let Some(log) = &mut self.log {
+            log.frame(f, self.tick)?;
+        }
+        self.state_checkpoint(f)?;
+        let after_ms = ms(t_after);
+        self.telemetry.push(FrameRec {
+            frame: f,
+            interval_ms: (interval * 1e3) as f32,
+            cpu: [
+                ms(start) as f32,
+                cpu[0] as f32,
+                (cpu[1] + after_ms) as f32,
+                cpu[2] as f32,
+                build_ms as f32,
+                render_ms as f32,
+            ],
+            gpu: None,
+        });
+        Ok(())
+    }
+
+    fn uniforms(&self, sky: &env::Sky, ticks: u64) -> FrameUniforms {
+        let fwd = self.camera.forward();
+        let right = DVec3::new(self.camera.yaw.cos(), 0.0, self.camera.yaw.sin());
+        let up = right.cross(fwd).normalize();
+        let e = self.r.extent;
+        let th = (self.params.f32(self.pp.fov).to_radians() * 0.5).tan();
+        let v4 = |v: DVec3, w: f32| [v.x as f32, v.y as f32, v.z as f32, w];
+        let p = &self.params;
+        let rp = &self.rp;
+        FrameUniforms {
+            cam_right: v4(right, th),
+            cam_up: v4(up, e.width as f32 / e.height as f32),
+            cam_fwd: v4(fwd, 0.0),
+            res: [e.width as f32, e.height as f32, 1.0 / e.width as f32, 1.0 / e.height as f32],
+            sun_dir: v4(sky.sun_dir, sky.sun_lux as f32),
+            sun_color: [sky.sun_color[0], sky.sun_color[1], sky.sun_color[2], sky.sun_angular_radius as f32],
+            sky_zenith: [sky.zenith[0], sky.zenith[1], sky.zenith[2], 0.0],
+            sky_horizon: [sky.horizon[0], sky.horizon[1], sky.horizon[2], 0.0],
+            ints: [
+                self.frame_index() as u32,
+                self.tick as u32,
+                self.scene.lights.len().min(renderer::MAX_LIGHTS) as u32,
+                p.i32(rp.sky_samples) as u32,
+            ],
+            eye: [(ticks as f64 * TICK_DT) as f32, p.f32(rp.tau_light), p.f32(rp.tau_dark), p.f32(rp.key)],
+            view: [
+                p.i32(rp.view_mode) as f32,
+                p.f32(rp.exposure_bias),
+                p.f32(rp.manual_ev),
+                if p.bool(rp.auto_exposure) { 1.0 } else { 0.0 },
+            ],
+        }
+    }
+
+    fn draw_lists(&self) -> (Vec<DrawInstance>, Vec<DrawLight>) {
+        let cam = DVec3::from(self.camera.pos);
+        let mut inst = vec![DrawInstance {
+            mesh: MeshKey::Ground,
+            material: crate::worldgen::MAT_SAND,
+            pos: -cam,
+            yaw: 0.0,
+            scale: 1.0,
+        }];
+        for o in self.scene.objects.values() {
+            inst.push(DrawInstance {
+                mesh: renderer::mesh_for(o.kind, o.variant),
+                material: o.material,
+                pos: o.pos - cam,
+                yaw: o.yaw,
+                scale: o.scale,
+            });
+        }
+        let lights = self
+            .scene
+            .lights
+            .values()
+            .map(|l| {
+                let c = env::kelvin_rgb(l.kelvin);
+                let cd = (l.lumens / (4.0 * std::f64::consts::PI)) as f32;
+                DrawLight { pos: l.pos - cam, intensity: [c[0] * cd, c[1] * cd, c[2] * cd], radius: l.radius as f32 }
+            })
+            .collect();
+        (inst, lights)
+    }
+
+    fn frame_done(&mut self, d: renderer::FrameDone) {
+        self.telemetry.set_gpu(d.frame, d.gpu);
+        self.eye = d.eye;
+        for c in d.captures {
+            let tid = c.id >> 16;
+            let idx = (c.id & 0xffff) as usize;
+            let Some(t) = self.tasks.get(&tid) else { continue };
+            let _ = self.cap_tx.send(WorkerJob {
+                task: tid,
+                index: idx,
+                frame: c.frame,
+                job: c.job,
+                data: c.data,
+                path: t.paths.get(idx).cloned().flatten(),
+                inline: t.inline,
+            });
+        }
+        for p in d.probes {
+            if let Some(r) = self.probe_waiters.remove(&p.id) {
+                let readings: Vec<Value> = p
+                    .values
+                    .iter()
+                    .map(|v| json!({"sun_lux": v[0], "sky_lux": v[1], "lamps_lux": v[2], "total_lux": v[3]}))
+                    .collect();
+                r.ok(json!({"frame": p.frame, "readings": readings}));
+            }
+        }
+    }
+
+    pub fn add_task(&mut self, t: CaptureTask) -> u64 {
+        let id = self.next_task;
+        self.next_task += 1;
+        self.tasks.insert(id, t);
+        id
+    }
+
+    pub fn poll_capture_worker(&mut self) {
+        while let Ok(done) = self.cap_rx.try_recv() {
+            let Some(t) = self.tasks.get_mut(&done.task) else { continue };
+            let mut v = done.result;
+            v["hash"] = json!(done.hash);
+            let key = format!("{:?}{:?}{:?}", t.source, t.region, t.out).to_lowercase();
+            let rec = CaptureRecord {
+                frame: done.frame,
+                source: format!("{:?}", t.source).to_lowercase(),
+                region: done.job.region,
+                out: done.job.out,
+                hash: done.hash.clone(),
+            };
+            if let Some(log) = &mut self.log {
+                let _ = log.capture(&rec);
+            }
+            if let Some(rd) = &mut self.replay {
+                let k = (done.frame, format!("{:?}{:?}{:?}", rec.source, rec.region, rec.out));
+                match rd.expected.get(&k) {
+                    Some(h) if *h == done.hash => rd.matched += 1,
+                    Some(h) => rd
+                        .mismatched
+                        .push(json!({"frame": done.frame, "source": rec.source, "expected": h, "got": done.hash})),
+                    None => {}
+                }
+            }
+            let _ = key;
+            if done.index < t.results.len() {
+                t.results[done.index] = Some(v);
+            }
+            if t.results.iter().all(|r| r.is_some()) {
+                let t = self.tasks.remove(&done.task).unwrap();
+                let results: Vec<Value> = t.results.into_iter().flatten().collect();
+                if let Some(r) = t.reply {
+                    if t.clip {
+                        let summary = self.telemetry.summary(0, Some(t.start_frame));
+                        r.ok(json!({"frames": results, "timings_during_clip": summary}));
+                    } else {
+                        r.ok(results.into_iter().next().unwrap_or(Value::Null));
+                    }
+                }
+            }
+        }
+    }
+
+    fn poll_link(&mut self) {
+        let Some(link) = &self.link else { return };
+        let incoming: Vec<_> = link.rx.try_iter().collect();
+        for inc in incoming {
+            self.handle(&inc.method, inc.params, Reply::Link(inc.reply), inc.received);
+        }
+    }
+
+    fn poll_shaders(&mut self) -> Result<()> {
+        let Some(w) = &self.watcher else { return Ok(()) };
+        let results: Vec<_> = w.results.try_iter().collect();
+        for res in results {
+            let mut swapped = Vec::new();
+            for c in res.compiled {
+                let h = hash::hex(c.hash);
+                let Some(p) = c.pipeline else { continue };
+                if self.shader_hashes.get(&c.name) == Some(&h) {
+                    unsafe { self.r.ctx.device.destroy_pipeline(p, None) };
+                    continue;
+                }
+                if let Some(log) = &self.log {
+                    log.store_spirv(&h, &c.spirv)?;
+                }
+                self.r.install_pipeline(&c.name, p);
+                self.commit(Change::Shader { name: c.name.clone(), hash: h })?;
+                swapped.push(c.name);
+            }
+            let errors: Vec<Value> = res.errors.iter().map(|(n, e)| json!({"shader": n, "error": e})).collect();
+            for (n, e) in &res.errors {
+                log::warn!("shader {n} failed; keeping the previous version:\n{e}");
+            }
+            self.shader_status = json!({"errors": errors, "swapped": swapped, "compile_ms": round2(res.compile_ms),
+                                        "last_reload": self.shader_status.get("last_reload").cloned().unwrap_or(Value::Null)});
+            if !swapped.is_empty() {
+                self.pending_reload = Some((res.detected, res.compile_ms));
+            }
+        }
+        Ok(())
+    }
+
+    /// Resume due scripts. `tick` is Some inside the tick loop.
+    pub fn run_scripts(&mut self, tick: Option<u64>) {
+        if self.scripts.is_empty() {
+            return;
+        }
+        let mut scripts = std::mem::take(&mut self.scripts);
+        let f = self.frame_index();
+        for s in scripts.iter_mut() {
+            if !s.due(f, self.tick, tick.is_some()) {
+                continue;
+            }
+            let now = Instant::now();
+            s.resume(f, self.tick, &mut |m, p, slot| self.handle(m, p, Reply::Slot(slot), now));
+            if s.state != crate::script::State::Running {
+                let st = s.status();
+                for w in s.waiters.drain(..) {
+                    w.ok(st.clone());
+                }
+            }
+        }
+        // Scripts started by scripts are appended while we held the list.
+        scripts.append(&mut self.scripts);
+        self.scripts = scripts;
+    }
+
+    pub fn shutdown(&mut self) -> Result<Value> {
+        for d in self.r.drain()? {
+            self.frame_done(d);
+        }
+        let deadline = Instant::now() + std::time::Duration::from_secs(10);
+        while !self.tasks.is_empty() && Instant::now() < deadline {
+            self.poll_capture_worker();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let f = self.frame_index();
+        if self.replay.is_some() {
+            self.state_checkpoint(f)?;
+        }
+        let end_state = self.state_hashes();
+        if let Some(log) = &mut self.log {
+            let mut h = end_state.clone();
+            h["at"] = json!(f);
+            log.state(&h)?;
+            log.finish(f)?;
+        }
+        Ok(match &self.replay {
+            Some(rd) => json!({"frames": f, "captures_checked": rd.expected.len(), "captures_matched": rd.matched,
+                               "states_checked": rd.replay.states.len(), "states_matched": rd.states_matched,
+                               "mismatched": rd.mismatched, "state_hash": self.state_hashes()}),
+            None => {
+                json!({"frames": f, "session": self.log.as_ref().map(|l| l.dir.display().to_string()), "state_hash": end_state})
+            }
+        })
+    }
+
+    /// Every 300 frames the live game logs its state hashes, keyed by the frame just rendered;
+    /// a replay checks them at the same point. The final state is checked at shutdown.
+    fn state_checkpoint(&mut self, at: u64) -> Result<()> {
+        if self.log.is_some() && at.is_multiple_of(300) {
+            let mut h = self.state_hashes();
+            h["at"] = json!(at);
+            if let Some(log) = &mut self.log {
+                log.state(&h)?;
+            }
+        }
+        let expected = self.replay.as_ref().and_then(|rd| rd.replay.states.get(&at).cloned());
+        if let Some(mut exp) = expected {
+            exp.as_object_mut().map(|o| o.remove("at"));
+            let got = self.state_hashes();
+            let rd = self.replay.as_mut().unwrap();
+            if exp == got {
+                rd.states_matched += 1;
+            } else {
+                rd.mismatched.push(json!({"at_frame": at, "state_expected": exp, "state_got": got}));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn state_hashes(&self) -> Value {
+        let mut hs = StableHasher::default();
+        self.scene.hash_into(&mut hs);
+        let mut he = StableHasher::default();
+        self.scene.hash_env_into(&mut he);
+        he.u64(self.tick);
+        he.f64(self.start_planet_s);
+        let mut hc = StableHasher::default();
+        hc.str(&serde_json::to_string(&self.camera).unwrap_or_default());
+        let mut hp = StableHasher::default();
+        self.params.hash_into(&mut hp);
+        let mut ho = StableHasher::default();
+        ho.str(&serde_json::to_string(&self.scene.overlay).unwrap_or_default());
+        let mut all = StableHasher::default();
+        for h in [&hs, &he, &hc, &hp, &ho] {
+            all.u64(h.finish());
+        }
+        json!({"tick": self.tick, "scene": hash::hex(hs.finish()), "env": hash::hex(he.finish()),
+               "camera": hash::hex(hc.finish()), "params": hash::hex(hp.finish()), "overlay": hash::hex(ho.finish()),
+               "total": hash::hex(all.finish())})
+    }
+
+    pub fn title(&self) -> String {
+        let s = self.telemetry.summary(60, None);
+        format!(
+            "Linger [dev] frame {} tick {} | {:.1} fps | overlay {} change(s)",
+            self.frame_index(),
+            self.tick,
+            s["fps"].as_f64().unwrap_or(0.0),
+            self.scene.overlay.len()
+        )
+    }
+
+    pub fn save_views(&self) {
+        let p = self.opts.sessions_dir.join("views.json");
+        let _ = std::fs::create_dir_all(&self.opts.sessions_dir);
+        let _ = std::fs::write(p, serde_json::to_string_pretty(&self.views).unwrap_or_default());
+    }
+}
+
+fn load_views(dir: &std::path::Path) -> BTreeMap<String, Camera> {
+    std::fs::read_to_string(dir.join("views.json")).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+}
+
+pub fn ms(t: Instant) -> f64 {
+    t.elapsed().as_secs_f64() * 1e3
+}
+
+pub fn round2(x: f64) -> f64 {
+    (x * 100.0).round() / 100.0
+}
+
+fn now_stamp() -> String {
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let (d, s) = (secs / 86400, secs % 86400);
+    // Civil date from days since 1970-01-01 (Howard Hinnant's algorithm).
+    let z = d as i64 + 719468;
+    let era = z.div_euclid(146097);
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + if month <= 2 { 1 } else { 0 };
+    format!("{year:04}-{month:02}-{day:02}T{:02}-{:02}-{:02}Z", s / 3600, (s / 60) % 60, s % 60)
+}

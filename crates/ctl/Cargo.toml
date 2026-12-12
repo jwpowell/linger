@@ -1,0 +1,12 @@
+[package]
+name = "lingerctl"
+edition.workspace = true
+version.workspace = true
+
+[dependencies]
+linger-link = { path = "../link" }
+serde_json.workspace = true
+anyhow.workspace = true
+
+[lints]
+workspace = true

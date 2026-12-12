@@ -1,0 +1,221 @@
+//! Placeholder geometry built on the CPU: the ground patch, a few rock shapes, a box and a shrub.
+//! Real geometry comes from the generator and the material library later.
+
+use glam::{Mat3, Vec3};
+
+use crate::worldgen;
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct Vertex {
+    pub pos: [f32; 4],
+    pub nrm: [f32; 4],
+}
+
+#[derive(Default)]
+pub struct Mesh {
+    pub vertices: Vec<Vertex>,
+    pub indices: Vec<u32>,
+}
+
+impl Mesh {
+    fn push(&mut self, p: Vec3, n: Vec3) -> u32 {
+        self.vertices.push(Vertex { pos: [p.x, p.y, p.z, 1.0], nrm: [n.x, n.y, n.z, 0.0] });
+        self.vertices.len() as u32 - 1
+    }
+
+    fn recompute_normals(&mut self) {
+        let mut acc = vec![Vec3::ZERO; self.vertices.len()];
+        for t in self.indices.chunks_exact(3) {
+            let p = |i: u32| Vec3::from_slice(&self.vertices[i as usize].pos[..3]);
+            let n = (p(t[1]) - p(t[0])).cross(p(t[2]) - p(t[0]));
+            for &i in t {
+                acc[i as usize] += n;
+            }
+        }
+        for (v, n) in self.vertices.iter_mut().zip(acc) {
+            let n = n.normalize_or_zero();
+            v.nrm = [n.x, n.y, n.z, 0.0];
+        }
+    }
+}
+
+/// Ground patch of `half` metres around the origin, `step` metres between vertices.
+pub fn ground(seed: u64, half: f64, step: f64) -> Mesh {
+    let n = (2.0 * half / step) as i64 + 1;
+    let mut m = Mesh::default();
+    for j in 0..n {
+        for i in 0..n {
+            let x = -half + i as f64 * step;
+            let z = -half + j as f64 * step;
+            let h = |x: f64, z: f64| worldgen::ground_height(seed, x, z);
+            let e = 0.25;
+            let nrm = Vec3::new(
+                ((h(x - e, z) - h(x + e, z)) / (2.0 * e)) as f32,
+                1.0,
+                ((h(x, z - e) - h(x, z + e)) / (2.0 * e)) as f32,
+            )
+            .normalize();
+            m.push(Vec3::new(x as f32, h(x, z) as f32, z as f32), nrm);
+        }
+    }
+    let n = n as u32;
+    for j in 0..n - 1 {
+        for i in 0..n - 1 {
+            let a = j * n + i;
+            let (b, c, d) = (a + 1, a + n, a + n + 1);
+            m.indices.extend_from_slice(&[a, c, b, b, c, d]);
+        }
+    }
+    m
+}
+
+fn icosphere(subdiv: u32) -> Mesh {
+    let t = (1.0 + 5f32.sqrt()) / 2.0;
+    let mut verts: Vec<Vec3> = [
+        (-1.0, t, 0.0),
+        (1.0, t, 0.0),
+        (-1.0, -t, 0.0),
+        (1.0, -t, 0.0),
+        (0.0, -1.0, t),
+        (0.0, 1.0, t),
+        (0.0, -1.0, -t),
+        (0.0, 1.0, -t),
+        (t, 0.0, -1.0),
+        (t, 0.0, 1.0),
+        (-t, 0.0, -1.0),
+        (-t, 0.0, 1.0),
+    ]
+    .iter()
+    .map(|&(x, y, z)| Vec3::new(x, y, z).normalize())
+    .collect();
+    let mut faces: Vec<[u32; 3]> = vec![
+        [0, 11, 5],
+        [0, 5, 1],
+        [0, 1, 7],
+        [0, 7, 10],
+        [0, 10, 11],
+        [1, 5, 9],
+        [5, 11, 4],
+        [11, 10, 2],
+        [10, 7, 6],
+        [7, 1, 8],
+        [3, 9, 4],
+        [3, 4, 2],
+        [3, 2, 6],
+        [3, 6, 8],
+        [3, 8, 9],
+        [4, 9, 5],
+        [2, 4, 11],
+        [6, 2, 10],
+        [8, 6, 7],
+        [9, 8, 1],
+    ];
+    for _ in 0..subdiv {
+        let mut cache = std::collections::HashMap::new();
+        let mut mid = |a: u32, b: u32, verts: &mut Vec<Vec3>| {
+            *cache.entry((a.min(b), a.max(b))).or_insert_with(|| {
+                verts.push(((verts[a as usize] + verts[b as usize]) * 0.5).normalize());
+                verts.len() as u32 - 1
+            })
+        };
+        let mut nf = Vec::with_capacity(faces.len() * 4);
+        for [a, b, c] in faces {
+            let ab = mid(a, b, &mut verts);
+            let bc = mid(b, c, &mut verts);
+            let ca = mid(c, a, &mut verts);
+            nf.extend_from_slice(&[[a, ab, ca], [b, bc, ab], [c, ca, bc], [ab, bc, ca]]);
+        }
+        faces = nf;
+    }
+    let mut m = Mesh::default();
+    for v in verts {
+        m.push(v, v);
+    }
+    m.indices = faces.into_iter().flatten().collect();
+    m
+}
+
+fn noise3(seed: u64, p: Vec3) -> f32 {
+    let f = p.floor();
+    let t = p - f;
+    let s = t * t * (Vec3::splat(3.0) - 2.0 * t);
+    let h = |dx: i64, dy: i64, dz: i64| {
+        worldgen::unit(worldgen::hash3(seed, f.x as i64 + dx, f.y as i64 + dy, f.z as i64 + dz)) as f32 * 2.0 - 1.0
+    };
+    let l = |a: f32, b: f32, t: f32| a + (b - a) * t;
+    l(
+        l(l(h(0, 0, 0), h(1, 0, 0), s.x), l(h(0, 1, 0), h(1, 1, 0), s.x), s.y),
+        l(l(h(0, 0, 1), h(1, 0, 1), s.x), l(h(0, 1, 1), h(1, 1, 1), s.x), s.y),
+        s.z,
+    )
+}
+
+/// A rough rock about 1 m across, flattened underneath.
+pub fn rock(seed: u64, variant: u32) -> Mesh {
+    let mut m = icosphere(4);
+    let s = seed ^ (0xA0C0 + variant as u64);
+    let squash = 0.55 + 0.25 * worldgen::unit(worldgen::hash3(s, 1, 2, 3)) as f32;
+    for v in &mut m.vertices {
+        let d = Vec3::from_slice(&v.pos[..3]);
+        let r =
+            0.5 * (1.0 + 0.28 * noise3(s, d * 1.7) + 0.10 * noise3(s + 1, d * 4.3) + 0.035 * noise3(s + 2, d * 11.0));
+        let mut p = d * r;
+        p.y *= squash;
+        if p.y < -0.1 {
+            p.y = -0.1 + (p.y + 0.1) * 0.3;
+        }
+        v.pos = [p.x, p.y, p.z, 1.0];
+    }
+    m.recompute_normals();
+    m
+}
+
+fn add_box(m: &mut Mesh, xf: Mat3, origin: Vec3) {
+    let faces = [
+        (Vec3::X, Vec3::Y, Vec3::Z),
+        (-Vec3::X, Vec3::Y, -Vec3::Z),
+        (Vec3::Y, Vec3::Z, Vec3::X),
+        (-Vec3::Y, Vec3::Z, -Vec3::X),
+        (Vec3::Z, Vec3::X, Vec3::Y),
+        (-Vec3::Z, Vec3::X, -Vec3::Y),
+    ];
+    for (n, u, v) in faces {
+        let wn = (xf.inverse().transpose() * n).normalize();
+        let c = |a: f32, b: f32| origin + xf * (n * 0.5 + u * a + v * b);
+        let base = m.vertices.len() as u32;
+        for (a, b) in [(-0.5, -0.5), (0.5, -0.5), (0.5, 0.5), (-0.5, 0.5)] {
+            m.push(c(a, b), wn);
+        }
+        m.indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+    }
+}
+
+/// A unit cube centred on the origin.
+pub fn cube() -> Mesh {
+    let mut m = Mesh::default();
+    add_box(&mut m, Mat3::IDENTITY, Vec3::ZERO);
+    m
+}
+
+/// A crude shrub: thin stems fanning out from the base. Only a placeholder for S1 plants.
+pub fn shrub(seed: u64) -> Mesh {
+    let mut m = Mesh::default();
+    for i in 0..14 {
+        let h = |k| worldgen::unit(worldgen::hash3(seed, i, k, 99)) as f32;
+        let az = h(1) * std::f32::consts::TAU;
+        let tilt = 0.25 + 0.75 * h(2);
+        let len = 0.45 + 0.5 * h(3);
+        let dir = Vec3::new(az.cos() * tilt.sin(), tilt.cos(), az.sin() * tilt.sin());
+        let up = dir;
+        let side = up.cross(Vec3::Z).normalize_or(Vec3::X);
+        let fwd = side.cross(up);
+        let w = 0.02 + 0.015 * h(4);
+        let xf = Mat3::from_cols(side * w, up * len, fwd * w);
+        add_box(&mut m, xf, up * len * 0.5);
+        // a small leafy clump at the tip
+        let clump = Mat3::from_cols(side * 0.12, up * 0.08, fwd * 0.12);
+        add_box(&mut m, clump, up * len);
+    }
+    m
+}

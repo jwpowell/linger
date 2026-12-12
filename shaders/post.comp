@@ -1,0 +1,34 @@
+#version 460
+// Maps physical radiance to the display. Exposure comes from the eye stage (or a manual EV100),
+// then a filmic curve and sRGB encoding. Debug view modes: 1 normals, 2 depth, 3 false-colour
+// log luminance (blue 1e-4 to red 1e5 cd/m²).
+#include "common.glsl"
+layout(local_size_x = 8, local_size_y = 8) in;
+
+vec3 aces(vec3 x) { return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0); }
+vec3 srgb(vec3 c) { return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c)); }
+vec3 ramp(float t) {
+    t = clamp(t, 0.0, 1.0);
+    return clamp(vec3(1.5 - abs(4.0 * t - 3.0), 1.5 - abs(4.0 * t - 2.0), 1.5 - abs(4.0 * t - 1.0)), 0.0, 1.0);
+}
+
+void main() {
+    ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+    if (px.x >= int(F.res.x) || px.y >= int(F.res.y)) return;
+    vec3 L = imageLoad(img_radiance, px).rgb;
+    int mode = int(F.view.x);
+    vec3 c;
+    if (mode == 1) {
+        c = imageLoad(img_normal, px).xyz * 0.5 + 0.5;
+    } else if (mode == 2) {
+        c = vec3(1.0 - clamp(log2(imageLoad(img_depth, px).r + 1.0) / 10.0, 0.0, 1.0));
+    } else if (mode == 3) {
+        c = ramp((log(max(dot(L, LUMA), 1e-6)) / log(10.0) + 4.0) / 9.0);
+    } else {
+        float exposure = F.view.w > 0.5
+            ? F.eye.w / max(eye.adapted, 1e-6) * exp2(F.view.y)
+            : 1.0 / (1.2 * exp2(F.view.z)) * exp2(F.view.y);
+        c = srgb(aces(L * exposure));
+    }
+    imageStore(img_ldr, px, vec4(c, 1.0));
+}
