@@ -1,6 +1,6 @@
 #version 460
 // Light probes: illuminance in lux at camera-relative points with given normals, split into
-// sun, sky and lamps. Uses many sky samples with a fixed seed so readings are repeatable.
+// sun, sky, lamps and moon. Uses many sky samples with a fixed seed so readings are repeatable.
 #include "common.glsl"
 layout(local_size_x = 64) in;
 
@@ -10,7 +10,7 @@ void main() {
     vec3 p = probe.points[i].xyz;
     vec3 n = normalize(probe.normals[i].xyz);
     uint s = 12345u + i * 7919u;
-    vec3 es, ek, el;
-    illuminance(p, n, s, 1024u, es, ek, el);
-    probe.results[i] = vec4(dot(es, LUMA), dot(ek, LUMA), dot(el, LUMA), dot(es + ek + el, LUMA));
+    vec3 es, ek, el, em;
+    illuminance(p, n, s, 1024u, es, ek, el, em);
+    probe.results[i] = vec4(dot(es, LUMA), dot(ek, LUMA), dot(el, LUMA), dot(em, LUMA));
 }

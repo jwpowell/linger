@@ -191,6 +191,8 @@ pub struct Engine {
     pub camera: Camera,
     pub seed: u64,
     pub start_planet_s: f64,
+    /// The site's place on the planet and the planet's motion: drives the sky (S7).
+    pub orbit: env::Orbit,
     pub tick: u64,
     pub input: Input,
     pub tick_phase: Option<u64>,
@@ -282,7 +284,11 @@ impl Engine {
         }
 
         let camera = replay.as_ref().map(|r| r.header.camera.clone()).unwrap_or_else(|| Camera::spawn(seed));
-        let start_planet_s = replay.as_ref().map(|r| r.header.start_planet_s).unwrap_or(env::DEFAULT_START_S);
+        let orbit = {
+            let w = crate::worldgen::world(seed);
+            env::Orbit::new(&w.planet.astro, &w.planet.site)
+        };
+        let start_planet_s = replay.as_ref().map(|r| r.header.start_planet_s).unwrap_or_else(|| orbit.default_start());
         if let Some(rep) = &replay {
             for (k, v) in rep.header.params.as_object().into_iter().flatten() {
                 if let Ok(pv) = params.parse(k, v) {
@@ -347,6 +353,7 @@ impl Engine {
             camera,
             seed,
             start_planet_s,
+            orbit,
             tick: 0,
             input: Input::default(),
             tick_phase: None,
@@ -389,6 +396,15 @@ impl Engine {
 
     pub fn frame_index(&self) -> u64 {
         self.r.frame_index()
+    }
+
+    pub fn site_elevation_m(&self) -> f64 {
+        crate::worldgen::world(self.seed).planet.site.elevation_m
+    }
+
+    /// Local day number and local solar hour at planet time `pt`.
+    pub fn clock(&self, pt: f64) -> (f64, f64) {
+        (self.orbit.local_day(pt), (self.orbit.local_solar_hour(pt) * 100.0).round() / 100.0)
     }
 
     pub fn planet_time(&self) -> f64 {
@@ -576,7 +592,7 @@ impl Engine {
         let t_build = Instant::now();
         let f = self.frame_index();
         let pt = self.planet_time();
-        let sky = env::sky(pt, self.params.f32(self.ep.latitude) as f64, &self.scene.weather);
+        let sky = self.orbit.sky(pt, &self.scene.weather);
         self.last_sky = Some(sky);
         let mut u = self.uniforms(&sky, ticks);
         let view = [
@@ -703,10 +719,25 @@ impl Engine {
             cam_up: v4(up, e.width as f32 / e.height as f32),
             cam_fwd: v4(fwd, 0.0),
             res: [e.width as f32, e.height as f32, 1.0 / e.width as f32, 1.0 / e.height as f32],
-            sun_dir: v4(sky.sun_dir, sky.sun_lux as f32),
+            sun_dir: v4(sky.sun_dir, sky.sun_toa_lux as f32),
             sun_color: [sky.sun_color[0], sky.sun_color[1], sky.sun_color[2], sky.sun_angular_radius as f32],
-            sky_zenith: [sky.zenith[0], sky.zenith[1], sky.zenith[2], 0.0],
-            sky_horizon: [sky.horizon[0], sky.horizon[1], sky.horizon[2], 0.0],
+            moon_dir: v4(sky.moon_dir, sky.moon_toa_lux as f32),
+            moon_color: [sky.sun_color[0], sky.sun_color[1], sky.sun_color[2], sky.moon_angular_radius as f32],
+            atmo: [
+                ((self.site_elevation_m() + self.camera.pos[1]) / 1000.0) as f32,
+                p.f32(self.ep.airglow),
+                sky.moon_albedo as f32,
+                0.0,
+            ],
+            star_x: v4(sky.celestial_to_local.x_axis, 0.0),
+            star_y: v4(sky.celestial_to_local.y_axis, 0.0),
+            star_z: v4(sky.celestial_to_local.z_axis, 0.0),
+            stars_info: [
+                self.r.star_stats.horizontal_lux,
+                2.0 * th / e.height as f32,
+                self.r.star_stats.brightest_lux,
+                0.0,
+            ],
             ints: [
                 self.frame_index() as u32,
                 self.tick as u32,
@@ -791,7 +822,10 @@ impl Engine {
                 let readings: Vec<Value> = p
                     .values
                     .iter()
-                    .map(|v| json!({"sun_lux": v[0], "sky_lux": v[1], "lamps_lux": v[2], "total_lux": v[3]}))
+                    .map(|v| {
+                        json!({"sun_lux": v[0], "sky_lux": v[1], "lamps_lux": v[2], "moon_lux": v[3],
+                               "total_lux": v[0] + v[1] + v[2] + v[3]})
+                    })
                     .collect();
                 r.ok(json!({"frame": p.frame, "readings": readings}));
             }

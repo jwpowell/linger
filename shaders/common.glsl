@@ -22,10 +22,10 @@ layout(std140, set = 0, binding = 9) uniform Frame {
     vec4 cam_up;      // xyz up, w aspect
     vec4 cam_fwd;
     vec4 res;         // w, h, 1/w, 1/h
-    vec4 sun_dir;     // xyz toward the sun, w illuminance at ground (lux)
+    vec4 sun_dir;     // xyz toward the sun, w illuminance above the atmosphere (lux)
     vec4 sun_color;   // rgb luminance-normalised, w angular radius (rad)
-    vec4 sky_zenith;  // rgb cd/m²
-    vec4 sky_horizon; // rgb cd/m²
+    vec4 moon_dir;    // xyz toward the moon, w illuminance above the atmosphere for its phase (lux)
+    vec4 moon_color;  // rgb luminance-normalised, w angular radius (rad)
     uvec4 ints;       // frame index, tick, light count, sky samples per pixel
     vec4 eye;         // dt (s), tau light (s), tau dark (s), key
     vec4 view;        // view mode, exposure bias (EV), manual EV100, auto (1/0)
@@ -34,11 +34,16 @@ layout(std140, set = 0, binding = 9) uniform Frame {
     vec4 prev_fwd;
     vec4 cam_delta;   // xyz: camera position now minus last frame (m)
     vec4 reference;   // xy: sub-pixel jitter, z: sample index, w: 1 while accumulating
+    vec4 atmo;        // camera altitude (km), airglow zenith luminance (cd/m²), moon geometric albedo, 0
+    vec4 star_x;      // rows of the local-to-celestial rotation, for the stars
+    vec4 star_y;
+    vec4 star_z;
+    vec4 stars_info;  // x: starlight on a horizontal surface above the air (lux), y: pixel angle (rad)
 } F;
 
 struct Light { vec4 pos_radius; vec4 intensity; }; // intensity in candela per channel
 layout(std430, set = 0, binding = 10) readonly buffer Lights { Light lights[]; };
-layout(std430, set = 0, binding = 11) buffer Eye { float adapted; float scene_avg; float pad0; float pad1; } eye;
+layout(std430, set = 0, binding = 11) buffer Eye { float adapted; float scene_avg; float pad0; float pad1; uint skymax; uint pad2; uint pad3; uint pad4; } eye;
 layout(std430, set = 0, binding = 12) buffer Probe { vec4 head; vec4 points[64]; vec4 normals[64]; vec4 results[64]; } probe;
 layout(std430, set = 0, binding = 13) buffer Capture { uint cap[]; };
 // T3 measurement kernels: histogram bins, then one partial vector per 8x8 workgroup.
@@ -47,6 +52,14 @@ layout(set = 0, binding = 15, rgba32f) uniform image2D img_history;   // last fr
 layout(set = 0, binding = 16, rgba16f) uniform image2D img_motion;    // xy: pixels moved since last frame, z: 1 if valid
 layout(set = 0, binding = 17, rgba32f) uniform image2D img_reference; // accumulated supersampled radiance
 layout(set = 0, binding = 18, rgba32f) uniform image2D img_kernel;    // free output image for kernels
+// Atmosphere LUTs (shaders/sky.glsl) and the save's stars, bucketed by cube cell in the celestial frame.
+layout(set = 0, binding = 19, rgba32f) uniform image2D img_transmittance;
+layout(set = 0, binding = 20, rgba32f) uniform image2D img_multiscatter;
+layout(set = 0, binding = 21, rgba32f) uniform image2D img_skyview;
+struct Star { vec4 dir_lux; vec4 color; };
+layout(std430, set = 0, binding = 22) readonly buffer Stars { Star stars[]; };
+// 6*16*16 + 1 offsets into this same array, then the star indices of each cell.
+layout(std430, set = 0, binding = 23) readonly buffer StarCells { uint star_cells[]; };
 
 layout(push_constant) uniform PC { uvec4 a; uvec4 b; } pc;
 
@@ -60,14 +73,7 @@ uint pcg(inout uint s) {
 }
 float rnd(inout uint s) { return float(pcg(s) >> 8) * (1.0 / 16777216.0); }
 
-vec3 sky_radiance(vec3 d) {
-    float t = sqrt(clamp(d.y, 0.0, 1.0));
-    vec3 L = mix(F.sky_horizon.rgb, F.sky_zenith.rgb, t);
-    float c = max(dot(d, F.sun_dir.xyz), 0.0);
-    L *= 1.0 + 3.0 * pow(c, 12.0) * smoothstep(-0.1, 0.05, F.sun_dir.y);
-    if (d.y < 0.0) L *= 0.2;
-    return L;
-}
+#include "sky.glsl"
 
 bool visible(vec3 o, vec3 d, float tmax) {
     rayQueryEXT q;
@@ -85,19 +91,28 @@ vec3 cosine_dir(vec3 n, inout uint s) {
 }
 
 // Illuminance on a surface at p with normal n, split by source. Only registered sources light
-// the world (I5): sun, sky and lamps. No ambient term.
-void illuminance(vec3 p, vec3 n, inout uint s, uint sky_samples, out vec3 e_sun, out vec3 e_sky, out vec3 e_lamp) {
+// the world (I5): sun, sky (scattered sun and moon light, airglow, stars), lamps and the moon.
+// No ambient term. The sun and moon are dimmed by the air between them and the camera.
+void illuminance(vec3 p, vec3 n, inout uint s, uint sky_samples, out vec3 e_sun, out vec3 e_sky, out vec3 e_lamp, out vec3 e_moon) {
     vec3 o = p + n * 2e-3;
+    float r = cam_r();
     e_sun = vec3(0);
     float ndl = dot(n, F.sun_dir.xyz);
     if (ndl > 0.0 && F.sun_dir.w > 0.0 && visible(o, F.sun_dir.xyz, 1e5))
-        e_sun = F.sun_color.rgb * F.sun_dir.w * ndl;
+        e_sun = sun_toa() * transmittance(r, F.sun_dir.y) * ndl;
+    e_moon = vec3(0);
+    float ndm = dot(n, F.moon_dir.xyz);
+    if (ndm > 0.0 && F.moon_dir.w > 0.0 && visible(o, F.moon_dir.xyz, 1e5))
+        e_moon = moon_toa() * transmittance(r, F.moon_dir.y) * ndm;
     e_sky = vec3(0);
     for (uint i = 0u; i < sky_samples; i++) {
         vec3 d = cosine_dir(n, s);
         if (visible(o, d, 1e4)) e_sky += sky_radiance(d);
     }
     if (sky_samples > 0u) e_sky *= PI / float(sky_samples);
+    // Starlight is too sparse to sample; it arrives like a uniform sky, scaled by how much of the
+    // upper hemisphere the surface faces. Occlusion is ignored: it is under a ten-thousandth of a lux.
+    e_sky += vec3(F.stars_info.x * 0.5 * (1.0 + n.y)) * transmittance(r, 0.5);
     e_lamp = vec3(0);
     for (uint i = 0u; i < F.ints.z; i++) {
         vec3 to = lights[i].pos_radius.xyz - p;

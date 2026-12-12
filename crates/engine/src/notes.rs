@@ -79,7 +79,7 @@ impl Engine {
         )?;
         let clip = (0..CLIP_FRAMES).map(|i| format!("{rel}/clip/{i:04}.png")).collect();
         let pt = self.planet_time();
-        let day = (pt / 86400.0).floor();
+        let (day, hour) = self.clock(pt);
         let sky = self.last_sky;
         let note = Note {
             id,
@@ -87,8 +87,8 @@ impl Engine {
             frame: self.frame_index(),
             tick: self.tick,
             planet_time_s: pt,
-            day: day + 1.0,
-            hour: round2((pt - day * 86400.0) / 3600.0),
+            day,
+            hour,
             camera: self.camera.clone(),
             sun_elevation_deg: sky.map(|s| round2(s.sun_elevation_deg)),
             sun_lux: sky.map(|s| s.sun_lux.round()),

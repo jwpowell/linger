@@ -4,7 +4,7 @@ Updated 2026-12-12.
 
 ## Now
 
-The tooling for PG1 (T1 to T4) is done and verified. F2 (verification harness) and W1 (generator slice) are done too. Next are the tracks that lead to PG1: R1, the sky part of W5, W2, G4, A1 and R2.
+The tooling for PG1 (T1 to T4) is done and verified. F2 (verification harness), W1 (generator slice) and the sky part of W5 are done too. Next are the tracks that lead to PG1: R1, W2, G4, A1 and R2.
 The T3 probes already show the renderer's main gap for PG1: sky light at 4 rays per pixel with no temporal accumulation shimmers (p95 0.33 against a 0.02 threshold) and is grainy in shadow (rms 0.22 against 0.02). R1 and R2 must fix that.
 
 ## Milestones
@@ -18,6 +18,7 @@ The T3 probes already show the renderer's main gap for PG1: sky light at 4 rays 
 | T5 | Workbench framework | not started | |
 | F2 | Verification harness core | done 2026-12-12 | `scripts/verify.py`: 3 views x 4 times of day at 1440p. Budget: 60 fps in all 12 cases, no frame over 50 ms, GPU p99 2.4 to 3.8 ms (B1). Darkness: 0 violations in all 12, night with a lamp included (I5). Determinism: two replays reproduced 6/6 captures and 19/19 states over 5360 frames and ended in the live state; base world pinned in `check.sh`. Appearance at noon and dusk, tracked until R2/R3: ΔE mean 0.90 to 2.13, shimmer p95 0.15 to 0.24, grain rms 0.10 to 0.60. Runs after every merge to main; a nightly timer waits for Jeremy's go-ahead (docs/decisions/0004). |
 | W1 | Deterministic generator slice | done 2026-12-12 (CI pending) | `crates/planet`: global pass on 98,304 cells in about 150 ms (plates, uplift, climate, drainage, erosion, biomes, astronomy) and a refinement cascade from 78 km to about 1 cm with exact parent constraint. Seed 1 puts the site in hot desert at 16.5° N, at the foot of a 950 m mountain front. Digests of every layer are pinned for two seeds and match in debug, release and native-CPU builds; CI checks them on x86-64 and aarch64. A clippy ban keeps libm out of generation. The game's ground now comes from the generator (docs/decisions/0005). |
+| W5 (sky) | Sun, moon, stars and atmosphere | done 2026-12-12 | Sun, moon and stars from the save's astronomy; Hillaire atmosphere (Rayleigh, Mie, ozone, multiple scattering) lit by sun and moon; airglow; 9,000 seeded stars. Measured at seed 1 on flat ground: noon 121,000 lux (sun 113,000, sky 8,100), an hour before sunset 23,700, sunset 2,060, civil dusk 76, 19:00 1.35, 19:30 0.0043, moonless night 0.00045 lux before the airglow default rose to 2e-4. Darkness audit clean at noon, dusk and night; 60 fps, GPU p99 3.4 ms at 1440p. The weather front is still to do (docs/decisions/0006). |
 | F1 | Engine skeleton | mostly done | Frame loop, camera-relative f64 positions, ray query on the reference GPU, live link attached, and the stack written up in docs/decisions/0001. |
 
 ## What exists
@@ -31,7 +32,8 @@ The T3 probes already show the renderer's main gap for PG1: sky light at 4 rays 
 ## Known gaps
 
 - The ground is generated, but the near field is a smooth alluvial plain: the wash and the rocky slope are not in the 256 m patch yet (W2). Rocks and shrubs are still scattered stand-ins, and the ground ends at 128 m from the site (R4, W3).
-- Sky, player and materials are placeholders (env.rs, player.rs, scene.rs). W5, S8 and S2 replace them.
+- Player and materials are placeholders (player.rs, scene.rs). S8 and S2 replace them. The stars are uniform (no galactic band yet) and the eye model is still the placeholder, so a jump to night is black until it adapts (R1).
+- Shadow grain now counts pixels lit only by starlight when all sky samples are blocked; it is tracked, not gated, until R2.
 - Sky lighting is 4 rays per pixel with no denoiser, so it is grainy. R1 and R2 will address it.
 - Probe readings are luminance-weighted illuminance only. There are no spectral or scotopic values yet (S10).
 - Notes are text only. Voice needs audio input, which comes with A1.

@@ -222,8 +222,7 @@ impl Engine {
                 } else if let Some(t) = f64_at(p, "planet_time_s") {
                     t - natural
                 } else if let Some(h) = f64_at(p, "hour") {
-                    let day = (natural / 86400.0).floor();
-                    day * 86400.0 + h * 3600.0 - natural
+                    self.orbit.time_at_hour(natural, h) - natural
                 } else {
                     bail!("give hour, planet_time_s or offset_s");
                 };
@@ -417,7 +416,7 @@ impl Engine {
             "ping" => json!({"frame": self.r.frame_index(), "tick": self.tick}),
             "state" => {
                 let pt = self.planet_time();
-                let day = (pt / 86400.0).floor();
+                let (day, hour) = self.clock(pt);
                 let sky = self.last_sky;
                 let w = crate::worldgen::world(self.seed);
                 let site = json!({"why": w.planet.site.why, "biome": w.planet.site.biome,
@@ -426,9 +425,11 @@ impl Engine {
                        "generator_version": linger_planet::GENERATOR_VERSION});
                 json!({
                     "frame": self.r.frame_index(), "tick": self.tick,
-                    "planet_time_s": pt, "day": day + 1.0, "hour": round2((pt - day * 86400.0) / 3600.0),
+                    "planet_time_s": pt, "day": day, "hour": hour,
                     "sun_elevation_deg": sky.map(|s| round2(s.sun_elevation_deg)),
                     "sun_lux": sky.map(|s| s.sun_lux.round()),
+                    "moon_elevation_deg": sky.map(|s| round2(s.moon_elevation_deg)),
+                    "moon_illuminated": sky.map(|s| round2(s.moon_illuminated)),
                     "camera": self.camera, "overlay_entries": self.scene.overlay.len(),
                     "extent": [self.r.extent.width, self.r.extent.height],
                     "eye": {"adapted_cd_m2": self.eye[0], "scene_avg_cd_m2": self.eye[1]},

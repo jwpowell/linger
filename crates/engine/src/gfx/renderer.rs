@@ -78,10 +78,12 @@ pub struct FrameUniforms {
     pub cam_up: [f32; 4],
     pub cam_fwd: [f32; 4],
     pub res: [f32; 4],
+    /// w: illuminance above the atmosphere (lux).
     pub sun_dir: [f32; 4],
+    /// rgb luminance-normalised, w angular radius (rad).
     pub sun_color: [f32; 4],
-    pub sky_zenith: [f32; 4],
-    pub sky_horizon: [f32; 4],
+    pub moon_dir: [f32; 4],
+    pub moon_color: [f32; 4],
     pub ints: [u32; 4],
     pub eye: [f32; 4],
     pub view: [f32; 4],
@@ -92,6 +94,14 @@ pub struct FrameUniforms {
     pub cam_delta: [f32; 4],
     /// xy: sub-pixel jitter, z: reference sample index, w: 1 while accumulating the reference.
     pub reference: [f32; 4],
+    /// Camera altitude (km), airglow zenith luminance (cd/m²), moon geometric albedo.
+    pub atmo: [f32; 4],
+    /// Rows of the local-to-celestial rotation.
+    pub star_x: [f32; 4],
+    pub star_y: [f32; 4],
+    pub star_z: [f32; 4],
+    /// x: horizontal starlight above the air (lux), y: pixel angle (rad), z: brightest star (lux).
+    pub stars_info: [f32; 4],
 }
 
 /// The dev measurements to take on a frame: captures, a light probe, a kernel, and whether to keep
@@ -253,6 +263,11 @@ pub struct Renderer {
     indices: Buffer,
     materials: Buffer,
     eye: Buffer,
+    /// Atmosphere LUTs: transmittance, multiple scattering, sky view (shaders/sky.glsl).
+    luts: [Image; 3],
+    stars: Buffer,
+    star_cells: Buffer,
+    pub star_stats: StarStats,
     blas: HashMap<MeshKey, Blas>,
     slots: Vec<Slot>,
     targets: Option<Targets>,
@@ -294,6 +309,11 @@ impl Renderer {
             b(16, T::STORAGE_IMAGE),
             b(17, T::STORAGE_IMAGE),
             b(18, T::STORAGE_IMAGE),
+            b(19, T::STORAGE_IMAGE),
+            b(20, T::STORAGE_IMAGE),
+            b(21, T::STORAGE_IMAGE),
+            b(22, T::STORAGE_BUFFER),
+            b(23, T::STORAGE_BUFFER),
         ];
         let set_layout = unsafe {
             d.create_descriptor_set_layout(&vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings), None)?
@@ -309,8 +329,8 @@ impl Renderer {
         let n = FRAMES_IN_FLIGHT as u32;
         let sizes = [
             vk::DescriptorPoolSize { ty: T::ACCELERATION_STRUCTURE_KHR, descriptor_count: n },
-            vk::DescriptorPoolSize { ty: T::STORAGE_IMAGE, descriptor_count: 8 * n },
-            vk::DescriptorPoolSize { ty: T::STORAGE_BUFFER, descriptor_count: 9 * n },
+            vk::DescriptorPoolSize { ty: T::STORAGE_IMAGE, descriptor_count: 11 * n },
+            vk::DescriptorPoolSize { ty: T::STORAGE_BUFFER, descriptor_count: 11 * n },
             vk::DescriptorPoolSize { ty: T::UNIFORM_BUFFER, descriptor_count: n },
         ];
         let pool = unsafe {
@@ -350,13 +370,56 @@ impl Renderer {
         let mats: Vec<[f32; 4]> = worldgen::MATERIALS.iter().map(|m| [m.1[0], m.1[1], m.1[2], m.2]).collect();
         materials.write(0, &mats);
         let mut eye = ctx.create_buffer(
-            16,
-            vk::BufferUsageFlags::STORAGE_BUFFER | vk::BufferUsageFlags::TRANSFER_SRC,
+            32,
+            vk::BufferUsageFlags::STORAGE_BUFFER
+                | vk::BufferUsageFlags::TRANSFER_SRC
+                | vk::BufferUsageFlags::TRANSFER_DST,
             MemoryLocation::CpuToGpu,
             "eye",
         )?;
         // Deterministic starting state for adaptation: a daylight-adapted eye.
-        eye.write(0, &[1000.0f32, 1000.0, 0.0, 0.0]);
+        eye.write(0, &[1000.0f32, 1000.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+
+        use vk::ImageUsageFlags as U;
+        let lut = |w: u32, h: u32, name: &str| {
+            ctx.create_image(
+                vk::Extent2D { width: w, height: h },
+                vk::Format::R32G32B32A32_SFLOAT,
+                U::STORAGE | U::TRANSFER_SRC,
+                name,
+            )
+        };
+        let luts = [lut(256, 64, "sky transmittance")?, lut(32, 32, "sky multiscatter")?, lut(256, 128, "sky view")?];
+        let lut_images: Vec<vk::Image> = luts.iter().map(|i| i.image).collect();
+        let dev = ctx.device.clone();
+        ctx.one_shot(|cmd| {
+            for i in lut_images {
+                image_barrier(
+                    &dev,
+                    cmd,
+                    i,
+                    vk::ImageLayout::UNDEFINED,
+                    vk::ImageLayout::GENERAL,
+                    (vk::PipelineStageFlags2::NONE, vk::AccessFlags2::NONE),
+                    (vk::PipelineStageFlags2::COMPUTE_SHADER, vk::AccessFlags2::SHADER_STORAGE_WRITE),
+                );
+            }
+        })?;
+        let (star_data, cell_data, star_stats) = star_tables(seed);
+        let mut stars = ctx.create_buffer(
+            (star_data.len() * 32) as u64,
+            vk::BufferUsageFlags::STORAGE_BUFFER,
+            MemoryLocation::CpuToGpu,
+            "stars",
+        )?;
+        stars.write(0, &star_data);
+        let mut star_cells = ctx.create_buffer(
+            (cell_data.len() * 4) as u64,
+            vk::BufferUsageFlags::STORAGE_BUFFER,
+            MemoryLocation::CpuToGpu,
+            "star cells",
+        )?;
+        star_cells.write(0, &cell_data);
 
         let mut r = Self {
             ctx,
@@ -369,6 +432,10 @@ impl Renderer {
             indices,
             materials,
             eye,
+            luts,
+            stars,
+            star_cells,
+            star_stats,
             blas: HashMap::new(),
             slots: Vec::new(),
             targets: None,
@@ -596,6 +663,8 @@ impl Renderer {
         );
         let b14 = buf(&s.kout);
         let (i15, i16, i17, i18) = (img(&t.history), img(&t.motion), img(&t.reference), img(&t.kimg));
+        let (i19, i20, i21) = (img(&self.luts[0]), img(&self.luts[1]), img(&self.luts[2]));
+        let (b22, b23) = (buf(&self.stars), buf(&self.star_cells));
         use vk::DescriptorType as T;
         let w = |b: u32| vk::WriteDescriptorSet::default().dst_set(s.set).dst_binding(b);
         let writes = [
@@ -618,6 +687,11 @@ impl Renderer {
             w(16).descriptor_type(T::STORAGE_IMAGE).image_info(&i16),
             w(17).descriptor_type(T::STORAGE_IMAGE).image_info(&i17),
             w(18).descriptor_type(T::STORAGE_IMAGE).image_info(&i18),
+            w(19).descriptor_type(T::STORAGE_IMAGE).image_info(&i19),
+            w(20).descriptor_type(T::STORAGE_IMAGE).image_info(&i20),
+            w(21).descriptor_type(T::STORAGE_IMAGE).image_info(&i21),
+            w(22).descriptor_type(T::STORAGE_BUFFER).buffer_info(&b22),
+            w(23).descriptor_type(T::STORAGE_BUFFER).buffer_info(&b23),
         ];
         unsafe { self.ctx.device.update_descriptor_sets(&writes, &[]) };
     }
@@ -978,6 +1052,17 @@ impl Renderer {
             }
             Ok(())
         };
+        // Atmosphere (S9, sky.glsl). The LUTs are cheap enough to rebuild every frame, which keeps
+        // them in step with hot-reloaded constants. The sky-view pass also records the brightest
+        // sky radiance for the darkness audit, so that slot is cleared first.
+        unsafe { d.cmd_fill_buffer(cmd, self.eye.buffer, 16, 16, 0) };
+        barrier(&d, cmd, P::TRANSFER | P::COMPUTE_SHADER, A::TRANSFER_WRITE | rw, P::COMPUTE_SHADER, rw);
+        dispatch("sky_transmittance", 256 / 8, 64 / 8, &[0; 8])?;
+        barrier(&d, cmd, P::COMPUTE_SHADER, rw, P::COMPUTE_SHADER, rw);
+        dispatch("sky_multiscatter", 32, 32, &[0; 8])?;
+        barrier(&d, cmd, P::COMPUTE_SHADER, rw, P::COMPUTE_SHADER, rw);
+        dispatch("sky_view", 256 / 8, 128 / 8, &[0; 8])?;
+        barrier(&d, cmd, P::COMPUTE_SHADER, rw, P::COMPUTE_SHADER, rw);
         dispatch("render", w.div_ceil(8), h.div_ceil(8), &[0; 8])?;
         barrier(&d, cmd, P::COMPUTE_SHADER, rw, P::COMPUTE_SHADER, rw);
         unsafe { d.cmd_write_timestamp2(cmd, P::COMPUTE_SHADER, s.queries, 2) };
@@ -1218,14 +1303,91 @@ impl Drop for Renderer {
                 }
                 ctx.swapchain_fn.as_ref().unwrap().destroy_swapchain(s.swapchain, None);
             }
-            for b in [&mut self.vertices, &mut self.indices, &mut self.materials, &mut self.eye] {
+            for b in [
+                &mut self.vertices,
+                &mut self.indices,
+                &mut self.materials,
+                &mut self.eye,
+                &mut self.stars,
+                &mut self.star_cells,
+            ] {
                 ctx.destroy_buffer(b);
+            }
+            for i in &mut self.luts {
+                ctx.destroy_image(i);
             }
             ctx.device.destroy_descriptor_pool(self.pool, None);
             ctx.device.destroy_pipeline_layout(self.layout, None);
             ctx.device.destroy_descriptor_set_layout(self.set_layout, None);
         }
     }
+}
+
+/// Totals the engine needs for the frame uniforms and the darkness audit.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct StarStats {
+    /// Sum over stars of illuminance on a horizontal surface, averaged over the sky's rotation:
+    /// half the total, since half the stars are below the horizon at any time.
+    pub horizontal_lux: f32,
+    pub brightest_lux: f32,
+}
+
+const STAR_CELLS: usize = 16;
+
+/// Cube-map cell of a celestial direction, the same arithmetic as `star_bucket` in sky.glsl.
+fn star_bucket(c: [f32; 3]) -> usize {
+    let a = c.map(f32::abs);
+    let (face, w, u, v) = if a[0] >= a[1] && a[0] >= a[2] {
+        (if c[0] >= 0.0 { 0 } else { 1 }, a[0], c[1], c[2])
+    } else if a[1] >= a[2] {
+        (if c[1] >= 0.0 { 2 } else { 3 }, a[1], c[0], c[2])
+    } else {
+        (if c[2] >= 0.0 { 4 } else { 5 }, a[2], c[0], c[1])
+    };
+    let n = STAR_CELLS as f32;
+    let i = (((u / w + 1.0) * 0.5 * n).floor() as i32).clamp(0, STAR_CELLS as i32 - 1) as usize;
+    let j = (((v / w + 1.0) * 0.5 * n).floor() as i32).clamp(0, STAR_CELLS as i32 - 1) as usize;
+    (face * STAR_CELLS + j) * STAR_CELLS + i
+}
+
+/// The save's stars as GPU tables: `[dir, lux]` and `[rgb, 0]` per star, then per-cell lists. A
+/// star is listed in every cell its image could reach (up to 0.01 rad away, several times the
+/// widest point spread at any supported resolution), so the shader only looks in one cell.
+fn star_tables(seed: u64) -> (Vec<[f32; 8]>, Vec<u32>, StarStats) {
+    let stars = crate::env::stars(seed);
+    let ncell = 6 * STAR_CELLS * STAR_CELLS;
+    let mut lists: Vec<Vec<u32>> = vec![Vec::new(); ncell];
+    let mut data = Vec::with_capacity(stars.len());
+    let mut stats = StarStats::default();
+    const MARGIN: f64 = 0.01;
+    for (k, st) in stars.iter().enumerate() {
+        let d = st.dir;
+        data.push([d.x as f32, d.y as f32, d.z as f32, st.lux as f32, st.color[0], st.color[1], st.color[2], 0.0]);
+        stats.horizontal_lux += (st.lux * 0.25) as f32; // mean of max(cos z, 0) over the sphere is 1/4
+        stats.brightest_lux = stats.brightest_lux.max(st.lux as f32);
+        let t1 = d.any_orthonormal_vector();
+        let t2 = d.cross(t1);
+        for a in [-1.0, 0.0, 1.0] {
+            for b in [-1.0, 0.0, 1.0] {
+                let p = (d + t1 * (a * MARGIN) + t2 * (b * MARGIN)).normalize();
+                let c = star_bucket([p.x as f32, p.y as f32, p.z as f32]);
+                if lists[c].last() != Some(&(k as u32)) && !lists[c].contains(&(k as u32)) {
+                    lists[c].push(k as u32);
+                }
+            }
+        }
+    }
+    let mut cells = Vec::with_capacity(ncell + 1 + stars.len() * 2);
+    let mut at = (ncell + 1) as u32;
+    for l in &lists {
+        cells.push(at);
+        at += l.len() as u32;
+    }
+    cells.push(at);
+    for l in &lists {
+        cells.extend_from_slice(l);
+    }
+    (data, cells, stats)
 }
 
 pub fn align(v: u64, a: u64) -> u64 {

@@ -35,16 +35,13 @@ void main() {
         amax = max(albedo.r, max(albedo.g, albedo.b));
         prev = previous_pixel(p, false);
         uint s = uint(px.x) * 1973u + uint(px.y) * 9277u + F.ints.x * 26699u;
-        vec3 es, ek, el;
-        illuminance(p, n, s, F.ints.w, es, ek, el);
-        L = albedo / PI * (es + ek + el);
+        vec3 es, ek, el, em;
+        illuminance(p, n, s, F.ints.w, es, ek, el, em);
+        L = albedo / PI * (es + ek + el + em);
         depth = t;
     } else {
         prev = previous_pixel(dir, true);
-        L = sky_radiance(dir);
-        float r = F.sun_color.w;
-        if (dot(dir, F.sun_dir.xyz) > cos(r) && F.sun_dir.w > 0.0)
-            L += F.sun_color.rgb * F.sun_dir.w / (PI * r * r);
+        L = sky_radiance(dir) + discs_radiance(dir) + stars_radiance(dir, F.stars_info.y);
     }
     imageStore(img_radiance, px, vec4(L, 1.0));
     imageStore(img_depth, px, vec4(depth));

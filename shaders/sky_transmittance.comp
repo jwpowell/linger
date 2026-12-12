@@ -1,0 +1,21 @@
+#version 460
+// Atmosphere pass 1: transmittance from any altitude to space along any zenith angle (sky.glsl).
+#include "common.glsl"
+layout(local_size_x = 8, local_size_y = 8) in;
+
+void main() {
+    ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(px, TR_SIZE))) return;
+    float r, mu;
+    tr_rmu((vec2(px) + 0.5) / vec2(TR_SIZE), r, mu);
+    float len = max(to_sphere_far(r, mu, R_TOP), 0.0);
+    const int N = 40;
+    vec3 tau = vec3(0);
+    float dt = len / float(N);
+    for (int i = 0; i < N; i++) {
+        float t = (float(i) + 0.5) * dt;
+        float rs = sqrt(r * r + t * t + 2.0 * r * mu * t);
+        tau += medium(rs).ext * dt;
+    }
+    imageStore(img_transmittance, px, vec4(exp(-tau), 1.0));
+}
