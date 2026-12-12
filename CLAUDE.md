@@ -20,7 +20,8 @@ connector to read them, not web fetch:
 ```sh
 cargo build --release                  # first build compiles shaderc and Luau from source (~1 min)
 scripts/check.sh                       # the gate: fmt, clippy -D warnings, unit tests. Must pass before every commit
-scripts/check-live.sh                  # GPU checks for T1/T2 done-when lines (latency, replay, overhead); report in captures/checks/
+scripts/check-live.sh                  # GPU checks for the T1 to T4 done-when lines; report in captures/checks/
+scripts/verify.py [--quick]            # F2 suites (budget, darkness, appearance, determinism); run after every merge to main
 cargo run --release -p linger          # windowed dev build; live link on 127.0.0.1:47800
 cargo run --release -p linger -- --headless --frames 600   # offscreen, no window
 cargo run --release -p linger -- --replay sessions/<dir>   # replay a session log and verify capture hashes

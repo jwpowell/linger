@@ -4,7 +4,7 @@ Updated 2026-12-12.
 
 ## Now
 
-The tooling for PG1 (T1 to T4) is done and verified. Next are the tracks that lead to PG1: F2, W1, R1, the sky part of W5, W2, G4, A1 and R2.
+The tooling for PG1 (T1 to T4) is done and verified. F2 (verification harness) is done too. Next are the tracks that lead to PG1: W1, R1, the sky part of W5, W2, G4, A1 and R2.
 The T3 probes already show the renderer's main gap for PG1: sky light at 4 rays per pixel with no temporal accumulation shimmers (p95 0.33 against a 0.02 threshold) and is grainy in shadow (rms 0.22 against 0.02). R1 and R2 must fix that.
 
 ## Milestones
@@ -16,6 +16,7 @@ The T3 probes already show the renderer's main gap for PG1: sky light at 4 rays 
 | T3 | Hot shaders and compute on frames | done 2026-12-12 | `scripts/check-live.sh`: all four starter probes run live at 1440p and report (`probe.run name=shimmer|grain|delta_e|darkness`). Readings at dusk with a lamp: darkness audit clean (0 of 3.7 M pixels over bound); shimmer p95 0.33; grain rms 0.21 to 0.22 in all bands; ΔE mean 1.10, p95 3.6, luminance ratio 0.999 against a 128-frame reference. Motion vectors verified: with sky noise off, shimmer p95 stays at 0.0005 while turning and walking. Replay still matches 126/126 captures and 7/7 states, including a reference build. Thresholds and design in docs/decisions/0003. |
 | T4 | Playtest kit | done 2026-12-12 | Dry run `scripts/luau/playtest_dry_run.luau`: a 78 m walk with 8 notes, a time change and a lamp. `lingerctl notes` built `batch.html` and `batch.md` with a path map, 2 places and 8 themes; every note has its view, planet time, sun, eye state, a half-resolution still and a 3 s clip. `check-live.sh` repeats it with two notes, and replay verified the note captures with the rest (188/188 captures, 8/8 states). Notes: N in the window, type, Enter; `#word` adds a tag; or `note.add` on the link. Voice notes wait for audio input (A1). |
 | T5 | Workbench framework | not started | |
+| F2 | Verification harness core | done 2026-12-12 | `scripts/verify.py`: 3 views x 4 times of day at 1440p. Budget: 60 fps in all 12 cases, no frame over 50 ms, GPU p99 2.4 to 3.8 ms (B1). Darkness: 0 violations in all 12, night with a lamp included (I5). Determinism: two replays reproduced 6/6 captures and 19/19 states over 5360 frames and ended in the live state; base world pinned in `check.sh`. Appearance at noon and dusk, tracked until R2/R3: ΔE mean 0.90 to 2.13, shimmer p95 0.15 to 0.24, grain rms 0.10 to 0.60. Runs after every merge to main; a nightly timer waits for Jeremy's go-ahead (docs/decisions/0004). |
 | F1 | Engine skeleton | mostly done | Frame loop, camera-relative f64 positions, ray query on the reference GPU, live link attached, and the stack written up in docs/decisions/0001. |
 
 ## What exists

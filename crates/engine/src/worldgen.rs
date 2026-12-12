@@ -143,4 +143,26 @@ mod tests {
         assert_ne!(base_objects(8)[0].pos, a[0].pos);
         assert_eq!(ground_height(1, 3.25, -7.5).to_bits(), ground_height(1, 3.25, -7.5).to_bits());
     }
+
+    /// F2 determinism suite: the base world for a fixed seed is pinned bit for bit, so a change in
+    /// compiler, platform or code that moves the world is caught. A deliberate generator change
+    /// updates the pinned value in the same commit and says so in the message.
+    #[test]
+    fn base_world_is_pinned() {
+        let mut h = crate::hash::StableHasher::default();
+        for o in base_objects(1) {
+            h.str(&o.id);
+            h.u64(o.variant as u64);
+            h.u64(o.material as u64);
+            for v in o.pos.to_array().into_iter().chain([o.yaw, o.scale]) {
+                h.f64(v);
+            }
+        }
+        for i in -20..20 {
+            for j in -20..20 {
+                h.f64(ground_height(1, i as f64 * 3.7, j as f64 * 2.9));
+            }
+        }
+        assert_eq!(crate::hash::hex(h.finish()), "af258050f6bdda69");
+    }
 }
