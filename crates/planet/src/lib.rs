@@ -10,6 +10,7 @@ pub mod cascade;
 pub mod cube;
 pub mod det;
 pub mod global;
+pub mod micro;
 pub mod site;
 pub mod wash;
 
@@ -24,7 +25,7 @@ pub use wash::Wash;
 
 /// Pinned for the life of a save. Bump it whenever generated content changes, and update the
 /// pinned hashes in the same commit.
-pub const GENERATOR_VERSION: u32 = 2;
+pub const GENERATOR_VERSION: u32 = 3;
 
 pub struct Planet {
     pub seed: u64,
@@ -169,7 +170,21 @@ impl Planet {
             m.insert(format!("cascade_level_{level:02}"), g.hash());
         }
         m.insert("patch_64m".into(), self.patch(129, 0.5).hash());
-        m.insert("wash_128m".into(), self.wash(257, 0.5).1.hash());
+        let w = self.wash(257, 0.5).1;
+        m.insert("wash_128m".into(), w.hash());
+        // Micro-relief of every surface on a 64 x 64 grid at 7 mm (R2).
+        let micro = micro::Micro { seed: self.seed, toward: [0.6, -0.8], max_grain_m: w.flow.max_grain_m };
+        let mut h = det::Hasher::default();
+        for s in [wash::Surface::Pavement, wash::Surface::BedSand, wash::Surface::BarGravel, wash::Surface::Bank] {
+            for j in 0..64 {
+                for i in 0..64 {
+                    let r = micro.sample(s, i as f64 * 0.007 - 3.1, j as f64 * 0.007 + 1.7);
+                    h.f64(r.dh);
+                    h.u64(r.clast_id);
+                }
+            }
+        }
+        m.insert("micro_45cm".into(), h.hex());
         m
     }
 }
