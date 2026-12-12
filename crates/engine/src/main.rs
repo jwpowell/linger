@@ -6,6 +6,7 @@ mod engine;
 mod env;
 mod gfx;
 mod hash;
+mod notes;
 mod params;
 mod player;
 mod probes;
@@ -25,7 +26,7 @@ use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 use winit::application::ApplicationHandler;
 use winit::event::{DeviceEvent, DeviceId, ElementState, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoop};
-use winit::keyboard::{KeyCode, PhysicalKey};
+use winit::keyboard::{Key, KeyCode, NamedKey, PhysicalKey};
 use winit::window::{Window, WindowId};
 
 use engine::{Engine, Options, Reply};
@@ -119,7 +120,8 @@ fn main() -> Result<()> {
         run_headless(args)
     } else {
         let el = EventLoop::new()?;
-        let mut app = App { args, engine: None, window: None, keys: 0, look: [0.0; 2], looking: false, error: None };
+        let mut app =
+            App { args, engine: None, window: None, keys: 0, look: [0.0; 2], looking: false, note: None, error: None };
         el.run_app(&mut app)?;
         match app.error {
             Some(e) => Err(e),
@@ -171,6 +173,8 @@ struct App {
     keys: u32,
     look: [f64; 2],
     looking: bool,
+    /// T4: a note being typed (id, text so far). Movement keys go to the note while it is open.
+    note: Option<(u32, String)>,
     error: Option<anyhow::Error>,
 }
 
@@ -222,6 +226,52 @@ impl ApplicationHandler for App {
                 el.exit();
             }
             WindowEvent::Resized(sz) => e.resize_to = Some((sz.width, sz.height)),
+            WindowEvent::KeyboardInput { event, .. } if self.note.is_some() => {
+                if event.state != ElementState::Pressed {
+                    return;
+                }
+                let Some((id, mut text)) = self.note.take() else { return };
+                match &event.logical_key {
+                    Key::Named(NamedKey::Enter | NamedKey::Escape) => {
+                        match e.note_finish(id, &text, &[]) {
+                            Ok(_) => log::info!("note {id} saved"),
+                            Err(err) => log::error!("note {id}: {err:#}"),
+                        }
+                        if let Some(w) = &self.window {
+                            w.set_title(&e.title());
+                        }
+                        return;
+                    }
+                    Key::Named(NamedKey::Backspace) => {
+                        text.pop();
+                    }
+                    _ => {
+                        if let Some(t) = &event.text {
+                            text.extend(t.chars().filter(|c| !c.is_control()));
+                        }
+                    }
+                }
+                if let Some(w) = &self.window {
+                    w.set_title(&format!("NOTE {id}: {text}_    (Enter saves, Esc saves as is)"));
+                }
+                self.note = Some((id, text));
+            }
+            WindowEvent::KeyboardInput { event, .. }
+                if event.state == ElementState::Pressed
+                    && !event.repeat
+                    && event.physical_key == PhysicalKey::Code(KeyCode::KeyN) =>
+            {
+                match e.note_begin("key") {
+                    Ok(id) => {
+                        self.keys = 0;
+                        self.note = Some((id, String::new()));
+                        if let Some(w) = &self.window {
+                            w.set_title(&format!("NOTE {id}: _    (type, then Enter; #word adds a tag)"));
+                        }
+                    }
+                    Err(err) => log::error!("note: {err:#}"),
+                }
+            }
             WindowEvent::KeyboardInput { event, .. } => {
                 let bit = match event.physical_key {
                     PhysicalKey::Code(KeyCode::KeyW | KeyCode::ArrowUp) => keys::FORWARD,
@@ -247,6 +297,7 @@ impl ApplicationHandler for App {
                     return;
                 }
                 if e.frame_index() % 30 == 0
+                    && self.note.is_none()
                     && let Some(w) = &self.window
                 {
                     w.set_title(&e.title());

@@ -26,6 +26,8 @@ cargo run --release -p linger -- --headless --frames 600   # offscreen, no windo
 cargo run --release -p linger -- --replay sessions/<dir>   # replay a session log and verify capture hashes
 cargo run --release -p lingerctl -- help                   # drive the running game (params, scene, frames, timings, scripts)
 lingerctl script scripts/luau/dusk_lamp.luau --wait        # run a Luau experiment inside the game loop
+lingerctl probe.run name=shimmer                           # T3 measurement kernel (shaders/probes/*.comp)
+lingerctl notes [sessions/<dir>]                          # T4 playtest notes batch (batch.html, batch.md)
 ```
 
 Sessions are written to `sessions/` and captures to `captures/`. Both are gitignored.

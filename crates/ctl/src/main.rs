@@ -8,8 +8,11 @@
 //!   lingerctl frame [path] [key=value ...]  capture a frame (path defaults to the captures folder)
 //!   lingerctl script <file.luau> [--wait]   run a Luau script in the game
 //!   lingerctl wait [seconds]                wait until the game answers
+//!   lingerctl notes [session-dir]           build the playtest notes batch (batch.md, batch.html); offline
 //!
 //! Options: --addr HOST:PORT (or LINGER_LINK), --timeout SECONDS (default 60).
+
+mod batch;
 
 use std::time::Duration;
 
@@ -56,6 +59,15 @@ fn main() -> Result<()> {
     };
     let rest = &args[1..];
     let t = Duration::from_secs_f64(timeout);
+
+    if cmd == "notes" {
+        let dir = match rest.first() {
+            Some(d) => std::path::PathBuf::from(d),
+            None => batch::latest_session(std::path::Path::new("sessions"))?,
+        };
+        println!("{}", serde_json::to_string_pretty(&batch::build(&dir)?)?);
+        return Ok(());
+    }
 
     if cmd == "wait" {
         let secs = rest.first().map(|s| s.parse()).transpose()?.unwrap_or(30.0);

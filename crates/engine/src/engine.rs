@@ -227,6 +227,9 @@ pub struct Engine {
     pub reference_reply: Option<(Reply, Instant)>,
     /// Describes the last finished reference: when, where, how many samples.
     pub reference_info: Value,
+    pub next_note: u32,
+    pub notes_open: BTreeMap<u32, crate::notes::Note>,
+    pub notes: Vec<crate::notes::Note>,
 }
 
 pub struct ReferenceBuild {
@@ -378,6 +381,9 @@ impl Engine {
             reference: None,
             reference_reply: None,
             reference_info: Value::Null,
+            next_note: 1,
+            notes_open: BTreeMap::new(),
+            notes: Vec::new(),
         })
     }
 
@@ -660,6 +666,10 @@ impl Engine {
         }
         if let Some(log) = &mut self.log {
             log.frame(f, self.tick)?;
+            // T4: the player's path, once a second.
+            if f.is_multiple_of(60) {
+                log.path(f, self.tick, &self.camera)?;
+            }
         }
         self.state_checkpoint(f)?;
         let after_ms = ms(t_after);
@@ -919,6 +929,12 @@ impl Engine {
         let Some(link) = &self.link else { return };
         let incoming: Vec<_> = link.rx.try_iter().collect();
         for inc in incoming {
+            // T4: every live request goes in the session log (not replayed; changes are logged separately).
+            if inc.method != "ping"
+                && let Some(log) = &mut self.log
+            {
+                let _ = log.request(self.r.frame_index(), &inc.method, &inc.params);
+            }
             self.handle(&inc.method, inc.params, Reply::Link(inc.reply), inc.received);
         }
     }

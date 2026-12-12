@@ -130,6 +130,16 @@ impl SessionLog {
         self.line(&json!({"f": frame, "note": v}))
     }
 
+    /// Where the player was (T4 path). Not replayed.
+    pub fn path(&mut self, frame: u64, tick: u64, cam: &Camera) -> Result<()> {
+        self.line(&json!({"f": frame, "path": {"tick": tick, "pos": cam.pos, "yaw": cam.yaw, "pitch": cam.pitch}}))
+    }
+
+    /// A live-link request as received (T4). Not replayed.
+    pub fn request(&mut self, frame: u64, method: &str, params: &Value) -> Result<()> {
+        self.line(&json!({"f": frame, "request": {"method": method, "params": params}}))
+    }
+
     pub fn state(&mut self, hashes: &Value) -> Result<()> {
         self.line(&json!({"state": hashes}))
     }

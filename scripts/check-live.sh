@@ -8,6 +8,7 @@
 #       (no frame over 50 ms, at least 40 fps).
 #   T3: the starter probes run live: shimmer, shadow grain, ΔE against a supersampled reference, darkness audit.
 #       Their pass/fail is the renderer's state (PG1 entry), not T3's; T3 only needs them to run and report.
+#   T4: notes taken in the game turn into a batch (scripts/luau/playtest_dry_run.luau is the full dry run).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 cargo build --release --quiet
@@ -75,6 +76,12 @@ PR_DE=$($CTL probe.run name=delta_e)
 $CTL frame source=kernel scale=0.25 path="$PWD/$OUT/delta_e.pfm" >/dev/null
 PR_T=$($CTL timings frames=60)
 
+# --- T4: two notes, batched after the game closes ---
+$CTL note.add text="check note: sand looks right #light" >/dev/null
+$CTL camera.set pos='[40,0,30]' >/dev/null
+$CTL note.add text="check note far away" >/dev/null
+sleep 4
+
 # --- Scripted changes, then quit ---
 $CTL script scripts/luau/dusk_lamp.luau --wait >/dev/null
 $CTL view.goto name=check >/dev/null
@@ -85,6 +92,7 @@ SESSION=$(python3 -c "import json,re,sys; t=open('$LOG').read(); print(json.load
 
 # --- T1: replay ---
 REPLAY=$("$BIN" --replay "$SESSION" 2>/dev/null || true)
+NB=$($CTL notes "$SESSION")
 
 python3 - "$OUT/report.json" <<EOF
 import json, sys
@@ -93,6 +101,9 @@ clip = json.loads('''$CLIP''')
 rep = json.loads('''$REPLAY''')
 probes = {k: json.loads(v) for k, v in [("darkness", '''$PR_DARK'''), ("grain", '''$PR_GRAIN'''), ("shimmer", '''$PR_SHIM'''), ("delta_e", '''$PR_DE''')]}
 ref = json.loads('''$REF''')
+nb = json.loads('''$NB''')
+import os
+notes = [json.loads(l) for l in open("$SESSION/notes.jsonl")]
 lat = {k: json.loads(v)["latency_ms"] for k, v in [("param", '''$P'''), ("scene_place", '''$D'''), ("light", '''$L'''), ("env_time", '''$T''')]}
 sh = float("$SH_MS") if "$SH_MS" else None
 checks = {
@@ -105,6 +116,8 @@ checks = {
   "T2 clip keeps at least 40 fps (B1)": clip["fps"] >= 40,
   "T3 reference builds and the camera stayed still": ref["frames"] == 128 and not ref["camera_moved_while_building"],
   "T3 every starter probe runs live and reports": all(v.get("frames", 0) > 0 and "pass" in v for v in probes.values()),
+  "T4 notes carry a still and a clip, and batch by place": nb["notes"] == 2 and nb["places"] == 2 and os.path.exists(nb["batch_html"])
+      and all(os.path.exists(os.path.join("$SESSION", n["still"])) and all(os.path.exists(os.path.join("$SESSION", c)) for c in n["clip"]) for n in notes),
 }
 keep = {"darkness": ("violations", "checked", "p99_ratio_to_bound"), "grain": ("rms", "samples"),
         "shimmer": ("mean", "p95", "p99", "valid_fraction"), "delta_e": ("mean", "p95", "fraction_over_2", "luminance_ratio")}

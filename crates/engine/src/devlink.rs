@@ -68,6 +68,11 @@ pub const METHODS: &[(&str, &str)] = &[
     ("script.list", ""),
     ("script.stop", "{id}"),
     ("session.info", "Session log folder and frame count"),
+    (
+        "note.add",
+        "{text, tags?: [..]} Take a playtest note here and now: view, time, still, 3 s clip (#words in text are tags)",
+    ),
+    ("note.list", "Notes taken this session"),
     ("quit", "Close the game"),
 ];
 
@@ -268,7 +273,7 @@ impl Engine {
         [p.x, worldgen::ground_height(self.seed, p.x, p.z), p.z]
     }
 
-    fn handle_capture(&mut self, method: &str, p: &Value) -> Result<u64> {
+    pub(crate) fn handle_capture(&mut self, method: &str, p: &Value) -> Result<u64> {
         let e = self.r.extent;
         let source: Source = serde_json::from_value(p.get("source").cloned().unwrap_or(json!("final")))?;
         let region = match p.get("region") {
@@ -439,6 +444,19 @@ impl Engine {
                 json!({"kernels": names, "running": self.kernel_runs.iter().map(|r| &r.name).collect::<Vec<_>>(),
                        "reference": self.reference_info})
             }
+            "note.add" => {
+                let text = s("text").unwrap_or_default();
+                let tags: Vec<String> = p
+                    .get("tags")
+                    .and_then(|v| v.as_array())
+                    .map(|a| a.iter().filter_map(|t| t.as_str().map(String::from)).collect())
+                    .unwrap_or_default();
+                let id = self.note_begin("link")?;
+                let mut v = self.note_finish(id, &text, &tags)?;
+                v["folder"] = json!(self.log.as_ref().map(|l| l.dir.display().to_string()));
+                v
+            }
+            "note.list" => json!({"notes": self.notes, "open": self.notes_open.keys().collect::<Vec<_>>()}),
             "param.list" => self.params.list(&s("filter").unwrap_or_default()),
             "param.get" => {
                 let name = s("name").context("name is required")?;
