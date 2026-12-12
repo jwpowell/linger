@@ -32,6 +32,12 @@ void main() {
         if (dot(n, dir) > 0.0) n = -n;
         vec3 p = dir * t;
         vec3 albedo = materials[inst.z].rgb;
+        if ((inst.w & 1u) != 0u) {
+            // Per-vertex material (the dressed ground): blend the three corners' albedos.
+            albedo = materials[uint(vertices[inst.x + i0].nrm.w)].rgb * (1.0 - bc.x - bc.y)
+                   + materials[uint(vertices[inst.x + i1].nrm.w)].rgb * bc.x
+                   + materials[uint(vertices[inst.x + i2].nrm.w)].rgb * bc.y;
+        }
         amax = max(albedo.r, max(albedo.g, albedo.b));
         prev = previous_pixel(p, false);
         uint s = uint(px.x) * 1973u + uint(px.y) * 9277u + F.ints.x * 26699u;

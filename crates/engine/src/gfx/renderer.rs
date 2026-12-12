@@ -19,6 +19,10 @@ pub const MAX_INSTANCES: usize = 8192;
 pub const MAX_LIGHTS: usize = 256;
 pub const MAX_PROBES: usize = 64;
 const N_TIMESTAMPS: u32 = 6;
+/// Eye state (common.glsl `Eye`): 12 scalars, then 20 glare vectors.
+const EYE_BYTES: u64 = 48 + 20 * 16;
+/// The probe buffer starts with a copy of the eye's 12 scalars.
+const PROBE_HEAD: usize = 48;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum MeshKey {
@@ -26,6 +30,7 @@ pub enum MeshKey {
     Rock(u32),
     Cube,
     Shrub,
+    Stick,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -102,6 +107,11 @@ pub struct FrameUniforms {
     pub star_z: [f32; 4],
     /// x: horizontal starlight above the air (lux), y: pixel angle (rad), z: brightest star (lux).
     pub stars_info: [f32; 4],
+    /// Cone and rod pigment regeneration time constants (s), display white (cd/m²), photons per
+    /// scotopic troland per pixel.
+    pub eye2: [f32; 4],
+    /// Rod tint strength, glare on, low-light noise on.
+    pub eye3: [f32; 4],
 }
 
 /// The dev measurements to take on a frame: captures, a light probe, a kernel, and whether to keep
@@ -181,8 +191,8 @@ pub struct FrameDone {
     pub captures: Vec<CaptureResult>,
     pub probes: Vec<ProbeResult>,
     pub kernel: Option<KernelResult>,
-    /// Adapted luminance (cd/m²) and scene log-average luminance from the eye stage.
-    pub eye: [f32; 2],
+    /// The eye stage's state (the first 48 bytes of the Eye buffer in common.glsl).
+    pub eye: [f32; 12],
 }
 
 struct Pending {
@@ -344,6 +354,7 @@ impl Renderer {
         }
         meshes.push((MeshKey::Cube, mesh::cube()));
         meshes.push((MeshKey::Shrub, mesh::shrub(seed)));
+        meshes.push((MeshKey::Stick, mesh::stick()));
         let nv: usize = meshes.iter().map(|m| m.1.vertices.len()).sum();
         let ni: usize = meshes.iter().map(|m| m.1.indices.len()).sum();
         let geo_usage = vk::BufferUsageFlags::STORAGE_BUFFER
@@ -370,7 +381,7 @@ impl Renderer {
         let mats: Vec<[f32; 4]> = worldgen::MATERIALS.iter().map(|m| [m.1[0], m.1[1], m.1[2], m.2]).collect();
         materials.write(0, &mats);
         let mut eye = ctx.create_buffer(
-            32,
+            EYE_BYTES,
             vk::BufferUsageFlags::STORAGE_BUFFER
                 | vk::BufferUsageFlags::TRANSFER_SRC
                 | vk::BufferUsageFlags::TRANSFER_DST,
@@ -378,7 +389,10 @@ impl Renderer {
             "eye",
         )?;
         // Deterministic starting state for adaptation: a daylight-adapted eye.
-        eye.write(0, &[1000.0f32, 1000.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+        // (The first frame settles it to the view anyway.)
+        let mut init = [0.0f32; EYE_BYTES as usize / 4];
+        init[..11].copy_from_slice(&[1000.0, 1000.0, 2500.0, 2500.0, 0.0, 0.5, 0.5, 2.5, 0.0, 0.0, 0.0]);
+        eye.write(0, &init);
 
         use vk::ImageUsageFlags as U;
         let lut = |w: u32, h: u32, name: &str| {
@@ -598,7 +612,7 @@ impl Renderer {
         )?;
         let capture = ctx.create_buffer(1 << 20, ssbo, MemoryLocation::GpuToCpu, "capture")?;
         let probe = ctx.create_buffer(
-            (16 + MAX_PROBES * 48) as u64,
+            (PROBE_HEAD + MAX_PROBES * 48) as u64,
             ssbo | vk::BufferUsageFlags::TRANSFER_DST,
             MemoryLocation::GpuToCpu,
             "probe",
@@ -879,11 +893,11 @@ impl Renderer {
             .collect();
         let pm = s.probe.mapped();
         let f = |o: usize| f32::from_le_bytes(pm[o..o + 4].try_into().unwrap());
-        let eye = [f(0), f(4)];
+        let eye = std::array::from_fn(|i| f(i * 4));
         let probes = p
             .probe
             .map(|job| {
-                let base = 16 + MAX_PROBES * 32;
+                let base = PROBE_HEAD + MAX_PROBES * 32;
                 let values = (0..job.points.len())
                     .map(|i| {
                         let o = base + i * 16;
@@ -991,7 +1005,7 @@ impl Renderer {
                 buf[i] = [p[0], p[1], p[2], pj.points.len() as f32];
                 buf[MAX_PROBES + i] = [n[0], n[1], n[2], 0.0];
             }
-            s.probe.write(16, &buf);
+            s.probe.write(PROBE_HEAD, &buf);
         }
 
         let cmd = s.cmd;
@@ -1055,7 +1069,7 @@ impl Renderer {
         // Atmosphere (S9, sky.glsl). The LUTs are cheap enough to rebuild every frame, which keeps
         // them in step with hot-reloaded constants. The sky-view pass also records the brightest
         // sky radiance for the darkness audit, so that slot is cleared first.
-        unsafe { d.cmd_fill_buffer(cmd, self.eye.buffer, 16, 16, 0) };
+        unsafe { d.cmd_fill_buffer(cmd, self.eye.buffer, 16, 4, 0) };
         barrier(&d, cmd, P::TRANSFER | P::COMPUTE_SHADER, A::TRANSFER_WRITE | rw, P::COMPUTE_SHADER, rw);
         dispatch("sky_transmittance", 256 / 8, 64 / 8, &[0; 8])?;
         barrier(&d, cmd, P::COMPUTE_SHADER, rw, P::COMPUTE_SHADER, rw);
@@ -1106,7 +1120,7 @@ impl Renderer {
                 cmd,
                 self.eye.buffer,
                 s.probe.buffer,
-                &[vk::BufferCopy { src_offset: 0, dst_offset: 0, size: 16 }],
+                &[vk::BufferCopy { src_offset: 0, dst_offset: 0, size: PROBE_HEAD as u64 }],
             );
         }
         barrier(
@@ -1229,7 +1243,9 @@ impl Renderer {
             let c = m.to_cols_array_2d();
             let matrix =
                 [c[0][0], c[1][0], c[2][0], p.x, c[0][1], c[1][1], c[2][1], p.y, c[0][2], c[1][2], c[2][2], p.z];
-            table.push([b.vtx_off, b.idx_off, inst.material, 0]);
+            // Flag 1: the mesh carries a material per vertex (the dressed ground).
+            let flags = if inst.mesh == MeshKey::Ground { 1 } else { 0 };
+            table.push([b.vtx_off, b.idx_off, inst.material, flags]);
             tl.push(vk::AccelerationStructureInstanceKHR {
                 transform: vk::TransformMatrixKHR { matrix },
                 instance_custom_index_and_mask: vk::Packed24_8::new(i as u32, 0xff),
@@ -1404,5 +1420,6 @@ pub fn mesh_for(kind: Kind, variant: u32) -> MeshKey {
         Kind::Rock => MeshKey::Rock(variant),
         Kind::Box => MeshKey::Cube,
         Kind::Plant => MeshKey::Shrub,
+        Kind::Drift => MeshKey::Stick,
     }
 }

@@ -27,7 +27,7 @@ layout(std140, set = 0, binding = 9) uniform Frame {
     vec4 moon_dir;    // xyz toward the moon, w illuminance above the atmosphere for its phase (lux)
     vec4 moon_color;  // rgb luminance-normalised, w angular radius (rad)
     uvec4 ints;       // frame index, tick, light count, sky samples per pixel
-    vec4 eye;         // dt (s), tau light (s), tau dark (s), key
+    vec4 eye;         // dt (s), neural tau brightening (s), neural tau darkening (s), 1 to settle the eye now
     vec4 view;        // view mode, exposure bias (EV), manual EV100, auto (1/0)
     vec4 prev_right;  // previous frame's camera basis, for motion vectors
     vec4 prev_up;
@@ -38,13 +38,32 @@ layout(std140, set = 0, binding = 9) uniform Frame {
     vec4 star_x;      // rows of the local-to-celestial rotation, for the stars
     vec4 star_y;
     vec4 star_z;
-    vec4 stars_info;  // x: starlight on a horizontal surface above the air (lux), y: pixel angle (rad)
+    vec4 stars_info;  // x: starlight on a horizontal surface above the air (lux), y: pixel angle (rad), z: brightest star (lux)
+    vec4 eye2;        // cone pigment regeneration tau (s), rod tau (s), display white (cd/m²), photons per scotopic troland per pixel
+    vec4 eye3;        // rod tint strength (0 grey, 1 full blue shift), glare on (1/0), low-light noise on (1/0), 0
 } F;
 
 struct Light { vec4 pos_radius; vec4 intensity; }; // intensity in candela per channel
 layout(std430, set = 0, binding = 10) readonly buffer Lights { Light lights[]; };
-layout(std430, set = 0, binding = 11) buffer Eye { float adapted; float scene_avg; float pad0; float pad1; uint skymax; uint pad2; uint pad3; uint pad4; } eye;
-layout(std430, set = 0, binding = 12) buffer Probe { vec4 head; vec4 points[64]; vec4 normals[64]; vec4 results[64]; } probe;
+// S10 eye state, carried from frame to frame (shaders/eye.glsl). Glare sources: 0 sun, 1 moon, 2.. lamps;
+// glare[2i] = (direction from the eye, illuminance at the eye in lux, 0 if hidden), glare[2i+1] = colour.
+const int GLARE_SOURCES = 10;
+layout(std430, set = 0, binding = 11) buffer Eye {
+    float adapted;     // cone (photopic) neural adaptation level, cd/m²
+    float scene_avg;   // photopic log-average of the view plus veiling glare, cd/m²
+    float rod_adapted; // rod (scotopic) neural adaptation level, scotopic cd/m²
+    float scene_avg_s;
+    uint skymax;       // brightest sky-view radiance this frame (float bits), for the darkness audit
+    float cone_p;      // unbleached cone pigment fraction
+    float rod_p;       // unbleached rod pigment (rhodopsin) fraction
+    float pupil_mm;
+    float cone_elev;   // log10 threshold elevation from bleaching beyond the steady state
+    float rod_elev;
+    float veil;        // veiling glare luminance at the centre of view, cd/m²
+    float pad0;
+    vec4 glare[2 * GLARE_SOURCES];
+} eye;
+layout(std430, set = 0, binding = 12) buffer Probe { vec4 head[3]; vec4 points[64]; vec4 normals[64]; vec4 results[64]; } probe;
 layout(std430, set = 0, binding = 13) buffer Capture { uint cap[]; };
 // T3 measurement kernels: histogram bins, then one partial vector per 8x8 workgroup.
 layout(std430, set = 0, binding = 14) buffer KOut { uint kbins[4096]; vec4 kpartial[]; };
@@ -142,10 +161,8 @@ vec2 previous_pixel(vec3 p, bool dir_only) {
 
 float max3(vec3 v) { return max(v.x, max(v.y, v.z)); }
 
-// Display mapping shared by post and the ΔE probe: exposure from the eye stage (or manual EV100),
-// then a filmic curve (linear display light out) and sRGB encoding.
-float exposure() {
-    return F.view.w > 0.5 ? F.eye.w / max(eye.adapted, 1e-6) * exp2(F.view.y) : 1.0 / (1.2 * exp2(F.view.z)) * exp2(F.view.y);
-}
+// Filmic display curve (linear display light out) and sRGB encoding, used by the eye model.
 vec3 aces(vec3 x) { return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0); }
 vec3 srgb(vec3 c) { return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c)); }
+
+#include "eye.glsl"

@@ -57,7 +57,8 @@ pub fn ground(seed: u64) -> Mesh {
                 ((h(i, j - 1) - h(i, j + 1)) / (2.0 * step)) as f32,
             )
             .normalize();
-            m.push(Vec3::new(x as f32, h(i, j) as f32, z as f32), nrm);
+            let v = m.push(Vec3::new(x as f32, h(i, j) as f32, z as f32), nrm);
+            m.vertices[v as usize].nrm[3] = worldgen::ground_material(seed, (j * n + i) as usize) as f32;
         }
     }
     let n = n as u32;
@@ -193,6 +194,18 @@ fn add_box(m: &mut Mesh, xf: Mat3, origin: Vec3) {
 }
 
 /// A unit cube centred on the origin.
+/// A twig: a thin bar one metre long along x, scaled to its length by the instance.
+pub fn stick() -> Mesh {
+    let mut m = cube();
+    for v in &mut m.vertices {
+        v.pos[0] *= 1.0;
+        v.pos[1] = v.pos[1] * 0.02 + 0.01;
+        v.pos[2] *= 0.02;
+    }
+    m.recompute_normals();
+    m
+}
+
 pub fn cube() -> Mesh {
     let mut m = Mesh::default();
     add_box(&mut m, Mat3::IDENTITY, Vec3::ZERO);

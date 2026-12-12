@@ -1,32 +1,112 @@
 #version 460
-// Placeholder for S10, the human eye model: adapts to the scene's log-average luminance with
-// separate time constants for brightening and darkening. Driven by planet time, so replays match.
+// S10 adaptation step (shaders/eye.glsl): log-average photopic and scotopic luminance of the view,
+// veiling glare from visible bright sources, then neural adaptation and photopigment kinetics over
+// this frame's planet-time step. Driven by planet time, so replays match.
 #include "common.glsl"
 layout(local_size_x = 256) in;
-shared float partial[256];
+shared float sp[256];
+shared float ss[256];
+shared vec4 sg[2 * GLARE_SOURCES];
 
 void main() {
     uint i = gl_LocalInvocationID.x;
-    float acc = 0.0;
+    // Glare sources, with occlusion from the eye.
+    if (i < uint(GLARE_SOURCES)) {
+        vec3 d = vec3(0, 1, 0), c = vec3(0);
+        float e = 0.0;
+        float r = cam_r();
+        if (i == 0u && F.sun_dir.w > 0.0) {
+            d = F.sun_dir.xyz; c = F.sun_color.rgb;
+            vec3 t = transmittance(r, d.y);
+            e = F.sun_dir.w * dot(t, LUMA * c);
+            if (e > 0.0 && !visible(vec3(0), d, 1e5)) e = 0.0;
+        } else if (i == 1u && F.moon_dir.w > 0.0) {
+            d = F.moon_dir.xyz; c = F.moon_color.rgb;
+            vec3 t = transmittance(r, d.y);
+            e = F.moon_dir.w * dot(t, LUMA * c);
+            if (e > 0.0 && !visible(vec3(0), d, 1e5)) e = 0.0;
+        } else if (i >= 2u && i - 2u < F.ints.z) {
+            Light l = lights[i - 2u];
+            vec3 to = l.pos_radius.xyz;
+            float dist = length(to);
+            d = to / max(dist, 1e-6);
+            float cd = dot(l.intensity.rgb, LUMA);
+            c = l.intensity.rgb / max(cd, 1e-12);
+            e = cd / max(dist * dist, 1e-4);
+            if (e > 0.0 && !visible(vec3(0), d, max(dist - l.pos_radius.w, 0.0))) e = 0.0;
+        }
+        // Illuminance on the plane of the pupil, facing the view direction.
+        e *= max(dot(d, F.cam_fwd.xyz), 0.0);
+        sg[2u * i] = vec4(d, e);
+        sg[2u * i + 1u] = vec4(c, 0.0);
+        eye.glare[2u * i] = vec4(d, e);
+        eye.glare[2u * i + 1u] = vec4(c, 0.0);
+    }
+    float ap = 0.0, as_ = 0.0;
     for (uint k = 0u; k < 4u; k++) {
         uint idx = i * 4u + k;            // 32 x 32 grid
         vec2 g = (vec2(idx % 32u, idx / 32u) + 0.5) / 32.0;
         ivec2 px = ivec2(g * F.res.xy);
-        float l = dot(imageLoad(img_radiance, px).rgb, LUMA);
-        acc += log(max(l, 1e-6));
+        vec3 c = imageLoad(img_radiance, px).rgb;
+        ap += log(max(dot(c, LUMA), 1e-9));
+        as_ += log(max(scotopic(c), 1e-9));
     }
-    partial[i] = acc;
+    sp[i] = ap;
+    ss[i] = as_;
     barrier();
     for (uint s = 128u; s > 0u; s >>= 1) {
-        if (i < s) partial[i] += partial[i + s];
+        if (i < s) { sp[i] += sp[i + s]; ss[i] += ss[i + s]; }
         barrier();
     }
-    if (i == 0u) {
-        float avg = exp(partial[0] / 1024.0);
-        float a = max(eye.adapted, 1e-6);
-        float tau = avg > a ? F.eye.y : F.eye.z;
-        float k = 1.0 - exp(-F.eye.x / max(tau, 1e-3));
-        eye.adapted = exp(mix(log(a), log(avg), k));
-        eye.scene_avg = avg;
+    if (i != 0u) return;
+
+    // Veiling glare at the centre of view lowers sensitivity like any other light in the fovea.
+    vec3 veil = vec3(0);
+    if (F.eye3.y > 0.5) {
+        for (int k = 0; k < GLARE_SOURCES; k++) {
+            vec4 s = sg[2 * k];
+            if (s.w > 0.0) veil += sg[2 * k + 1].rgb * s.w * cie_glare(degrees(acos(clamp(dot(F.cam_fwd.xyz, s.xyz), -1.0, 1.0))));
+        }
     }
+    float yp = exp(sp[0] / 1024.0) + dot(veil, LUMA);
+    float ys = exp(ss[0] / 1024.0) + scotopic(veil);
+    eye.scene_avg = yp;
+    eye.scene_avg_s = ys;
+    eye.veil = dot(veil, LUMA);
+
+    float dt = F.eye.x;
+    float lc = max(eye.adapted, 1e-6), lr = max(eye.rod_adapted, 1e-6);
+    if (F.eye.w > 0.5) {
+        lc = yp;
+        lr = ys;
+    } else {
+        float kc = 1.0 - exp(-dt / max(yp > lc ? F.eye.y : F.eye.z, 1e-3));
+        float kr = 1.0 - exp(-dt / max(ys > lr ? F.eye.y : F.eye.z, 1e-3));
+        lc = exp(mix(log(lc), log(max(yp, 1e-9)), kc));
+        lr = exp(mix(log(lr), log(max(ys, 1e-9)), kr));
+    }
+    float pd = pupil_mm(lc);
+    float area = pupil_area(pd);
+    // Pigments bleach with the light actually falling on the retina (the view's average).
+    float tdc = yp * area, tds = ys * area;
+    float pc_inf = pigment_steady(tdc), pr_inf = pigment_steady(tds);
+    float pc = eye.cone_p, pr = eye.rod_p;
+    if (F.eye.w > 0.5) {
+        pc = pc_inf;
+        pr = pr_inf;
+    } else {
+        // Rushton: dp/dt = ((1 - p) - p I/I0) / tau, solved exactly over the step.
+        pc = pc_inf + (pc - pc_inf) * exp(-dt * (1.0 + tdc / PIGMENT_HALF_TD) / max(F.eye2.x, 1e-3));
+        pr = pr_inf + (pr - pr_inf) * exp(-dt * (1.0 + tds / PIGMENT_HALF_TD) / max(F.eye2.y, 1e-3));
+    }
+    eye.adapted = lc;
+    eye.rod_adapted = lr;
+    eye.pupil_mm = pd;
+    eye.cone_p = pc;
+    eye.rod_p = pr;
+    // Thresholds rise only for bleaching beyond the steady state of the current neural level,
+    // since Ferwerda's curves already describe the steady state.
+    float a = pupil_area(pd);
+    eye.cone_elev = CONE_ELEV_PER_BLEACH * max(pigment_steady(lc * a) - pc, 0.0);
+    eye.rod_elev = ROD_ELEV_PER_BLEACH * max(pigment_steady(lr * a) - pr, 0.0);
 }

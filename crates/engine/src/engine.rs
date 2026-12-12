@@ -71,7 +71,13 @@ pub struct RenderParams {
     pub exposure_bias: ParamId,
     pub auto_exposure: ParamId,
     pub manual_ev: ParamId,
-    pub key: ParamId,
+    pub display_white: ParamId,
+    pub cone_regen: ParamId,
+    pub rod_regen: ParamId,
+    pub noise_photons: ParamId,
+    pub rod_tint: ParamId,
+    pub glare: ParamId,
+    pub noise: ParamId,
     pub tau_light: ParamId,
     pub tau_dark: ParamId,
 }
@@ -109,7 +115,7 @@ impl RenderParams {
                 PValue::Bool(true),
                 (0.0, 1.0),
                 "",
-                "Adapt to the scene (placeholder eye model)",
+                "Adapt like a human eye (off: fixed exposure from eye.manual_ev100)",
             ),
             manual_ev: p.register(
                 "eye.manual_ev100",
@@ -119,13 +125,61 @@ impl RenderParams {
                 "EV100",
                 "Fixed exposure when eye.auto is off",
             ),
-            key: p.register(
-                "eye.key",
+            display_white: p.register(
+                "eye.display_white_cd_m2",
                 "S10",
-                PValue::F32(0.18),
-                (0.01, 1.0),
+                PValue::F32(250.0),
+                (50.0, 2000.0),
+                "cd/m²",
+                "Luminance of display white; the eye maps the world as if seen at half of it (Ferwerda 1996)",
+            ),
+            cone_regen: p.register(
+                "eye.cone_regen_s",
+                "S10",
+                PValue::F32(120.0),
+                (10.0, 600.0),
+                "s",
+                "Cone photopigment regeneration time constant (Rushton)",
+            ),
+            rod_regen: p.register(
+                "eye.rod_regen_s",
+                "S10",
+                PValue::F32(400.0),
+                (60.0, 1200.0),
+                "s",
+                "Rod photopigment regeneration time constant (Rushton); sets the slow part of dark adaptation",
+            ),
+            noise_photons: p.register(
+                "eye.noise_photons_per_td",
+                "S10",
+                PValue::F32(2000.0),
+                (10.0, 1.0e6),
+                "1/td",
+                "Photon events per scotopic troland per pixel and frame; fewer means grainier night vision",
+            ),
+            rod_tint: p.register(
+                "eye.rod_tint",
+                "S10",
+                PValue::F32(0.5),
+                (0.0, 1.0),
                 "",
-                "Display value of the adapted luminance",
+                "Blue shift of rod vision: 0 grey, 1 chromaticity x = y = 0.25",
+            ),
+            glare: p.register(
+                "eye.glare",
+                "S10",
+                PValue::Bool(true),
+                (0.0, 1.0),
+                "",
+                "Veiling glare from bright sources (CIE 146)",
+            ),
+            noise: p.register(
+                "eye.noise",
+                "S10",
+                PValue::Bool(true),
+                (0.0, 1.0),
+                "",
+                "Low-light photon noise in rod vision",
             ),
             tau_light: p.register(
                 "eye.tau_light_s",
@@ -133,15 +187,15 @@ impl RenderParams {
                 PValue::F32(0.4),
                 (0.01, 30.0),
                 "s",
-                "Time constant when brightening",
+                "Neural and pupil time constant when brightening",
             ),
             tau_dark: p.register(
                 "eye.tau_dark_s",
                 "S10",
-                PValue::F32(90.0),
+                PValue::F32(2.0),
                 (0.1, 1800.0),
                 "s",
-                "Time constant when darkening (human dark adaptation takes minutes)",
+                "Neural time constant when darkening; the slow part of dark adaptation is pigment regeneration",
             ),
         }
     }
@@ -218,7 +272,10 @@ pub struct Engine {
     last_frame_start: Option<Instant>,
     acc: f64,
     pub quit: bool,
-    pub eye: [f32; 2],
+    /// The eye stage's state from the last finished frame (see renderer::FrameDone::eye).
+    pub eye: [f32; 12],
+    /// Settle the eye to the view on the next frame (start, time jumps, eye.settle).
+    pub settle_eye: bool,
     pub resize_to: Option<(u32, u32)>,
     pub last_sky: Option<env::Sky>,
     pub kernel_runs: VecDeque<KernelRun>,
@@ -379,7 +436,8 @@ impl Engine {
             last_frame_start: None,
             acc: 0.0,
             quit: false,
-            eye: [0.0; 2],
+            eye: [0.0; 12],
+            settle_eye: true,
             resize_to: None,
             last_sky: None,
             kernel_runs: VecDeque::new(),
@@ -461,6 +519,14 @@ impl Engine {
             Change::Reference { frames } => {
                 self.reference = Some(ReferenceBuild { total: *frames, done: 0, camera: self.camera.clone() });
                 json!({"frames": frames})
+            }
+            Change::Lamp { on } => {
+                self.camera.lamp = *on;
+                json!({"lamp": on})
+            }
+            Change::EyeSettle => {
+                self.settle_eye = true;
+                json!({})
             }
         })
     }
@@ -653,6 +719,9 @@ impl Engine {
             renderer::Measure { captures: jobs, probe, kernel, copy_history },
         )?;
         self.prev_view = Some(view);
+        if ok {
+            self.settle_eye = false;
+        }
         if let Some(info) = reference_done {
             self.reference = None;
             self.reference_info = info.clone();
@@ -741,10 +810,22 @@ impl Engine {
             ints: [
                 self.frame_index() as u32,
                 self.tick as u32,
-                self.scene.lights.len().min(renderer::MAX_LIGHTS) as u32,
+                (self.scene.lights.len() + self.camera.lamp as usize).min(renderer::MAX_LIGHTS) as u32,
                 p.i32(rp.sky_samples) as u32,
             ],
-            eye: [(ticks as f64 * TICK_DT) as f32, p.f32(rp.tau_light), p.f32(rp.tau_dark), p.f32(rp.key)],
+            eye: [
+                (ticks as f64 * TICK_DT) as f32,
+                p.f32(rp.tau_light),
+                p.f32(rp.tau_dark),
+                if self.settle_eye { 1.0 } else { 0.0 },
+            ],
+            eye2: [p.f32(rp.cone_regen), p.f32(rp.rod_regen), p.f32(rp.display_white), p.f32(rp.noise_photons)],
+            eye3: [
+                p.f32(rp.rod_tint),
+                if p.bool(rp.glare) { 1.0 } else { 0.0 },
+                if p.bool(rp.noise) { 1.0 } else { 0.0 },
+                0.0,
+            ],
             view: [
                 p.i32(rp.view_mode) as f32,
                 p.f32(rp.exposure_bias),
@@ -774,16 +855,23 @@ impl Engine {
                 scale: o.scale,
             });
         }
-        let lights = self
-            .scene
-            .lights
-            .values()
-            .map(|l| {
-                let c = env::kelvin_rgb(l.kelvin);
-                let cd = (l.lumens / (4.0 * std::f64::consts::PI)) as f32;
-                DrawLight { pos: l.pos - cam, intensity: [c[0] * cd, c[1] * cd, c[2] * cd], radius: l.radius as f32 }
-            })
-            .collect();
+        let light = |pos: DVec3, lumens: f64, kelvin: f64, radius: f64| {
+            let c = env::kelvin_rgb(kelvin);
+            let cd = (lumens / (4.0 * std::f64::consts::PI)) as f32;
+            DrawLight { pos: pos - cam, intensity: [c[0] * cd, c[1] * cd, c[2] * cd], radius: radius as f32 }
+        };
+        let mut lights = Vec::new();
+        // The carried lamp first, so it is always among the eye's glare sources.
+        if self.camera.lamp {
+            let p = &self.params;
+            lights.push(light(
+                self.camera.lamp_pos(),
+                p.f32(self.pp.lamp_lumens) as f64,
+                p.f32(self.pp.lamp_kelvin) as f64,
+                0.02,
+            ));
+        }
+        lights.extend(self.scene.lights.values().map(|l| light(l.pos, l.lumens, l.kelvin, l.radius)));
         (inst, lights)
     }
 

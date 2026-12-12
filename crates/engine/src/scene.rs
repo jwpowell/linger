@@ -221,6 +221,7 @@ impl Scene {
                     Kind::Rock => worldgen::MAT_SANDSTONE,
                     Kind::Plant => worldgen::MAT_SHRUB,
                     Kind::Box => worldgen::MAT_GREY,
+                    Kind::Drift => worldgen::MAT_DRIFT,
                 });
                 let variant = if kind == Kind::Rock { variant % worldgen::ROCK_VARIANTS } else { 0 };
                 self.objects
@@ -374,10 +375,10 @@ mod tests {
             variant: 0,
         };
         let a = s.apply(place, 0).unwrap();
-        let b = s.apply(DevOp::Remove { id: "rock-0".into() }, 1).unwrap();
-        assert!(s.objects.contains_key("r") && !s.objects.contains_key("rock-0"));
+        let b = s.apply(DevOp::Remove { id: "boulder-0".into() }, 1).unwrap();
+        assert!(s.objects.contains_key("r") && !s.objects.contains_key("boulder-0"));
         s.remove_overlay_entry(b).unwrap();
-        assert!(s.objects.contains_key("rock-0"));
+        assert!(s.objects.contains_key("boulder-0"));
         s.remove_overlay_entry(a).unwrap();
         assert_eq!(hash(&s), base);
         s.apply(DevOp::Time { offset_s: 60.0 }, 2).unwrap();

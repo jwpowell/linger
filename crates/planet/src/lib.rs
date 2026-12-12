@@ -11,6 +11,7 @@ pub mod cube;
 pub mod det;
 pub mod global;
 pub mod site;
+pub mod wash;
 
 use std::collections::BTreeMap;
 
@@ -19,10 +20,11 @@ use serde::{Deserialize, Serialize};
 pub use astro::Astronomy;
 pub use global::{Biome, Global};
 pub use site::Site;
+pub use wash::Wash;
 
 /// Pinned for the life of a save. Bump it whenever generated content changes, and update the
 /// pinned hashes in the same commit.
-pub const GENERATOR_VERSION: u32 = 1;
+pub const GENERATOR_VERSION: u32 = 2;
 
 pub struct Planet {
     pub seed: u64,
@@ -143,6 +145,13 @@ impl Planet {
 
     /// Pinned digests of every generated layer: the global pass, astronomy, the site, the cascade
     /// at five levels around the site, and a near-field patch.
+    /// The near-field patch and its process-driven dressing (W2).
+    pub fn wash(&self, n: usize, spacing: f64) -> (Patch, Wash) {
+        let p = self.patch(n, spacing);
+        let w = Wash::generate(self.seed, &self.global, &self.site, n, spacing, &p.heights);
+        (p, w)
+    }
+
     pub fn hashes(&self) -> BTreeMap<String, String> {
         let mut m = BTreeMap::new();
         m.insert("generator_version".into(), GENERATOR_VERSION.to_string());
@@ -160,6 +169,7 @@ impl Planet {
             m.insert(format!("cascade_level_{level:02}"), g.hash());
         }
         m.insert("patch_64m".into(), self.patch(129, 0.5).hash());
+        m.insert("wash_128m".into(), self.wash(257, 0.5).1.hash());
         m
     }
 }

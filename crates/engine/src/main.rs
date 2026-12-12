@@ -272,6 +272,16 @@ impl ApplicationHandler for App {
                     Err(err) => log::error!("note: {err:#}"),
                 }
             }
+            WindowEvent::KeyboardInput { event, .. }
+                if event.state == ElementState::Pressed
+                    && !event.repeat
+                    && event.physical_key == PhysicalKey::Code(KeyCode::KeyL) =>
+            {
+                let on = !e.camera.lamp;
+                if let Err(err) = e.commit(crate::session::Change::Lamp { on }) {
+                    log::error!("lamp: {err:#}");
+                }
+            }
             WindowEvent::KeyboardInput { event, .. } => {
                 let bit = match event.physical_key {
                     PhysicalKey::Code(KeyCode::KeyW | KeyCode::ArrowUp) => keys::FORWARD,

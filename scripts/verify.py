@@ -102,14 +102,13 @@ def main():
         for tname, hour in TIMES:
             L.call("env.time", hour=hour)
             if tname == "night" and lamp is None:
-                # A carried lamp's worth of light at the first view, so night has a source to audit.
-                lamp = L.call("scene.light", pos=[spawn[0] + 1.0, spawn[1] - 0.6, spawn[2] + 2.0], lumens=300.0)
+                # The carried lamp, so night has a source to audit.
+                lamp = L.call("player.lamp", on=True)
             for vname, (dx, dz), yaw, pitch in VIEWS:
                 L.call("camera.set", pos=[spawn[0] + dx, spawn[1], spawn[2] + dz], yaw_deg=yaw, pitch_deg=pitch)
-                # Hold the eye at this scene's adaptation so readings don't depend on the previous view.
-                L.call("param.set", name="eye.tau_dark_s", value=0.5)
-                time.sleep(1.5)
-                L.call("param.reset")
+                # Adapt the eye to this view so readings don't depend on the previous one.
+                L.call("eye.settle")
+                time.sleep(0.5)
                 tag = f"{vname} @ {tname}"
                 f0 = L.call("ping")["frame"]
                 time.sleep(3)

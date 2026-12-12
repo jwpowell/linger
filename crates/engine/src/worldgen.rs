@@ -1,13 +1,15 @@
 //! The engine's view of S1. The ground comes from the planet generator (crates/planet): the
-//! global pass picks a desert wash at the foot of a slope and the refinement cascade gives the
-//! heights around it. Scattered rocks and shrubs are still a stand-in until W2 places them by
-//! process. Everything here is a pure function of the seed (I1) using exactly rounded arithmetic (P4).
+//! global pass picks a desert fan at the foot of a mountain front, the refinement cascade gives
+//! the heights around it, and the wash dressing (W2) cuts the channel and places debris, drift and
+//! shrubs by process, each with a label. Everything here is a pure function of the seed (I1) using
+//! exactly rounded arithmetic (P4).
 
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
 use glam::DVec3;
-use linger_planet::{Patch, Planet, det};
+use linger_planet::wash::{Deposit, Item, Surface};
+use linger_planet::{Patch, Planet, Wash, det};
 
 /// Near-field ground: 513 x 513 samples, 0.5 m apart (256 m across), centred on the site.
 pub const PATCH_N: usize = 513;
@@ -15,7 +17,11 @@ pub const PATCH_SPACING: f64 = 0.5;
 
 pub struct World {
     pub planet: Planet,
+    /// The cascade's heights before dressing.
     pub patch: Patch,
+    /// The dressed ground the player walks on.
+    pub ground: Patch,
+    pub wash: Wash,
 }
 
 /// The generated world for a seed, built once per process and shared.
@@ -25,15 +31,20 @@ pub fn world(seed: u64) -> &'static World {
     m.entry(seed).or_insert_with(|| {
         let t = std::time::Instant::now();
         let planet = Planet::generate(seed);
-        let patch = planet.patch(PATCH_N, PATCH_SPACING);
+        let (patch, wash) = planet.wash(PATCH_N, PATCH_SPACING);
+        let ground = Patch { heights: wash.heights.clone(), ..patch.clone() };
         log::info!(
-            "planet {seed}: {} at sin(lat) {:.3}, cascade level {} for the near field, generated in {:.0} ms",
+            "planet {seed}: {} at sin(lat) {:.3}, cascade level {} for the near field; wash {:.0} m wide, {:.1} m deep \
+             from {:.0} km²; generated in {:.0} ms",
             planet.site.why,
             planet.site.sin_latitude,
             patch.level,
+            wash.flow.width_m,
+            wash.flow.depth_m,
+            wash.flow.catchment_km2,
             t.elapsed().as_secs_f64() * 1e3
         );
-        Box::leak(Box::new(World { planet, patch }))
+        Box::leak(Box::new(World { planet, patch, ground, wash }))
     })
 }
 
@@ -48,21 +59,7 @@ pub fn unit(h: u64) -> f64 {
 
 /// Ground height in metres at a local position (x east, z south), from the generated patch.
 pub fn ground_height(seed: u64, x: f64, z: f64) -> f64 {
-    world(seed).patch.height(x, z)
-}
-
-/// A point in the annulus [r0, r1] around the origin, uniform by area, without trigonometry (P4).
-fn annulus(seed: u64, tag: i64, i: i64, r0: f64, r1: f64) -> (f64, f64) {
-    let mut k = 0;
-    loop {
-        let x = (unit(hash3(seed, tag, i, k * 2)) * 2.0 - 1.0) * r1;
-        let z = (unit(hash3(seed, tag, i, k * 2 + 1)) * 2.0 - 1.0) * r1;
-        let d2 = x * x + z * z;
-        if d2 >= r0 * r0 && d2 <= r1 * r1 {
-            return (x, z);
-        }
-        k += 1;
-    }
+    world(seed).ground.height(x, z)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -71,6 +68,8 @@ pub enum Kind {
     Rock,
     Box,
     Plant,
+    /// A twig or dry stem.
+    Drift,
 }
 
 pub const ROCK_VARIANTS: u32 = 4;
@@ -86,39 +85,68 @@ pub struct BaseObject {
     pub scale: f64,
 }
 
-/// Base objects for the patch around the origin. Identity derives from placement index, so a
-/// record always names the same rock.
+/// Base objects placed by the wash dressing (W2). Identity derives from the placement's index
+/// within its kind, so a record always names the same stone.
 pub fn base_objects(seed: u64) -> Vec<BaseObject> {
-    let mut out = Vec::new();
-    for i in 0..60i64 {
-        let h = |k| unit(hash3(seed, i, k, 7));
-        let (x, z) = annulus(seed, 7, i, 3.0, 58.0);
-        let scale = 0.15 + 0.9 * h(3) * h(3) * h(3);
-        let y = ground_height(seed, x, z) - scale * 0.25;
+    let w = &world(seed).wash;
+    let mut count = [0usize; 4];
+    let mut out = Vec::with_capacity(w.placements.len());
+    for (k, p) in w.placements.iter().enumerate() {
+        let slot = p.item as usize;
+        let i = count[slot];
+        count[slot] += 1;
+        let h = |c: i64| unit(hash3(seed, k as i64, c, 31));
+        let (name, kind, material, sink) = match p.item {
+            Item::Cobble | Item::Boulder => {
+                let varnished = w.surface[surface_index(seed, p.pos[0], p.pos[2])] == Surface::Pavement;
+                let m = if varnished {
+                    MAT_VARNISHED
+                } else if h(1) < 0.35 {
+                    MAT_BASALT
+                } else {
+                    MAT_SANDSTONE
+                };
+                (if p.item == Item::Cobble { "cobble" } else { "boulder" }, Kind::Rock, m, 0.2)
+            }
+            Item::Drift => ("drift", Kind::Drift, MAT_DRIFT, 0.0),
+            Item::Shrub => ("shrub", Kind::Plant, MAT_SHRUB, 0.0),
+        };
         out.push(BaseObject {
-            id: format!("rock-{i}"),
-            kind: Kind::Rock,
-            variant: (hash3(seed, i, 4, 7) % ROCK_VARIANTS as u64) as u32,
-            material: if h(5) < 0.7 { MAT_SANDSTONE } else { MAT_BASALT },
-            pos: DVec3::new(x, y, z),
-            yaw: h(6) * std::f64::consts::TAU,
-            scale,
-        });
-    }
-    for i in 0..25i64 {
-        let h = |k| unit(hash3(seed, i, k, 11));
-        let (x, z) = annulus(seed, 11, i, 4.0, 54.0);
-        out.push(BaseObject {
-            id: format!("shrub-{i}"),
-            kind: Kind::Plant,
-            variant: 0,
-            material: MAT_SHRUB,
-            pos: DVec3::new(x, ground_height(seed, x, z), z),
-            yaw: h(3) * std::f64::consts::TAU,
-            scale: 0.5 + 0.8 * h(4),
+            id: format!("{name}-{i}"),
+            kind,
+            variant: if kind == Kind::Rock { (hash3(seed, k as i64, 4, 31) % ROCK_VARIANTS as u64) as u32 } else { 0 },
+            material,
+            pos: DVec3::new(p.pos[0], p.pos[1] - p.size * sink, p.pos[2]),
+            yaw: p.turn * std::f64::consts::TAU,
+            scale: p.size,
         });
     }
     out
+}
+
+/// Index of the ground sample nearest a local position.
+pub fn surface_index(seed: u64, x: f64, z: f64) -> usize {
+    let g = &world(seed).ground;
+    let h = g.half_extent();
+    let ix = (((x + h) / g.spacing).round() as i64).clamp(0, g.n as i64 - 1) as usize;
+    let iz = (((z + h) / g.spacing).round() as i64).clamp(0, g.n as i64 - 1) as usize;
+    iz * g.n + ix
+}
+
+/// Material of a ground sample: the surface, or for a bank face the stratum it cuts.
+pub fn ground_material(seed: u64, i: usize) -> u32 {
+    let w = &world(seed).wash;
+    match w.surface[i] {
+        Surface::Pavement => MAT_PAVEMENT,
+        Surface::BedSand => MAT_SAND,
+        Surface::BarGravel => MAT_GRAVEL,
+        Surface::Bank => match w.layer_at(w.depth[i]).deposit {
+            Deposit::AvHorizon => MAT_SILT,
+            Deposit::Caliche => MAT_CALICHE,
+            Deposit::DebrisFlow => MAT_DEBRIS_FLOW,
+            Deposit::Sheetflood => MAT_SAND,
+        },
+    }
 }
 
 pub const MAT_SAND: u32 = 0;
@@ -126,6 +154,13 @@ pub const MAT_SANDSTONE: u32 = 1;
 pub const MAT_BASALT: u32 = 2;
 pub const MAT_GREY: u32 = 3;
 pub const MAT_SHRUB: u32 = 4;
+pub const MAT_PAVEMENT: u32 = 6;
+pub const MAT_GRAVEL: u32 = 7;
+pub const MAT_SILT: u32 = 8;
+pub const MAT_CALICHE: u32 = 9;
+pub const MAT_DEBRIS_FLOW: u32 = 10;
+pub const MAT_VARNISHED: u32 = 11;
+pub const MAT_DRIFT: u32 = 12;
 
 /// Stand-in for S2: name, linear albedo (rgb) and roughness. Values are typical measured
 /// reflectances, to be replaced by scanned material atoms.
@@ -136,6 +171,16 @@ pub const MATERIALS: &[(&str, [f32; 3], f32)] = &[
     ("grey18", [0.18, 0.18, 0.18], 0.9),
     ("shrub", [0.08, 0.10, 0.05], 0.8),
     ("clay", [0.30, 0.22, 0.17], 0.85),
+    // Desert pavement: varnished pebbles over silt, darker than loose sand.
+    ("pavement", [0.24, 0.18, 0.13], 0.85),
+    ("gravel", [0.30, 0.26, 0.21], 0.85),
+    ("silt", [0.44, 0.37, 0.29], 0.95),
+    // Pedogenic carbonate is nearly white.
+    ("caliche", [0.62, 0.58, 0.52], 0.9),
+    ("debris_flow", [0.33, 0.27, 0.21], 0.9),
+    // Rock varnish (manganese and iron oxides) on long-exposed stones.
+    ("varnished", [0.10, 0.075, 0.06], 0.6),
+    ("drift", [0.22, 0.18, 0.13], 0.9),
 ];
 
 pub fn material_by_name(name: &str) -> Option<u32> {
@@ -179,6 +224,6 @@ mod tests {
                 h.f64(ground_height(1, i as f64 * 3.7, j as f64 * 2.9));
             }
         }
-        assert_eq!(crate::hash::hex(h.finish()), "716f2397b70d6993");
+        assert_eq!(crate::hash::hex(h.finish()), "5425d3233c2fadaa");
     }
 }

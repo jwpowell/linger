@@ -34,7 +34,10 @@ pub const METHODS: &[(&str, &str)] = &[
         "scene.light",
         "{pos?, lumens?, kelvin?, radius?, id?} A point light; pos defaults to 1.5 m ahead at waist height",
     ),
-    ("env.time", "{hour? | planet_time_s? | offset_s?} Set planet time (dev overlay)"),
+    (
+        "env.time",
+        "{hour? | planet_time_s? | offset_s?, settle?: true} Set planet time (dev overlay); settle adapts the eye at once",
+    ),
     ("env.weather", "{cloud_cover?, wind_speed?, wind_dir_deg?}"),
     ("overlay.list", "Every dev change in the overlay"),
     ("overlay.remove", "{seq} Remove one overlay entry"),
@@ -55,7 +58,10 @@ pub const METHODS: &[(&str, &str)] = &[
     ("timings", "{frames?: 300, since_frame?} CPU and GPU timing summary"),
     ("probe.light", "{points: [[x,y,z],...], normal?: [x,y,z]} Illuminance (lux) by source at world points"),
     ("probe.pixel", "{x, y} Radiance and luminance at a pixel"),
-    ("probe.eye", "Adapted and scene-average luminance"),
+    ("probe.eye", "Eye state: adaptation levels, pigments, pupil, threshold elevation, glare"),
+    ("place.why", "{pos?: [x, z], radius?: 3} What the wash dressing put here and why: surface, strata, nearby placements"),
+    ("player.lamp", "{on?} Light or put out the carried lamp (toggles without on), as the L key does"),
+    ("eye.settle", "Adapt the eye to the current view at once (env.time does this itself)"),
     (
         "probe.run",
         "{name, frames?, params?: [..] | {p0..p7}} Run a measurement kernel (shaders/probes/<name>.comp) and summarise it",
@@ -102,16 +108,22 @@ fn vec3_at(p: &Value, k: &str) -> Result<Option<[f64; 3]>> {
 }
 
 impl Engine {
+    pub fn eye_json(&self) -> Value {
+        let e = &self.eye;
+        json!({"adapted_cd_m2": e[0], "scene_avg_cd_m2": e[1], "rod_adapted_scot_cd_m2": e[2],
+               "scene_avg_scot_cd_m2": e[3], "cone_pigment": e[5], "rod_pigment": e[6], "pupil_mm": e[7],
+               "cone_elevation_log10": e[8], "rod_elevation_log10": e[9], "veil_cd_m2": e[10]})
+    }
+
     pub fn handle(&mut self, method: &str, p: Value, reply: Reply, received: Instant) {
         match method {
             // Methods that answer later.
             "param.set" | "param.reset" | "scene.place" | "scene.move" | "scene.remove" | "scene.light"
-            | "env.time" | "env.weather" | "overlay.remove" | "overlay.clear" | "camera.set" | "view.goto" => {
-                match self.handle_change(method, &p) {
-                    Ok(v) => self.deferred.push((reply, v, received)),
-                    Err(e) => reply.err(format!("{e:#}")),
-                }
-            }
+            | "env.time" | "env.weather" | "overlay.remove" | "overlay.clear" | "camera.set" | "view.goto"
+            | "player.lamp" | "eye.settle" => match self.handle_change(method, &p) {
+                Ok(v) => self.deferred.push((reply, v, received)),
+                Err(e) => reply.err(format!("{e:#}")),
+            },
             "frame" | "clip" | "probe.pixel" => match self.handle_capture(method, &p) {
                 Ok(id) => {
                     if let Some(t) = self.tasks.get_mut(&id) {
@@ -168,6 +180,8 @@ impl Engine {
                 Change::Param { name, value: v.to_json() }
             }
             "param.reset" => Change::ParamReset,
+            "player.lamp" => Change::Lamp { on: p.get("on").and_then(|v| v.as_bool()).unwrap_or(!self.camera.lamp) },
+            "eye.settle" => Change::EyeSettle,
             "scene.place" => {
                 let kind: Kind = serde_json::from_value(p.get("kind").cloned().unwrap_or(json!("rock")))?;
                 let pos = match vec3_at(p, "pos")? {
@@ -257,11 +271,18 @@ impl Engine {
                 let name = s("name").context("name is required")?;
                 let mut c = self.views.get(&name).cloned().with_context(|| format!("no saved view {name}"))?;
                 c.free = true;
+                // A view is a place to look from; the lamp stays as the player has it.
+                c.lamp = self.camera.lamp;
                 Change::Camera { camera: c }
             }
             _ => unreachable!(),
         };
+        let settle = method == "env.time" && p.get("settle").and_then(|v| v.as_bool()).unwrap_or(true);
         let mut v = self.commit(change)?;
+        if settle {
+            // A jump in time is not something an eye lives through; start it adapted.
+            self.commit(Change::EyeSettle)?;
+        }
         v["applied_frame"] = json!(self.r.frame_index());
         Ok(v)
     }
@@ -432,7 +453,8 @@ impl Engine {
                     "moon_illuminated": sky.map(|s| round2(s.moon_illuminated)),
                     "camera": self.camera, "overlay_entries": self.scene.overlay.len(),
                     "extent": [self.r.extent.width, self.r.extent.height],
-                    "eye": {"adapted_cd_m2": self.eye[0], "scene_avg_cd_m2": self.eye[1]},
+                    "eye": self.eye_json(),
+                    "lamp": self.camera.lamp,
                     "scripts_running": self.scripts.iter().filter(|s| s.state == crate::script::State::Running).count(),
                     "gpu": self.r.ctx.device_name,
                     "site": site,
@@ -506,7 +528,34 @@ impl Engine {
                 let n = p.get("frames").and_then(|v| v.as_u64()).unwrap_or(300) as usize;
                 self.telemetry.summary(n, p.get("since_frame").and_then(|v| v.as_u64()))
             }
-            "probe.eye" => json!({"adapted_cd_m2": self.eye[0], "scene_avg_cd_m2": self.eye[1]}),
+            "probe.eye" => self.eye_json(),
+            "place.why" => {
+                let w = crate::worldgen::world(self.seed);
+                let (x, z) = match p.get("pos").and_then(|v| v.as_array()) {
+                    Some(a) if a.len() >= 2 => (a[0].as_f64().unwrap_or(0.0), a[a.len() - 1].as_f64().unwrap_or(0.0)),
+                    _ => (self.camera.pos[0], self.camera.pos[2]),
+                };
+                let r = f64_at(p, "radius").unwrap_or(3.0);
+                let i = crate::worldgen::surface_index(self.seed, x, z);
+                let wash = &w.wash;
+                let depth = wash.depth[i];
+                let column: Vec<Value> = wash
+                    .strata
+                    .iter()
+                    .filter(|l| l.top < depth.max(0.0) + 1e-9 || wash.surface[i] == linger_planet::wash::Surface::Pavement && l.top == 0.0)
+                    .map(|l| json!({"top_m": round2(l.top), "thickness_m": round2(l.thickness), "deposit": l.deposit, "why": l.why}))
+                    .collect();
+                let near: Vec<Value> = wash
+                    .placements
+                    .iter()
+                    .filter(|q| (q.pos[0] - x).powi(2) + (q.pos[2] - z).powi(2) <= r * r)
+                    .map(|q| json!({"item": q.item, "pos": [round2(q.pos[0]), round2(q.pos[1]), round2(q.pos[2])],
+                                    "size_m": round2(q.size), "from": q.from, "why": q.why}))
+                    .collect();
+                json!({"pos": [x, z], "surface": wash.surface[i], "below_fan_surface_m": round2(depth),
+                       "material": crate::worldgen::MATERIALS[crate::worldgen::ground_material(self.seed, i) as usize].0,
+                       "strata_cut_here": column, "nearby": near, "flow": wash.flow})
+            }
             "hash" => self.state_hashes(),
             "script.status" => {
                 let id = p.get("id").and_then(|v| v.as_u64()).context("id is required")?;

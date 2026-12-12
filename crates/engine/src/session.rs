@@ -49,6 +49,13 @@ pub enum Change {
     Reference {
         frames: u32,
     },
+    /// The player lights or puts out the carried lamp.
+    Lamp {
+        on: bool,
+    },
+    /// Development: bring the eye to the steady state for the current view at once (S10), as
+    /// after a time jump. Changes the rendered frames, so it is logged.
+    EyeSettle,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -245,7 +252,8 @@ mod tests {
     #[test]
     fn log_round_trips_changes_schedule_and_exact_floats() {
         let dir = std::env::temp_dir().join(format!("linger-session-test-{}", std::process::id()));
-        let cam = Camera { pos: [0.1 + 0.2, 1.4303895691749675, -3.0], yaw: 1.0 / 3.0, pitch: 0.0, free: false };
+        let cam =
+            Camera { pos: [0.1 + 0.2, 1.4303895691749675, -3.0], yaw: 1.0 / 3.0, pitch: 0.0, free: false, lamp: true };
         let header = Header {
             linger_session: 1,
             seed: 3,

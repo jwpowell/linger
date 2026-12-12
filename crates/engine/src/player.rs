@@ -32,6 +32,9 @@ pub struct Camera {
     /// A development view placed by a directive: holds its height until the player walks.
     #[serde(default)]
     pub free: bool,
+    /// The carried lamp is lit.
+    #[serde(default)]
+    pub lamp: bool,
 }
 
 pub struct PlayerParams {
@@ -39,6 +42,8 @@ pub struct PlayerParams {
     pub brisk: ParamId,
     pub eye: ParamId,
     pub fov: ParamId,
+    pub lamp_lumens: ParamId,
+    pub lamp_kelvin: ParamId,
 }
 
 impl PlayerParams {
@@ -55,6 +60,23 @@ impl PlayerParams {
             ),
             eye: p.register("player.eye_height", "S8", PValue::F32(1.65), (1.4, 1.9), "m", "Eye height above ground"),
             fov: p.register("player.fov_deg", "S9", PValue::F32(65.0), (20.0, 100.0), "deg", "Vertical field of view"),
+            // A kerosene hurricane lantern: about 10 cd from a flame near 1,950 K.
+            lamp_lumens: p.register(
+                "player.lamp_lumens",
+                "S8",
+                PValue::F32(120.0),
+                (1.0, 2000.0),
+                "lm",
+                "Carried lamp output (L toggles it)",
+            ),
+            lamp_kelvin: p.register(
+                "player.lamp_kelvin",
+                "S8",
+                PValue::F32(1950.0),
+                (1000.0, 7000.0),
+                "K",
+                "Carried lamp colour temperature",
+            ),
         }
     }
 }
@@ -62,11 +84,24 @@ impl PlayerParams {
 impl Camera {
     pub fn spawn(seed: u64) -> Self {
         let (x, z) = (0.0, 6.0);
-        Self { pos: [x, worldgen::ground_height(seed, x, z) + 1.65, z], yaw: 0.0, pitch: -0.08, free: false }
+        Self {
+            pos: [x, worldgen::ground_height(seed, x, z) + 1.65, z],
+            yaw: 0.0,
+            pitch: -0.08,
+            free: false,
+            lamp: false,
+        }
     }
 
     pub fn forward(&self) -> DVec3 {
         DVec3::new(self.yaw.sin() * self.pitch.cos(), self.pitch.sin(), -self.yaw.cos() * self.pitch.cos())
+    }
+
+    /// Where the carried lamp hangs: from the right hand, arm down, a little ahead of the body.
+    pub fn lamp_pos(&self) -> DVec3 {
+        let f = DVec3::new(self.yaw.sin(), 0.0, -self.yaw.cos());
+        let r = DVec3::new(self.yaw.cos(), 0.0, self.yaw.sin());
+        DVec3::from(self.pos) + f * 0.15 + r * 0.3 - DVec3::Y * 0.9
     }
 
     pub fn apply_look(&mut self, look: [f64; 2]) {

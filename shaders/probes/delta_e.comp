@@ -1,6 +1,6 @@
 #version 460
 // Image error against the supersampled reference (B11): both images go through the same display
-// mapping (this frame's exposure and filmic curve), then CIEDE2000 between them in CIELAB (D65).
+// mapping (this frame's eye model, without its noise), then CIEDE2000 between them in CIELAB (D65).
 // Build the reference first (reference.build) with the camera still.
 // a = (sum ΔE, pixels with ΔE > 2, sum luminance, sum reference luminance). Histogram: ΔE in 0.01 steps.
 // Kernel image: (ΔE, luminance, reference luminance, 1).
@@ -55,10 +55,10 @@ void main() {
     ivec2 px = ivec2(gl_GlobalInvocationID.xy);
     vec4 a = vec4(0);
     if (kinside(px)) {
-        float ex = exposure();
+        vec3 dir = camera_ray(vec2(px) + 0.5);
         vec3 L = imageLoad(img_radiance, px).rgb;
         vec3 R = imageLoad(img_reference, px).rgb;
-        float de = ciede2000(lab(aces(R * ex)), lab(aces(L * ex)));
+        float de = ciede2000(lab(eye_map(R, dir, px, false)), lab(eye_map(L, dir, px, false)));
         float lum = dot(L, LUMA), rlum = dot(R, LUMA);
         a = vec4(de, de > 2.0 ? 1.0 : 0.0, lum, rlum);
         kbin(de, 100.0);
