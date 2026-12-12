@@ -1,0 +1,64 @@
+# Linger
+
+Linger is a game about being in a natural place. It renders the few metres around the player as close to
+real as possible, and pays for that with restrictions: walking speed only, small hand tools, and physics
+and light that are never faked. Claude owns this repo and its technical decisions. Jeremy owns the product.
+
+## Source of truth
+
+Read the relevant sections before starting a milestone. They live in Claude Docs, so use the Claude Docs
+connector to read them, not web fetch:
+
+- Requirements (E, N, C ids): https://claude.ai/artifact/2wcJNGpbso4AMwTprxDFTX
+- Architecture spec (S, IF, I, B, P ids): https://claude.ai/artifact/D5XpkSDsur1qkQYHbLsfzh
+- POC milestone plan (T, F, R, G, W, A ids; playtest gates PG1 to PG3): https://claude.ai/artifact/HcX9zwPHxHaejQpXaaggxe
+
+`STATUS.md` says where the work stands. `docs/decisions/` holds the technical decisions and why each was made.
+
+## Commands
+
+```sh
+cargo build --release                  # first build compiles shaderc and Luau from source (~1 min)
+scripts/check.sh                       # the gate: fmt, clippy -D warnings, unit tests. Must pass before every commit
+cargo run --release -p linger          # windowed dev build; live link on 127.0.0.1:47800
+cargo run --release -p linger -- --headless --frames 600   # offscreen, no window
+cargo run --release -p linger -- --replay sessions/<dir>   # replay a session log and verify capture hashes
+cargo run --release -p lingerctl -- help                   # drive the running game (params, scene, frames, timings, scripts)
+```
+
+Sessions are written to `sessions/` and captures to `captures/`. Both are gitignored.
+
+## Layout
+
+- `crates/link`: IF11 transport (newline-delimited JSON over TCP) and its client. Has no engine dependencies.
+- `crates/engine` (`linger` binary): the game. `gfx/` holds Vulkan, the renderer and shader hot reload. `devlink.rs` is S14.
+  `gen.rs`, `scene.rs`, `env.rs` and `player.rs` are placeholders until the real S1, S5, S7 and S8 work replaces them.
+- `crates/ctl` (`lingerctl`): command-line client for the live link.
+- `shaders/`: GLSL compute shaders, compiled at runtime and hot reloaded. `common.glsl` holds the shared bindings.
+
+## Rules the spec forces
+
+These come from the architecture spec. Cite the id in a code comment where a rule shapes the code.
+
+- Deterministic: the frame, simulation and generation paths are native code with no GC (P1). Base-world
+  generation is a pure function of the seed (I1) and never uses wall-clock time, threads, or GPU floats to decide content (P4).
+- One clock: planet time advances in fixed 1/60 s ticks, 1:1 with real time. Under load, cut spatial work. Never slow time (I7).
+- Light comes only from registered sources, in physical units: lux, cd/m², lumens. No ambient fill (I5, I6).
+- Only simulation changes the world (I8). Live-link directives go through the owning subsystem into the dev overlay (I17).
+- Dev tooling stays behind the `dev` cargo feature and never ships (I16). Its idle cost stays under 0.5 ms per frame (B13).
+- Every live change goes through the session log, so replays are exact. If you add a new kind of change, add it to `session::Change` and to replay.
+
+## How Claude works here
+
+- Work in short-lived branches (`claude/<topic>`). Merge to `main` when `scripts/check.sh` passes and the
+  milestone's done-when checks have been run and recorded. Push `main` and branches to `origin` freely.
+- Make small, focused commits with imperative subjects (`Add clip capture to the live link`). Say why in the body when it isn't obvious.
+- Prove a milestone with its done-when line from the plan. Turn that line into a test or a `scripts/` check,
+  and record the measured numbers in STATUS.md. Never weaken or delete a test to make it pass.
+- Check visual changes yourself through the live link (frames, probes, timings) before asking Jeremy to look.
+  Jeremy wants a few large playtests, not many small checks.
+- Write the decision record in `docs/decisions/NNNN-title.md` when you choose between real alternatives.
+  If a decision changes the architecture, propose the change to the spec as well.
+- Update STATUS.md at the end of each work session: what's done, what's next, and anything unresolved.
+- Ask Jeremy before installing system packages or using sudo. Download crates and tools into the project or ~/.cargo.
+- IMPORTANT: never use or copy code from ~/projects/place. Linger restarted from scratch on purpose.

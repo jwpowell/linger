@@ -1,0 +1,5 @@
+/target
+/sessions
+/captures
+*.pfm
+/CLAUDE.local.md
