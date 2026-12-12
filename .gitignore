@@ -3,3 +3,4 @@
 /captures
 *.pfm
 /CLAUDE.local.md
+__pycache__/
