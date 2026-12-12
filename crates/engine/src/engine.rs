@@ -209,6 +209,8 @@ pub struct Options {
     pub link_addr: Option<String>,
     pub replay: Option<PathBuf>,
     pub log: bool,
+    /// Open the sound device; otherwise the mixer runs silent (clips still capture).
+    pub audio_device: bool,
 }
 
 pub struct CaptureTask {
@@ -292,6 +294,18 @@ pub struct Engine {
     pub next_note: u32,
     pub notes_open: BTreeMap<u32, crate::notes::Note>,
     pub notes: Vec<crate::notes::Note>,
+    pub audio: crate::audio::Audio,
+    pub ap: crate::audio::AudioParams,
+    /// Distance walked since the last footfall (m), and which foot falls next.
+    stride: f64,
+    foot_side: f32,
+    /// Shrub index playing in each plant voice, kept stable so voices don't jump between plants.
+    shrub_slots: [Option<usize>; crate::audio::mixer::MAX_SHRUBS],
+    /// Workbench water sources (position, bubbles per second); only heard off the world bench (I8).
+    pub water: Vec<(DVec3, f32)>,
+    pub audio_clip: Option<(Reply, PathBuf, Instant)>,
+    /// The keys the window (or headless host) last reported.
+    host_keys: u32,
 }
 
 pub struct ReferenceBuild {
@@ -315,6 +329,8 @@ impl Engine {
         let pp = PlayerParams::register(&mut params);
         let ep = EnvParams::register(&mut params);
         let rp = RenderParams::register(&mut params);
+        let ap = crate::audio::AudioParams::register(&mut params);
+        let audio = crate::audio::Audio::start(opts.audio_device);
 
         // Pipelines: from the session in replay, else compiled from the shader directory.
         let mut shader_hashes = BTreeMap::new();
@@ -467,6 +483,14 @@ impl Engine {
             next_note: 1,
             notes_open: BTreeMap::new(),
             notes: Vec::new(),
+            audio,
+            ap,
+            stride: 0.0,
+            foot_side: 1.0,
+            shrub_slots: [None; crate::audio::mixer::MAX_SHRUBS],
+            water: Vec::new(),
+            audio_clip: None,
+            host_keys: 0,
         })
     }
 
@@ -591,7 +615,10 @@ impl Engine {
         self.run_scripts(None);
         let s14_ms = ms(t_s14);
 
-        if input.keys != self.input.keys || input.look != [0.0, 0.0] {
+        // Commit what the host's keys did; input held over the live link (player.input) stays until
+        // the host's keys change.
+        if input.keys != self.host_keys || input.look != [0.0, 0.0] {
+            self.host_keys = input.keys;
             self.commit(Change::Input { input })?;
         }
         let t_sim = Instant::now();
@@ -652,6 +679,7 @@ impl Engine {
 
     fn step_tick(&mut self) {
         let input = self.input;
+        let before = DVec3::from(self.camera.pos);
         self.camera.tick(&input, TICK_DT, self.seed, &self.params, &self.pp);
         // Wind and plants (G4).
         let t = self.planet_time();
@@ -664,7 +692,133 @@ impl Engine {
         };
         self.wind.update(t, speed, dir);
         crate::wind::step(&mut self.shrubs, &self.wind, TICK_DT);
+        self.audio_tick(before);
         self.tick += 1;
+    }
+
+    /// Sound for this tick (S11): footfalls from the walked distance, the wind and plants around the
+    /// listener, and the propagation when the listener has moved. Output only; reads the world.
+    fn audio_tick(&mut self, before: DVec3) {
+        use crate::audio::{self, Bench, mixer};
+        let cam = DVec3::from(self.camera.pos);
+        let (sx, sz) = (cam.x - before.x, cam.z - before.z);
+        let moved = (sx * sx + sz * sz).sqrt();
+        let speed = moved / TICK_DT;
+        let ground = crate::worldgen::ground_height(self.seed, cam.x, cam.z);
+        let eye = cam.y - ground;
+        // Footfalls: step length grows with speed (about 0.72 m at 1.4 m/s; Grieve 1968).
+        if !self.camera.free && moved > 0.0 {
+            self.stride += moved;
+            let step_len = 0.72 * (speed / 1.4).max(0.2).powf(0.6);
+            if self.stride >= step_len {
+                self.stride -= step_len;
+                self.foot_side = -self.foot_side;
+                let right = DVec3::new(self.camera.yaw.cos(), 0.0, self.camera.yaw.sin());
+                let foot = cam + right * (0.1 * self.foot_side as f64);
+                let i = crate::worldgen::surface_index(self.seed, foot.x, foot.z);
+                let mut mat = crate::worldgen::ground_material(self.seed, i);
+                // A twig or dry stem underfoot snaps.
+                let drift = crate::worldgen::material_by_name("drift").unwrap_or(0);
+                if self
+                    .scene
+                    .objects
+                    .values()
+                    .any(|o| o.material == drift && (o.pos.x - foot.x).powi(2) + (o.pos.z - foot.z).powi(2) < 0.09)
+                {
+                    mat = drift;
+                }
+                let name = crate::worldgen::MATERIALS[mat as usize].0;
+                let material = audio::materials::ACOUSTIC.iter().position(|a| a.name == name).unwrap_or(0);
+                self.audio.step(mixer::Step {
+                    material,
+                    speed: speed as f32,
+                    side: self.foot_side,
+                    seed: (self.tick as u32).wrapping_mul(2654435761) | 1,
+                });
+            }
+        } else if moved == 0.0 {
+            self.stride = self.stride.min(0.3);
+        }
+        let air = audio::acoustics::Air::at_elevation(self.site_elevation_m());
+        let a4k = air.db_per_m()[1];
+        let yaw = self.camera.yaw;
+        // Head frame: x right, z ahead.
+        let rel = |p: DVec3| {
+            let d = p - cam;
+            let (c, s) = (yaw.cos(), yaw.sin());
+            [(d.x * c + d.z * s) as f32, d.y as f32, (d.x * s - d.z * c) as f32]
+        };
+        let w = self.wind.at(cam.x, cam.z, eye.max(0.5));
+        let mut f = mixer::Frame {
+            ear_wind_ms: (w.x * w.x + w.z * w.z).sqrt() as f32,
+            sand_flux: self.wind.sand_flux(cam.x, cam.z) as f32,
+            yaw: yaw as f32,
+            full_scale_pa: self.params.f32(self.ap.full_scale),
+            trim_db: self.ap.trim.map(|t| self.params.f32(t)),
+            ..Default::default()
+        };
+        // The wind comes from the opposite of where it blows.
+        let from = rel(cam - DVec3::new(self.wind.dir.x, 0.0, self.wind.dir.y));
+        f.wind_from_az = from[0].atan2(from[2]);
+        // Plants: the nearest within 25 m, each keeping its voice while it stays near.
+        let mut near: Vec<(f64, usize)> = self
+            .shrubs
+            .iter()
+            .enumerate()
+            .map(|(i, s)| ((s.pos - cam).length_squared(), i))
+            .filter(|(d, _)| *d < 625.0)
+            .collect();
+        near.sort_by(|a, b| a.0.total_cmp(&b.0));
+        near.truncate(mixer::MAX_SHRUBS);
+        let keep: Vec<usize> = near.iter().map(|n| n.1).collect();
+        for slot in self.shrub_slots.iter_mut() {
+            if slot.is_some_and(|i| !keep.contains(&i)) {
+                *slot = None;
+            }
+        }
+        for i in keep {
+            if !self.shrub_slots.contains(&Some(i))
+                && let Some(free) = self.shrub_slots.iter_mut().find(|s| s.is_none())
+            {
+                *free = Some(i);
+            }
+        }
+        // Voices are filled densely; an empty slot plays silence.
+        for (k, slot) in self.shrub_slots.iter().enumerate() {
+            if let Some(i) = slot {
+                let s = &self.shrubs[*i];
+                let top = s.pos + DVec3::Y * (s.size * 0.7);
+                let v = self.wind.at(s.pos.x, s.pos.z, s.size * 0.7);
+                f.shrubs[k] = mixer::ShrubSrc {
+                    rel: rel(top),
+                    crown_ms: (v.x * v.x + v.z * v.z).sqrt() as f32,
+                    size: s.size as f32,
+                    air_fc: audio::air_cutoff(a4k, (top - cam).length()),
+                };
+            }
+        }
+        f.n_shrubs = mixer::MAX_SHRUBS;
+        let bench = Bench::from_i32(self.params.i32(self.ap.bench));
+        if bench != Bench::World {
+            for (k, (p, rate)) in self.water.iter().take(f.water.len()).enumerate() {
+                f.water[k] = mixer::WaterSrc { rel: rel(*p), bubbles_per_s: *rate };
+                f.n_water = k + 1;
+            }
+        }
+        self.audio.frame(f);
+        let seed = self.seed;
+        let objects = &self.scene.objects;
+        self.audio.update_acoustics(cam, DVec3::new(cam.x, ground + 0.05, cam.z), bench, air, || {
+            let rocks = objects
+                .values()
+                .filter(|o| o.kind == crate::worldgen::Kind::Rock && o.scale > 0.25 && (o.pos - cam).length() < 40.0)
+                .map(|o| {
+                    let m = audio::materials::acoustic(o.material);
+                    (o.pos + DVec3::Y * (o.scale * 0.3), o.scale * 0.5, m.alpha)
+                })
+                .collect();
+            audio::geometry(bench, seed, rocks)
+        });
     }
 
     /// Run `ticks` simulation steps, resuming tick-phase scripts before each. Returns script time in ms.
@@ -771,6 +925,7 @@ impl Engine {
             v["shown_frame"] = json!(f);
             reply.ok(v);
         }
+        self.poll_audio_clip();
         if let Some((detected, compile_ms)) = self.pending_reload.take() {
             self.shader_status["last_reload"] = json!({
                 "compile_ms": round2(compile_ms),

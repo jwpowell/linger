@@ -26,6 +26,7 @@ glam = "0.34"
 shaderc = "0.10"
 png = "0.18"
 mlua = { version = "0.12.3", features = ["luau", "serialize"] }
+cpal = "0.18.2"
 
 [lints]
 workspace = true

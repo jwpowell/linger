@@ -64,7 +64,16 @@ pub const METHODS: &[(&str, &str)] = &[
         "{pos?: [x, z], radius?: 3} What the wash dressing put here and why: surface, strata, nearby placements",
     ),
     ("player.lamp", "{on?} Light or put out the carried lamp (toggles without on), as the L key does"),
+    ("player.input", "{keys: [forward|back|left|right|brisk]} Hold these keys as the player would (empty releases)"),
     ("eye.settle", "Adapt the eye to the current view at once (env.time does this itself)"),
+    ("audio.state", "Sound levels by group (dB SPL), the device, and the traced propagation"),
+    ("audio.clip", "{seconds?: 5, path?} Record what the listener hears to a float WAV; replies when done"),
+    (
+        "audio.ir",
+        "{bench?: world|slot|open, path?, rays?: 1024} Trace the propagation here and render its impulse response",
+    ),
+    ("audio.step", "{material?: sand, speed?: 1.4} Play one footfall on a material (workbench; T5)"),
+    ("audio.water", "{pos?: [x,y,z], bubbles_per_s?: 400 | off} A water source, heard only off the world bench (I8)"),
     (
         "probe.run",
         "{name, frames?, params?: [..] | {p0..p7}} Run a measurement kernel (shaders/probes/<name>.comp) and summarise it",
@@ -111,6 +120,105 @@ fn vec3_at(p: &Value, k: &str) -> Result<Option<[f64; 3]>> {
 }
 
 impl Engine {
+    pub fn audio_state(&self) -> Value {
+        use crate::audio::mixer::{LEVEL_NAMES, pa_to_db};
+        let lv = self.audio.levels.get();
+        let levels: serde_json::Map<String, Value> =
+            LEVEL_NAMES.iter().zip(lv).map(|(n, pa)| (n.to_string(), json!(round2(pa_to_db(pa) as f64)))).collect();
+        json!({
+            "device": self.audio.device,
+            "rate": self.audio.rate,
+            "levels_db_spl": levels,
+            "full_scale_pa": self.params.f32(self.ap.full_scale),
+            "bench": crate::audio::Bench::from_i32(self.params.i32(self.ap.bench)).name(),
+            "acoustics": acoustics_json(&self.audio.acoustics),
+            "dropped_commands": self.audio.dropped,
+        })
+    }
+
+    /// Trace the propagation here (or on a stand-in) and render the reverberation's impulse response.
+    fn audio_ir(&mut self, p: &Value) -> Result<Value> {
+        use crate::audio::{self, Bench, acoustics};
+        let bench = match p.get("bench").and_then(|v| v.as_str()) {
+            Some("slot") => Bench::Slot,
+            Some("open") => Bench::Open,
+            Some("world") => Bench::World,
+            Some(o) => anyhow::bail!("unknown bench {o}"),
+            None => Bench::from_i32(self.params.i32(self.ap.bench)),
+        };
+        let rays = p.get("rays").and_then(|v| v.as_u64()).unwrap_or(1024).clamp(16, 16384) as usize;
+        let cam = glam::DVec3::from(self.camera.pos);
+        let ground = crate::worldgen::ground_height(self.seed, cam.x, cam.z);
+        let rocks = self
+            .scene
+            .objects
+            .values()
+            .filter(|o| o.kind == crate::worldgen::Kind::Rock && o.scale > 0.25 && (o.pos - cam).length() < 40.0)
+            .map(|o| {
+                (o.pos + glam::DVec3::Y * (o.scale * 0.3), o.scale * 0.5, audio::materials::acoustic(o.material).alpha)
+            })
+            .collect();
+        let geom = audio::geometry(bench, self.seed, rocks);
+        let (src, rcv) = match bench {
+            Bench::World => (glam::DVec3::new(cam.x, ground + 0.05, cam.z), cam),
+            _ => (glam::DVec3::new(0.0, 0.05, 0.0), glam::DVec3::new(0.0, 1.6, 0.0)),
+        };
+        let air = acoustics::Air::at_elevation(self.site_elevation_m());
+        let a = acoustics::compute(&*geom, src, rcv, rays, air);
+        let rate = self.audio.rate;
+        let ir = audio::mixer::Mixer::impulse_response(rate as f32, a, 3.0);
+        // Decay of the rendered response, broadband, in 2.5 ms bins.
+        let bin = (rate as f64 * 0.0025) as usize;
+        let e: Vec<f64> = ir.chunks(bin * 2).map(|c| c.iter().map(|x| (*x as f64).powi(2)).sum()).collect();
+        let rendered = acoustics::schroeder_rt60(&e, 0.0025);
+        let energy: f64 = ir.iter().map(|x| (*x as f64).powi(2)).sum::<f64>() / 2.0;
+        let mut out = json!({
+            "bench": bench.name(),
+            "rays": rays,
+            "traced": acoustics_json(&a),
+            "rendered_rt60_s": round3(rendered),
+            "rendered_reflected_db_re_direct_1m": round2(10.0 * energy.max(1e-30).log10()),
+        });
+        if let Some(path) = p.get("path").and_then(|v| v.as_str()) {
+            audio::write_wav(std::path::Path::new(path), rate, &ir)?;
+            out["path"] = json!(path);
+        }
+        Ok(out)
+    }
+
+    /// Answer a finished sound clip.
+    pub fn poll_audio_clip(&mut self) {
+        if self.audio_clip.is_none() {
+            return;
+        }
+        if let Some(buf) = self.audio.take_recording() {
+            let (reply, path, received) = self.audio_clip.take().unwrap();
+            let rate = self.audio.rate;
+            let peak = buf.iter().fold(0.0f32, |a, x| a.max(x.abs()));
+            let rms = (buf.iter().map(|x| (*x as f64).powi(2)).sum::<f64>() / buf.len().max(1) as f64).sqrt();
+            let fs = self.params.f32(self.ap.full_scale) as f64;
+            let (bands, centroid) = crate::audio::octaves(&buf, rate as f32, fs as f32);
+            let bands: serde_json::Map<String, Value> =
+                bands.iter().map(|(f, db)| (format!("{f}"), json!(round2(*db as f64)))).collect();
+            match crate::audio::write_wav(&path, rate, &buf) {
+                Ok(()) => reply.ok(json!({
+                    "path": path,
+                    "rate": rate,
+                    "seconds": round3(buf.len() as f64 / 2.0 / rate as f64),
+                    "peak_dbfs": round2(20.0 * (peak.max(1e-9) as f64).log10()),
+                    "rms_db_spl": round2(20.0 * (rms * fs / 20e-6).max(1e-9).log10()),
+                    "full_scale_pa": fs,
+                    "octaves_db_spl": bands,
+                    "centroid_hz": round2(centroid as f64),
+                    "latency_ms": round2(received.elapsed().as_secs_f64() * 1e3),
+                })),
+                Err(e) => reply.err(format!("{e:#}")),
+            }
+        }
+    }
+}
+
+impl Engine {
     pub fn eye_json(&self) -> Value {
         let e = &self.eye;
         json!({"adapted_cd_m2": e[0], "scene_avg_cd_m2": e[1], "rod_adapted_scot_cd_m2": e[2],
@@ -123,10 +231,23 @@ impl Engine {
             // Methods that answer later.
             "param.set" | "param.reset" | "scene.place" | "scene.move" | "scene.remove" | "scene.light"
             | "env.time" | "env.weather" | "overlay.remove" | "overlay.clear" | "camera.set" | "view.goto"
-            | "player.lamp" | "eye.settle" => match self.handle_change(method, &p) {
+            | "player.lamp" | "eye.settle" | "player.input" => match self.handle_change(method, &p) {
                 Ok(v) => self.deferred.push((reply, v, received)),
                 Err(e) => reply.err(format!("{e:#}")),
             },
+            "audio.clip" => {
+                if self.audio_clip.is_some() {
+                    reply.err("a sound clip is already recording");
+                } else {
+                    let secs = p.get("seconds").and_then(|v| v.as_f64()).unwrap_or(5.0).clamp(0.1, 120.0);
+                    let path = match p.get("path").and_then(|v| v.as_str()) {
+                        Some(s) => PathBuf::from(s),
+                        None => self.opts.captures_dir.join("audio").join(format!("clip-{}.wav", self.tick)),
+                    };
+                    self.audio.record(secs);
+                    self.audio_clip = Some((reply, path, received));
+                }
+            }
             "frame" | "clip" | "probe.pixel" => match self.handle_capture(method, &p) {
                 Ok(id) => {
                     if let Some(t) = self.tasks.get_mut(&id) {
@@ -185,6 +306,21 @@ impl Engine {
             "param.reset" => Change::ParamReset,
             "player.lamp" => Change::Lamp { on: p.get("on").and_then(|v| v.as_bool()).unwrap_or(!self.camera.lamp) },
             "eye.settle" => Change::EyeSettle,
+            "player.input" => {
+                use crate::player::keys;
+                let mut k = 0;
+                for name in p.get("keys").and_then(|v| v.as_array()).into_iter().flatten() {
+                    k |= match name.as_str().unwrap_or("") {
+                        "forward" => keys::FORWARD,
+                        "back" => keys::BACK,
+                        "left" => keys::LEFT,
+                        "right" => keys::RIGHT,
+                        "brisk" => keys::BRISK,
+                        o => bail!("unknown key {o}"),
+                    };
+                }
+                Change::Input { input: crate::player::Input { keys: k, look: [0.0, 0.0] } }
+            }
             "scene.place" => {
                 let kind: Kind = serde_json::from_value(p.get("kind").cloned().unwrap_or(json!("rock")))?;
                 let pos = match vec3_at(p, "pos")? {
@@ -537,6 +673,28 @@ impl Engine {
                 self.telemetry.summary(n, p.get("since_frame").and_then(|v| v.as_u64()))
             }
             "probe.eye" => self.eye_json(),
+            "audio.state" => self.audio_state(),
+            "audio.ir" => self.audio_ir(p)?,
+            "audio.step" => {
+                let name = p.get("material").and_then(|v| v.as_str()).unwrap_or("sand");
+                let material = crate::audio::materials::ACOUSTIC
+                    .iter()
+                    .position(|a| a.name == name)
+                    .with_context(|| format!("no acoustic material {name}"))?;
+                let speed = p.get("speed").and_then(|v| v.as_f64()).unwrap_or(1.4) as f32;
+                self.audio.step(crate::audio::mixer::Step { material, speed, side: 1.0, seed: self.tick as u32 | 1 });
+                json!({"material": name, "speed": speed})
+            }
+            "audio.water" => {
+                if p.get("off").and_then(|v| v.as_bool()).unwrap_or(false) {
+                    self.water.clear();
+                } else {
+                    let pos = vec3_at(p, "pos")?.unwrap_or_else(|| self.ahead_on_ground(2.0));
+                    let rate = p.get("bubbles_per_s").and_then(|v| v.as_f64()).unwrap_or(400.0) as f32;
+                    self.water.push((DVec3::from(pos), rate));
+                }
+                json!({"sources": self.water.len(), "heard": self.params.i32(self.ap.bench) != 0})
+            }
             "place.why" => {
                 let w = crate::worldgen::world(self.seed);
                 let (x, z) = match p.get("pos").and_then(|v| v.as_array()) {
@@ -596,4 +754,22 @@ impl Engine {
             _ => bail!("unknown method {method}; try help"),
         })
     }
+}
+
+fn acoustics_json(a: &crate::audio::acoustics::Acoustics) -> Value {
+    json!({
+        "rt60_s": [round3(a.rt60[0] as f64), round3(a.rt60[1] as f64)],
+        "bands_hz": crate::audio::acoustics::BANDS,
+        "late_db_re_direct_1m": a.late.map(|e| round2(10.0 * (e.max(1e-30) as f64).log10())),
+        "early_taps": a.n_taps,
+        "first_tap_ms": if a.n_taps > 0 { round2(a.taps[..a.n_taps].iter().map(|t| t.0).fold(f32::MAX, f32::min) as f64 * 1e3) } else { 0.0 },
+        "mean_free_path_m": round2(a.mean_free_path as f64),
+        "open_sky": round3(a.open_sky as f64),
+        "c50_db": round2(a.c50 as f64),
+        "trace_ms": round2(a.ms as f64),
+    })
+}
+
+fn round3(x: f64) -> f64 {
+    (x * 1000.0).round() / 1000.0
 }

@@ -82,6 +82,43 @@ def build():
     subprocess.run(["cargo", "build", "--release", "--quiet"], cwd=ROOT, check=True)
 
 
+def audio_suite(L, out):
+    """A1: propagation separates open ground from a slot canyon, footsteps differ by material, and
+    walking makes footsteps."""
+    cases = []
+    open_ = L.call("audio.ir", bench="open", path=os.path.join(out, "ir-open.wav"))
+    slot = L.call("audio.ir", bench="slot", path=os.path.join(out, "ir-slot.wav"))
+    o, s = open_["traced"], slot["traced"]
+    cases.append({"case": "slot canyon rings, open ground does not",
+                  "open": {"rt60_s": o["rt60_s"], "late_db": o["late_db_re_direct_1m"], "rendered_rt60_s": open_["rendered_rt60_s"]},
+                  "slot": {"rt60_s": s["rt60_s"], "late_db": s["late_db_re_direct_1m"], "rendered_rt60_s": slot["rendered_rt60_s"]},
+                  "pass": s["rt60_s"][0] > 0.5 and s["late_db_re_direct_1m"][0] - o["late_db_re_direct_1m"][0] > 20
+                          and slot["rendered_rt60_s"] > 0.3})
+    # Footsteps alone: still air, one step per material.
+    L.call("env.weather", wind_speed=0)
+    time.sleep(0.5)
+    steps = {}
+    for m in ("sand", "gravel", "basalt"):
+        import threading
+        res = {}
+        th = threading.Thread(target=lambda: res.update(Link(ADDR).call("audio.clip", seconds=1.0, path=os.path.join(out, f"step-{m}.wav"))))
+        th.start()
+        time.sleep(0.05)
+        L.call("audio.step", material=m)
+        th.join()
+        steps[m] = {"rms_db_spl": res["rms_db_spl"], "centroid_hz": res["centroid_hz"]}
+    cases.append({"case": "footsteps differ by material", "steps": steps,
+                  "pass": steps["gravel"]["rms_db_spl"] > steps["sand"]["rms_db_spl"] + 6
+                          and steps["basalt"]["centroid_hz"] < steps["gravel"]["centroid_hz"]})
+    # Walking makes footsteps.
+    L.call("player.input", keys=["forward"])
+    time.sleep(1.5)
+    st = L.call("audio.state")["levels_db_spl"]["steps"]
+    L.call("player.input", keys=[])
+    cases.append({"case": "walking is heard", "steps_db_spl": st, "pass": st > 20})
+    return cases
+
+
 def main():
     build()
     stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H-%M-%SZ")
@@ -93,7 +130,7 @@ def main():
     log = open(os.path.join(out, "game.log"), "w")
     game = subprocess.Popen([bin_, "--headless", "--size", "2560x1440", "--link", f"{ADDR[0]}:{ADDR[1]}"],
                             cwd=ROOT, stdout=subprocess.PIPE, stderr=log, text=True)
-    results = {"budget": [], "darkness": [], "appearance": [], "determinism": {}}
+    results = {"budget": [], "darkness": [], "appearance": [], "determinism": {}, "audio": []}
     try:
         L = Link(ADDR)
         time.sleep(3)
@@ -135,6 +172,7 @@ def main():
                         "shimmer": {"p95": sh["p95"], "mean": sh["mean"], "pass": sh["pass"]},
                         "grain": {"rms": gr["rms"], "pass": gr["pass"]},
                     })
+        results["audio"] = audio_suite(L, out)
         L.call("quit")
     except Exception as e:
         game.kill()
@@ -168,7 +206,7 @@ def main():
             return ok
         return all(c["pass"] for c in results[name])
 
-    suites = {s: suite_pass(s) for s in ("budget", "darkness", "appearance", "determinism")}
+    suites = {s: suite_pass(s) for s in ("budget", "darkness", "appearance", "determinism", "audio")}
     tracked = {p: {"milestone": m, "failing_cases": [a["case"] for a in results["appearance"] if not a[p]["pass"]]} for p, m in TRACKED.items()}
     report = {"stamp": stamp, "commit": commit, "dirty": dirty, "quick": QUICK, "suites": suites, "tracked": tracked,
               "results": results, "session": session}

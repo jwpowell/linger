@@ -1,6 +1,7 @@
 //! Linger development build. Windowed by default; `--headless` renders offscreen and
 //! `--replay <session>` replays a session log and checks every capture hash.
 
+mod audio;
 mod devlink;
 mod engine;
 mod env;
@@ -45,9 +46,12 @@ struct Args {
     seed: u64,
     script: Option<PathBuf>,
     no_log: bool,
+    mute: bool,
+    sound: bool,
 }
 
-const USAGE: &str = "linger [--headless] [--frames N] [--replay SESSION] [--link ADDR | --no-link] [--size WxH]
+const USAGE: &str =
+    "linger [--headless] [--frames N] [--replay SESSION] [--link ADDR | --no-link] [--mute] [--sound] [--size WxH]
        [--no-vsync] [--validation] [--seed N] [--script FILE.luau] [--no-log]";
 
 fn parse_args() -> Result<Args> {
@@ -63,6 +67,8 @@ fn parse_args() -> Result<Args> {
         seed: 1,
         script: None,
         no_log: false,
+        mute: false,
+        sound: false,
     };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
@@ -84,6 +90,8 @@ fn parse_args() -> Result<Args> {
             "--seed" => a.seed = val()?.parse()?,
             "--script" => a.script = Some(val()?.into()),
             "--no-log" => a.no_log = true,
+            "--mute" => a.mute = true,
+            "--sound" => a.sound = true,
             "-h" | "--help" => {
                 println!("{USAGE}");
                 std::process::exit(0);
@@ -104,6 +112,7 @@ fn options(a: &Args) -> Options {
         link_addr: a.link.clone(),
         replay: a.replay.clone(),
         log: !a.no_log,
+        audio_device: (a.sound || (!a.headless && a.replay.is_none())) && !a.mute,
     }
 }
 
