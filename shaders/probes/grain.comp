@@ -8,8 +8,8 @@
 // own sampling variance (from its second moment) is subtracted, so a short reference does not
 // read as grain in the frame.
 // params: 0 shadow ceiling (lux, 0 = everywhere).
-// a = (sum d² - ref var, sum 2 px block-mean² - ref var, same for 4 px, sum d), b = (n, n2, n4, n).
-// Histogram: |d| in 0.001 steps. Kernel image: (d, 2 px block mean, 4 px block mean, 1 if counted).
+// a = (sum d² - ref var, sum 2 px block-mean² - ref var, same for 4 px, sum d), b = (n, n2, n4, sum of the reference's own log variance).
+// Histogram: d less its 5x5 local mean, + 2, in 0.001 steps (signed; spread taken about the median). Kernel image: (d, 2 px block mean, 4 px block mean, 1 if counted).
 #include "probes/kernel.glsl"
 
 bool dev_at(ivec2 q, float emax, out float d, out float vr) {
@@ -20,11 +20,13 @@ bool dev_at(ivec2 q, float emax, out float d, out float vr) {
     if (nn.w <= 0.0) return false;
     // Surface interiors only: at a silhouette the frame and the reference mix different surfaces
     // in different proportions until both converge, which is edge antialiasing, not grain.
+    // A crease between two faces at the same distance (a stem against the ground) is an edge too.
     float z = imageLoad(img_depth, q).r;
     for (int j = -1; j <= 1; j++)
         for (int i = -1; i <= 1; i++) {
-            float zn = imageLoad(img_depth, clamp(q + ivec2(i, j), ivec2(0), imageSize(img_depth) - 1)).r;
-            if (abs(zn - z) > 0.05 * z) return false;
+            ivec2 r = clamp(q + ivec2(i, j), ivec2(0), imageSize(img_depth) - 1);
+            float zn = imageLoad(img_depth, r).r;
+            if (abs(zn - z) > 0.05 * z || dot(imageLoad(img_normal, r).xyz, nn.xyz) < 0.9) return false;
         }
     float y = dot(imageLoad(img_radiance, q).rgb, LUMA);
     vec4 ref = imageLoad(img_reference, q);
@@ -68,10 +70,27 @@ void main() {
             a.x = d * d - vr;
             a.w = d;
             b.x = 1.0;
-            b.w = 1.0;
+            b.w = vr;
             img.x = d;
             img.w = 1.0;
-            kbin(abs(d), 1000.0);
+            // The histogram takes the deviation less its 5x5 local mean: light that drifts while the
+            // reference builds (dusk dims by a few percent in 17 s, unevenly between sun and shade)
+            // shifts whole areas, and grain is what differs from pixel to pixel.
+            float ls = 0.0;
+            int ln = 0;
+            for (int j = -2; j <= 2; j++)
+                for (int i = -2; i <= 2; i++) {
+                    float dq, vq;
+                    if (dev_at(px + ivec2(i, j), emax, dq, vq)) {
+                        ls += dq;
+                        ln++;
+                    }
+                }
+            if (ln >= 13) {
+                // Removing a mean of ln samples, this one included, leaves (1 - 1/ln) of white noise's variance.
+                float hp = (d - ls / float(ln)) / sqrt(1.0 - 1.0 / float(ln));
+                kbin(hp + 2.0, 1000.0);
+            }
         }
         bool ok;
         if (px.x % 2 == 0 && px.y % 2 == 0) {

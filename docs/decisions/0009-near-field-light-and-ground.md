@@ -63,13 +63,26 @@ edge at 6 m does not change brightness (C2). Texture contrast still changes ther
 
 ## Results (verify --quick, 1440p, RX 9070 XT)
 
-GPU p99 10.5 ms at noon (was 5.5 before R2), 60 fps, no frame over 50 ms. Darkness 0 violations.
-Shimmer p95 0.0015 noon, 0.0025 dusk (was 0.0185 and 0.0385 with the first accumulation, 0.33 before
-R2): now gated. ΔE mean against the reference 0.14 noon, 0.5 to 0.7 dusk. Replay 2/2 captures.
+GPU p99 11.3 ms at noon (5.5 before R2), 60 fps, no frame over 50 ms. Darkness 0 violations.
+Shimmer p95 0.0015 noon, 0.0035 dusk (0.33 before R2): now gated. ΔE mean against the reference
+0.09 noon, 0.77 at 19:30 (light changes during the reference build). Replay matches.
+
+## Grain, how it is scored
+
+Against a 1024-frame reference with the frame's history restarted after it (so the two share no
+samples), in still air (a swaying shrub is motion, not noise), on shaded surface interiors (no
+silhouettes or creases). The score is 1.4826 x the median absolute deviation of the deviation less
+its 5x5 local mean: the rms is dominated by 0.2% of pixels on sub-pixel shadow edges where two
+finite sample sets disagree about coverage, and the local mean removes light that drifts while the
+reference builds. The rms bands are still reported.
+
+Two renderer fixes came out of this: the frame jitter is now Roberts' R2 sequence, which never
+repeats (a 16-frame Halton cycle left thin shadows with a fixed coverage error), and the published
+image is filtered once, edge-aware and divided by albedo, without feeding the history.
 
 ## Open
 
-Shadow grain is still above threshold: 1 px rms 0.07 to 0.08 at noon and 0.02 to 0.03 at dusk, with
-the 2 and 4 px bands at 0.02 and 0.007. It is white, per-pixel noise from the single bounce ray in
-sunlit-ground shade. Next: filter the indirect term spatially, guided by depth, normal and albedo,
-before it is accumulated. Grain stays tracked until then.
+Grain is 0.015 at noon and 0.016 to 0.018 at 18:36, under the 0.02 threshold. At 19:18, with only sky light,
+it is 0.047 (0.04 against a 3072-frame reference, so most of it is the frame's). The filter halves
+it from 0.067; a second, wider filter pass in shade or more sky rays where the sun is down should
+close the rest. Grain stays tracked, not gated, until then (Jeremy agreed to defer it).

@@ -16,6 +16,43 @@ vec4 load_geo(uint k, ivec2 q) { return k == 0u ? imageLoad(img_geo[0], q) : ima
 void store_accum(uint k, ivec2 q, vec4 v) { if (k == 0u) imageStore(img_accum[0], q, v); else imageStore(img_accum[1], q, v); }
 void store_geo(uint k, ivec2 q, vec4 v) { if (k == 0u) imageStore(img_geo[0], q, v); else imageStore(img_geo[1], q, v); }
 
+// The accumulated radiance with its leftover sampling noise filtered out. Radiance is divided by
+// albedo, so what is smoothed is the light, not the ground's texture; neighbours count only when
+// they are the same surface (distance and normal) and their light differs by no more than the
+// noise of the mean, so shadow edges and penumbrae stay sharp. Not fed back into the history.
+vec3 publish(uint k, ivec2 px) {
+    vec4 c = load_accum(k, px);
+    vec4 g = load_geo(k, px);
+    if (g.y > 1e8 || g.w <= 0.0 || c.a < 1.5) return c.rgb;
+    float y = dot(c.rgb, LUMA);
+    float dc = 0.5 * (g.x + g.y);
+    vec3 n = imageLoad(img_normal, px).xyz;
+    // Standard deviation of this pixel's mean, in albedo-divided units.
+    float sd = sqrt(max(g.z - y * y, 0.0) / c.a) / g.w;
+    vec3 dp = c.rgb / g.w;
+    float yp = dot(dp, LUMA);
+    vec3 sum = vec3(0);
+    float wsum = 0.0;
+    const float K[3] = float[3](0.375, 0.25, 0.0625);
+    for (int j = -2; j <= 2; j++)
+        for (int i = -2; i <= 2; i++) {
+            ivec2 q = clamp(px + ivec2(i, j), ivec2(0), ivec2(F.res.xy) - 1);
+            vec4 cq = load_accum(k, q);
+            vec4 gq = load_geo(k, q);
+            if (gq.y > 1e8 || gq.w <= 0.0) continue;
+            float dq = 0.5 * (gq.x + gq.y);
+            if (abs(dq - dc) > 0.01 * dc + 0.005) continue;
+            float nw = dot(imageLoad(img_normal, q).xyz, n);
+            if (nw < 0.9) continue;
+            vec3 dd = cq.rgb / gq.w;
+            float lw = exp(-abs(dot(dd, LUMA) - yp) / (3.0 * sd + 1e-3 * yp + 1e-30));
+            float w = K[abs(i)] * K[abs(j)] * lw;
+            sum += dd * w;
+            wsum += w;
+        }
+    return wsum > 0.0 ? sum / wsum * g.w : c.rgb;
+}
+
 void main() {
     ivec2 px = ivec2(gl_GlobalInvocationID.xy);
     if (px.x >= int(F.res.x) || px.y >= int(F.res.y)) return;
@@ -23,7 +60,7 @@ void main() {
     if (pc.a.x == 1u) {
         // Second dispatch: publish the result. (Writing it in the first would race with the
         // neighbourhood reads of img_radiance.)
-        imageStore(img_radiance, px, vec4(load_accum(cur, px).rgb, 1.0));
+        imageStore(img_radiance, px, vec4(publish(cur, px), 1.0));
         return;
     }
     vec3 L = imageLoad(img_radiance, px).rgb;
@@ -39,6 +76,8 @@ void main() {
     // Second moment of this pixel's sample luminance, so the clamp knows how noisy its samples are.
     float y = dot(L, LUMA);
     float moment = y * y;
+    // Mean albedo (largest channel) of the samples, to separate texture from light when publishing.
+    float alb = max(imageLoad(img_normal, px).w, 0.0);
     if (F.atmo.w < 0.5) {
         vec4 mv = imageLoad(img_motion, px);
         vec2 prev = vec2(px) + 0.5 - mv.xy;
@@ -65,7 +104,7 @@ void main() {
         vec4 sum = vec4(0);
         float wsum = 0.0, wbest = 0.0;
         vec2 best = range;
-        float msum = 0.0;
+        float msum = 0.0, asum = 0.0;
         for (int j = 0; j < 2; j++)
             for (int i = 0; i < 2; i++) {
                 ivec2 q = b + ivec2(i, j);
@@ -76,6 +115,7 @@ void main() {
                 float bw = (i == 0 ? 1.0 - w.x : w.x) * (j == 0 ? 1.0 - w.y : w.y);
                 sum += load_accum(old, q) * bw;
                 msum += load_geo(old, q).z * bw;
+                asum += load_geo(old, q).w * bw;
                 wsum += bw;
                 if (bw > wbest) {
                     wbest = bw;
@@ -110,9 +150,10 @@ void main() {
             count = min(h.a * min(wsum, 1.0) + 1.0, MAX_SAMPLES);
             outL = mix(hist, L, 1.0 / count);
             moment = mix(hm, moment, 1.0 / count);
+            alb = mix(asum / wsum, alb, 1.0 / count);
             range = vec2(min(best.x, depth), max(best.y, depth));
         }
     }
     store_accum(cur, px, vec4(outL, count));
-    store_geo(cur, px, vec4(range, moment, 0.0));
+    store_geo(cur, px, vec4(range, moment, alb));
 }

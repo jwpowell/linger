@@ -239,11 +239,13 @@ float halton(uint i, uint b) {
     return r;
 }
 
-// This frame's sub-pixel sample offset: Halton (2, 3) over 16 frames, or the reference's own (R2).
+// This frame's sub-pixel sample offset (R2): Roberts' R2 sequence, which never repeats, so the
+// history averages over ever more positions (a 16-frame Halton cycle left thin shadows and stems
+// with a fixed coverage error). The reference uses its own Halton points.
 vec2 frame_jitter() {
     if (F.reference.w > 0.5) return F.reference.xy;
-    uint k = (F.ints.x % 16u) + 1u;
-    return vec2(halton(k, 2u), halton(k, 3u)) - 0.5;
+    float k = float(F.ints.x % 65536u);
+    return fract(0.5 + k * vec2(0.7548776662466927, 0.5698402909980532)) - 0.5;
 }
 
 // Where a camera-relative point (or a direction, when dir_only) was on screen last frame.

@@ -41,7 +41,10 @@ void main() {
             float medium = F.wind.z > 0.0 ? max3(SAND_ALBEDO) * hg(1.0, SAND_G) : 0.0;
             // Jitter and reprojection blend sub-pixel neighbours (accumulate.comp), so a pixel can
             // carry radiance from a brighter neighbour's albedo. Bound by the 3x3 maximum (I5 audit).
-            float amax = nn.w;
+            // The published pixel is its accumulated light times its accumulated albedo, which can
+            // include a sub-pixel position brighter than any of this frame's nine samples.
+            vec4 hist = (F.ints.x & 1u) == 0u ? imageLoad(img_geo[0], px) : imageLoad(img_geo[1], px);
+            float amax = max(nn.w, hist.w);
             for (int dy = -1; dy <= 1; dy++)
                 for (int dx = -1; dx <= 1; dx++) {
                     ivec2 q = clamp(px + ivec2(dx, dy), ivec2(0), imageSize(img_normal) - 1);

@@ -133,6 +133,27 @@ pub fn quantile(bins: &[u64], q: f64, step: f64) -> Option<f64> {
     Some((KERNEL_BINS - 1) as f64 * step)
 }
 
+/// Median absolute deviation about the median, for a histogram of `value + offset` in `step` bins.
+pub fn mad(bins: &[u64], offset: f64, step: f64) -> Option<f64> {
+    let m = quantile(bins, 0.5, step)? - offset;
+    let mut d: Vec<(f64, u64)> = bins[..KERNEL_BINS - 1]
+        .iter()
+        .enumerate()
+        .filter(|(_, b)| **b > 0)
+        .map(|(i, &b)| (((i as f64 + 0.5) * step - offset - m).abs(), b))
+        .collect();
+    d.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let n: u64 = d.iter().map(|x| x.1).sum();
+    let mut acc = 0;
+    for (x, b) in d {
+        acc += b;
+        if 2 * acc >= n {
+            return Some(x);
+        }
+    }
+    None
+}
+
 fn r4(x: f64) -> f64 {
     (x * 1e4).round() / 1e4
 }
@@ -167,14 +188,24 @@ pub fn summarize(run: &KernelRun) -> Value {
                 if p[4 + k] > 0.0 { Some(((p[k] / p[4 + k]) - mean * mean).max(0.0).sqrt()) } else { None }
             };
             let rms: Vec<Value> = (0..3).map(|k| band(k).map_or(Value::Null, |x| json!(r4(x)))).collect();
-            let worst = band(0);
+            // Grain is judged by a robust spread (1.4826 x the median absolute deviation, which is
+            // sigma for Gaussian noise): the rms is dominated by a few tenths of a percent of pixels
+            // on sub-pixel shadow edges, where two finite sample sets disagree about coverage. That
+            // is edge sampling, not grain, and the rms bands still report it (docs/decisions/0009).
+            // The reference's own noise is left in, so this errs high: build a long reference
+            // (verify uses 256 frames). Subtracting its mean variance, as the rms bands do, over-
+            // corrects here because that mean is dominated by the same few edge pixels.
+            // Of the deviation less its local mean (grain.comp) and about the median, so light that
+            // drifts during the reference build (dusk) is not counted.
+            let sigma = mad(&bins, 2.0, 1e-3).map(|m| 1.4826 * m);
             json!({
-                "metric": "rms of log radiance against the supersampled reference, shadowed surfaces, per block size",
+                "metric": "spread of log radiance against the supersampled reference, shaded surface interiors",
+                "sigma": opt(sigma.map(r4)),
                 "bands_px": [1, 2, 4], "rms": rms, "mean_log_ratio": r4(mean),
                 "samples": [p[4], p[5], p[6]],
                 "shadow_ceiling_lux": run.params[0],
-                "threshold_rms": GRAIN_RMS_MAX,
-                "pass": worst.is_some_and(|x| x <= GRAIN_RMS_MAX),
+                "threshold_sigma": GRAIN_RMS_MAX,
+                "pass": sigma.is_some_and(|x| x <= GRAIN_RMS_MAX),
             })
         }
         "delta_e" => {
@@ -233,6 +264,19 @@ pub fn jitter(i: u32) -> [f32; 2] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mad_ignores_offset_and_tails() {
+        let mut bins = vec![0u64; KERNEL_BINS];
+        // Values -0.1 +- 0.01 around an offset of 2, plus a few far outliers.
+        bins[1890] = 25;
+        bins[1900] = 50;
+        bins[1910] = 25;
+        bins[10] = 3;
+        bins[4000] = 3;
+        let m = mad(&bins, 2.0, 1e-3).unwrap();
+        assert!((m - 0.01).abs() < 1e-9, "{m}");
+    }
 
     #[test]
     fn quantile_finds_bin_centre() {

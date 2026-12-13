@@ -34,7 +34,7 @@ ADDR = ("127.0.0.1", PORT)
 
 # Probe pass lines that are expected to fail until the named milestone lands. They are measured and
 # reported every run but do not fail it. Remove an entry when its milestone claims the pass line.
-TRACKED = {"grain": "R2 shade denoise", "delta_e": "R3"}
+TRACKED = {"grain": "shade filter, late dusk", "delta_e": "R3"}
 
 # Fixed views, as offsets from the spawn point (x, z) with yaw and pitch in degrees, and times of day.
 VIEWS = [
@@ -160,7 +160,12 @@ def main():
                 results["darkness"].append({"case": tag, "violations": d["violations"], "max_ratio": d["max_ratio_over_bound"],
                                             "p99_ratio": d["p99_ratio_to_bound"], "pass": d["pass"]})
                 if tname in ("noon", "dusk") or (QUICK and tname == "noon"):
-                    L.call("reference.build", frames=64 if QUICK else 256)
+                    # Still air while comparing with the reference: a swaying shrub is motion, not
+                    # noise. The shrubs settle within a couple of seconds (damping 0.15 at ~1.4 Hz).
+                    wind = L.call("scene.list")["weather"]["wind_speed"]
+                    L.call("env.weather", wind_speed=0.0)
+                    time.sleep(4)
+                    L.call("reference.build", frames=1024)  # long, so its own noise stays under the grain threshold
                     # Restart the frame's history so it shares no samples with the reference, then
                     # let it converge: otherwise the comparison flatters the frame.
                     L.call("eye.settle")
@@ -168,13 +173,14 @@ def main():
                     de = L.call("probe.run", name="delta_e")
                     sh = L.call("probe.run", name="shimmer")
                     gr = L.call("probe.run", name="grain")
+                    L.call("env.weather", wind_speed=wind)
                     L.call("frame", source="final", scale=0.25,
                            path=os.path.join(out, f"{vname}-{tname}.png".replace(" ", "_")))
                     results["appearance"].append({
                         "case": tag,
                         "delta_e": {"mean": de["mean"], "p95": de["p95"], "luminance_ratio": de["luminance_ratio"], "pass": de["pass"]},
                         "shimmer": {"p95": sh["p95"], "mean": sh["mean"], "pass": sh["pass"]},
-                        "grain": {"rms": gr["rms"], "pass": gr["pass"]},
+                        "grain": {"sigma": gr["sigma"], "rms": gr["rms"], "pass": gr["pass"]},
                     })
         results["audio"] = audio_suite(L, out)
         L.call("quit")
@@ -222,8 +228,8 @@ def main():
     md += [f"| {c['case']} | {c['fps']} | {c['frames_over_50ms']} | {c['gpu_p99_ms']} |" for c in results["budget"]]
     md += ["", "## Darkness (I5)", "", "| Case | violations | p99 L/bound |", "| --- | --- | --- |"]
     md += [f"| {c['case']} | {int(c['violations'])} | {c['p99_ratio']} |" for c in results["darkness"]]
-    md += ["", "## Appearance", "", "| Case | ΔE mean | ΔE p95 | lum ratio | shimmer p95 | grain rms (1,2,4 px) |", "| --- | --- | --- | --- | --- | --- |"]
-    md += [f"| {a['case']} | {a['delta_e']['mean']} | {a['delta_e']['p95']} | {a['delta_e']['luminance_ratio']} | {a['shimmer']['p95']} | {a['grain']['rms']} |" for a in results["appearance"]]
+    md += ["", "## Appearance", "", "| Case | ΔE mean | ΔE p95 | lum ratio | shimmer p95 | grain σ | grain rms (1,2,4 px) |", "| --- | --- | --- | --- | --- | --- | --- |"]
+    md += [f"| {a['case']} | {a['delta_e']['mean']} | {a['delta_e']['p95']} | {a['delta_e']['luminance_ratio']} | {a['shimmer']['p95']} | {a['grain']['sigma']} | {a['grain']['rms']} |" for a in results["appearance"]]
     md += ["", "Tracked (measured, not gating yet): " + ", ".join(f"{p} until {m['milestone']}" for p, m in tracked.items()), ""]
     d = results["determinism"]
     md += ["## Determinism", "", f"Replay: {d['captures'][0]}/{d['captures'][1]} captures, {d['states'][0]}/{d['states'][1]} states over {d['frames']} frames; "
@@ -236,7 +242,7 @@ def main():
                 "darkness_violations": sum(c["violations"] for c in results["darkness"]),
                 "delta_e_mean": max(a["delta_e"]["mean"] for a in results["appearance"]),
                 "shimmer_p95": max(a["shimmer"]["p95"] or 0 for a in results["appearance"]),
-                "grain_rms": max(max(x for x in a["grain"]["rms"] if x is not None) for a in results["appearance"]),
+                "grain_sigma": max(a["grain"]["sigma"] or 0.0 for a in results["appearance"]),
             }}
     with open(os.path.join(ROOT, "captures", "verify", "history.jsonl"), "a") as f:
         f.write(json.dumps(hist) + "\n")
