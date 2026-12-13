@@ -164,7 +164,12 @@ vec3 vertex_albedo(Vertex v) {
     return materials[uint(v.nrm.w)].rgb;
 }
 
+// Set by trace_surface for a near-field tile hit: the interpolated signed distance to a clast
+// outline (m, negative inside a stone). 1e9 for any other surface.
+float g_edge = 1e9;
+
 bool trace_surface(vec3 o, vec3 d, float tmin, float tmax, out float t, out vec3 n, out vec3 albedo) {
+    g_edge = 1e9;
     rayQueryEXT q;
     rayQueryInitializeEXT(q, tlas, gl_RayFlagsOpaqueEXT, 0xff, o, tmin, d, tmax);
     while (rayQueryProceedEXT(q)) {}
@@ -192,6 +197,7 @@ bool trace_surface(vec3 o, vec3 d, float tmin, float tmax, out float t, out vec3
             // Near-field tile: where a clast outline crosses the triangle, the interpolated edge
             // distance decides the side, and that side takes the colour of its own corners only.
             vec3 e = vec3(v0.nrm.w, v1.nrm.w, v2.nrm.w);
+            g_edge = dot(e, w);
             bvec3 in_c = lessThan(e, vec3(0.0));
             if (any(in_c) && !all(in_c)) {
                 vec3 k = dot(e, w) < 0.0 ? vec3(in_c) * w : vec3(not(in_c)) * w;
@@ -287,3 +293,50 @@ vec3 aces(vec3 x) { return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59
 vec3 srgb(vec3 c) { return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c)); }
 
 #include "eye.glsl"
+
+// Surface detail below the near-field vertex grid (5 mm): sand grains and granules between the
+// stones, pits and crystals on stone faces, at 6 down to 0.75 mm. It is the same relief the micro
+// function would give at finer spacing, carried as a normal and albedo perturbation where a
+// triangle can't hold it (decision 0014). World-anchored and deterministic. Each octave fades out
+// as it nears the pixel footprint, so it never aliases into shimmer.
+float detail_hash(ivec2 c, uint k) {
+    uint h = uint(c.x) * 0x8da6b343u ^ uint(c.y) * 0xd8163841u ^ k * 0xcb1ab31fu;
+    h ^= h >> 16; h *= 0x7feb352du; h ^= h >> 15; h *= 0x846ca68bu; h ^= h >> 16;
+    return float(h) * (1.0 / 4294967296.0);
+}
+// Value noise in [-0.5, 0.5] and its gradient, smooth (quintic) between lattice points.
+vec3 detail_noise(vec2 p, uint k) {
+    ivec2 i = ivec2(floor(p));
+    vec2 f = p - floor(p);
+    vec2 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+    vec2 du = 30.0 * f * f * (f * (f - 2.0) + 1.0);
+    float a = detail_hash(i, k), b = detail_hash(i + ivec2(1, 0), k);
+    float c = detail_hash(i + ivec2(0, 1), k), d = detail_hash(i + ivec2(1, 1), k);
+    float v = a + (b - a) * u.x + (c - a) * u.y + (a - b - c + d) * u.x * u.y;
+    vec2 g = du * vec2(b - a + (a - b - c + d) * u.y, c - a + (a - b - c + d) * u.x);
+    return vec3(v - 0.5, g);
+}
+void surface_detail(vec3 pw, float footprint, inout vec3 n, inout vec3 albedo) {
+    if (g_edge > 1e8) return;
+    bool stone = g_edge < 0.0;
+    // Slope of the relief: sand grains are rounder and steeper than weathered stone faces.
+    float slope = stone ? 0.35 : 0.6;
+    vec2 grad = vec2(0.0);
+    float tone = 0.0, wsum = 0.0;
+    float lambda = 0.006;
+    for (uint o = 0u; o < 4u; o++) {
+        float fade = clamp(lambda / (4.0 * footprint) - 1.0, 0.0, 1.0);
+        if (fade > 0.0) {
+            vec3 nz = detail_noise(pw.xz / lambda, o + (stone ? 16u : 0u));
+            // Height amplitude lambda * slope: the gradient is then about slope, whatever the scale.
+            grad += fade * slope * nz.yz;
+            // Grain-to-grain colour: each grain its own lightness.
+            float cell = detail_hash(ivec2(floor(pw.xz / lambda)), o + 32u) - 0.5;
+            tone += fade * cell;
+            wsum += fade;
+        }
+        lambda *= 0.5;
+    }
+    n = normalize(n - vec3(grad.x, 0.0, grad.y));
+    albedo *= 1.0 + (stone ? 0.3 : 0.5) * tone / max(1.0, wsum * 0.5);
+}

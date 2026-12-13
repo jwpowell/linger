@@ -23,6 +23,9 @@ void main() {
     vec3 albedo;
     if (trace_surface(vec3(0), dir, 0.0, 1e5, t, n, albedo)) {
         vec3 p = dir * t;
+        // Pixel footprint on the surface (m), widened for grazing view.
+        float fp = t * F.stars_info.y / max(abs(dot(n, dir)), 0.2);
+        surface_detail(p + F.cam_world.xyz, fp, n, albedo);
         amax = max(albedo.r, max(albedo.g, albedo.b));
         prev = previous_pixel(p, false);
         uint s = uint(px.x) * 1973u + uint(px.y) * 9277u + F.ints.x * 26699u;
