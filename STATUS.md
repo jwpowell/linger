@@ -5,7 +5,7 @@ Updated 2026-12-13.
 ## Now
 
 The tooling for PG1 (T1 to T4) is done and verified. F2 (verification harness), W1 (generator slice), the sky part of W5, R1 (eye model and lantern) and a first W2 (wash dressing) are done too. G4 (wind, sway, blowing sand) has a first slice, and A1 (sound) is done. R2 has its first slice: one bounce of indirect light, temporal accumulation with jitter, and 1 cm ground tiles around the player. Shimmer is now far under threshold and gated.
-Next: the sky colour check against the photos (gap 5), then a blind test scored on near-field ground crops with the whole-frame score next to it, then the PG1 entry checks. Deferred with Jeremy's agreement: shadow grain at late dusk (0.031 to 0.047 at 19:18 against 0.02; noon passes), to be closed with a wider shade filter pass. Plant shape is not a PG1 priority (Jeremy).
+Next: a blind test scored on near-field ground crops with the whole-frame score next to it, then the PG1 entry checks. Deferred with Jeremy's agreement: shadow grain at late dusk (0.031 to 0.047 at 19:18 against 0.02; noon passes), to be closed with a wider shade filter pass. Plant shape is not a PG1 priority (Jeremy).
 
 ## Look against real photos (C1), first score 2026-12-13
 
@@ -36,6 +36,12 @@ Progress since (each checked side by side with the photos):
   from the sky's own medium, far colour from slope and distance matched to the photos, and slope-driven valleys in
   the generator (v5). Still off: the ranges are rolling hills (steepest slopes about 26%) where real ranges are
   steep, gullied and grey (50 to 70%). Mountain-building at 1 to 20 km is R4/W3 work, before PG3.
+- Sky and colour (gap 5), 2026-12-13, decision 0012: the sky's radiance matched measured clear-sky colour
+  temperatures; the eye model gained chromatic adaptation to daylight, the Hunt effect and meter exposure (12.7%).
+  The pavement close-up now matches o41's mean colour and brightness; the sky is deeper blue. Pavement stones are
+  darker and greyer, about three quarters cover, with bare patches and stony bands (generator v6). Still off:
+  less contrast than o41 (grey spread 0.18 against 0.27: its stones are bigger with deeper shadows).
+- Performance: frame stalls after camera jumps fixed (tile workers serialised on a lock); jumps hold 60 fps.
 - Plants (gaps 1, 4): left as stand-ins. o13 shows creosote about as dense as ours, so no thinning.
 
 Light, shadows, the eye, sound and the measurement tools are physics-checked and should stand.

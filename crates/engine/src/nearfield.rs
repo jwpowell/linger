@@ -5,9 +5,9 @@
 //! ground carries on.
 //!
 //! Tiles are a pure function of the seed (I1). When a tile is needed is fixed by the frame
-//! counter, not by how fast the worker thread is: a tile asked for at frame f is shown at frame
-//! f + DELAY_FRAMES at the latest, and the frame waits for the worker if it is late. So live play
-//! and replay draw the same tiles on the same frames.
+//! counter, not by how fast the worker thread is: a tile asked for at frame f goes in on the first
+//! upload frame of its level from f + DELAY_FRAMES on, in request order, and the frame waits for
+//! the worker if it is late. So live play and replay draw the same tiles on the same frames.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -21,12 +21,15 @@ use crate::worldgen;
 
 pub const TILE_M: f64 = 2.0;
 
-/// One ring of tiles: quads per tile side, the distance it reaches, and how many slots it has.
+/// One ring of tiles: quads per tile side, the distance it reaches, how many slots it has, and
+/// its upload rate: up to `per_frame` tiles on every `every`-th frame.
 #[derive(Clone, Copy, Debug)]
 pub struct Level {
     pub n: usize,
     pub radius: f64,
     pub slots: usize,
+    pub per_frame: usize,
+    pub every: u64,
 }
 
 impl Level {
@@ -41,16 +44,14 @@ impl Level {
 /// they are smaller than a pixel or two; past it the coarse mesh's mean colour matches. A key's
 /// finest ready tile is the one drawn.
 pub const LEVELS: [Level; 3] = [
-    Level { n: 400, radius: 6.0, slots: 64 },
-    Level { n: 100, radius: 16.0, slots: 300 },
-    Level { n: 25, radius: 40.0, slots: 1500 },
+    Level { n: 400, radius: 6.0, slots: 64, per_frame: 1, every: 4 },
+    Level { n: 100, radius: 16.0, slots: 300, per_frame: 1, every: 2 },
+    Level { n: 25, radius: 40.0, slots: 1500, per_frame: 4, every: 1 },
 ];
-/// Vertices a level may upload per frame (at least one tile). Walking at 1.4 m/s needs about 4
-/// fine, 11 mid and 28 far tiles a second, so one fine, one mid and 29 far tiles a frame keep up
-/// with room to spare, while the two workers per level can always build them in time. A larger
-/// budget made frames wait on the workers for 75 ms after a jump (B1); the coarse ground covers
-/// the gap while a jumped-to view refills.
-const UPLOAD_VERTS: usize = 20_000;
+// Upload rates: walking at 1.4 m/s needs about 4 fine, 11 mid and 28 far tiles a second; the rates
+// above give 15, 30 and 240, and stay below what the workers can build, so a frame never waits on
+// them (B1). Faster rates made frames wait up to 100 ms after a jump; the coarser levels and the
+// 0.5 m ground cover the gap while a jumped-to view refills.
 /// Tiles are dropped only once they are this much further away (no flicker at the edge).
 const HYSTERESIS_M: f64 = 1.5;
 const DELAY_FRAMES: u64 = 20;
@@ -281,7 +282,7 @@ impl NearField {
         let (res_tx, res_rx) = unbounded();
         // The fine level's tiles take the longest to build; it gets more workers so a jump or the
         // first frames don't wait on them (B1).
-        let workers = if level.verts() > 100_000 { 8 } else { 2 };
+        let workers = if level.verts() > 100_000 { 12 } else { 3 };
         for k in 0..workers {
             let (rx, tx) = (job_rx.clone(), res_tx.clone());
             std::thread::Builder::new()
@@ -347,7 +348,7 @@ impl NearField {
         while let Ok((k, v)) = self.res_rx.try_recv() {
             self.done.insert(k, v);
         }
-        let per_frame = (UPLOAD_VERTS / self.level.verts()).max(1);
+        let per_frame = if frame.is_multiple_of(self.level.every) { self.level.per_frame } else { 0 };
         for _ in 0..per_frame {
             let next = self
                 .tiles
