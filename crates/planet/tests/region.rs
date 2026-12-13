@@ -134,7 +134,7 @@ fn region_is_pinned() {
     }
     assert_eq!(
         (format!("{:016x}", field.region.hash()), h.hex()),
-        ("fb45c18926139ec3".to_string(), "0d58567664b4527c".to_string()),
+        ("fb45c18926139ec3".to_string(), "4a3302fb64e0a664".to_string()),
         "band B, and band C with the stops, at 128²"
     );
 }

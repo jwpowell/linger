@@ -21,6 +21,9 @@ use crate::region::RegionInput;
 /// Gully octaves: wavelength (m) and share of the critical-slope cut it may take.
 const OCTAVES: [(f64, f64); 5] = [(128.0, 0.6), (64.0, 0.45), (32.0, 0.25), (16.0, 0.12), (8.0, 0.06)];
 
+/// Contributing area (m²) where band B's network becomes an active channel with banks.
+const CHANNEL_AREA: f64 = 2.0e5;
+
 /// Wash threads on loose ground: wavelength (m) and depth (m).
 const WASH: [(f64, f64); 3] = [(90.0, 1.2), (30.0, 0.5), (11.0, 0.2)];
 
@@ -150,6 +153,92 @@ impl RegionField {
 
     /// Band C at (x, z): the detail and what it knows about the point.
     pub fn surface(&self, x: f64, z: f64) -> Surface {
+        let mut s = self.surface_base(x, z);
+        let (cut, bed) = self.channel(x, z);
+        s.detail -= cut;
+        s.thread = s.thread.max(bed);
+        s.detail += self.microrelief(x, z, &s);
+        s
+    }
+
+    /// The active channel along band B's network (the spine): where band B carries more than
+    /// CHANNEL_AREA, a bed of width 3 sqrt(A / 1 km²) m (hydraulic geometry: width with the
+    /// square root of discharge), cut about 0.25 width^0.6 deep below the valley floor with banks at
+    /// 1:1.5, along the segments between band B's cell centres and their receivers, the query
+    /// point warped by up to 30 m so the line wanders as a wash does. Returns the depth cut and how
+    /// much of the point is on the bed (1 on it, 0 off).
+    fn channel(&self, x: f64, z: f64) -> (f64, f64) {
+        let r = &self.region;
+        let n = r.n as i64;
+        let seed = self.input.hash();
+        let wx = x + 30.0 * det::fbm3(seed, 0x4348_4e58, [x, 0.0, z], 1.0 / 260.0, 3);
+        let wz = z + 30.0 * det::fbm3(seed, 0x4348_4e5a, [x, 0.0, z], 1.0 / 260.0, 3);
+        let (ci, cj) = ((wx / r.cell).floor() as i64, (wz / r.cell).floor() as i64);
+        let centre = |k: usize| (((k as i64 % n) as f64 + 0.5) * r.cell, ((k as i64 / n) as f64 + 0.5) * r.cell);
+        let (mut cut, mut bed) = (0.0f64, 0.0f64);
+        for j in cj - 2..=cj + 2 {
+            for i in ci - 2..=ci + 2 {
+                if i < 0 || j < 0 || i >= n || j >= n {
+                    continue;
+                }
+                let k = (j * n + i) as usize;
+                let rk = r.receiver[k] as usize;
+                if rk == k || r.area[k] < CHANNEL_AREA || r.playa[k] || r.playa[rk] {
+                    continue;
+                }
+                let ((ax, az), (bx, bz)) = (centre(k), centre(rk));
+                let (dx, dz) = (bx - ax, bz - az);
+                let t = (((wx - ax) * dx + (wz - az) * dz) / (dx * dx + dz * dz)).clamp(0.0, 1.0);
+                let (px, pz) = (ax + dx * t - wx, az + dz * t - wz);
+                let dist = (px * px + pz * pz).sqrt();
+                let area = r.area[k] + (r.area[rk] - r.area[k]) * t;
+                let width = 3.0 * (area / 1.0e6).sqrt();
+                // About 0.25 width^0.6 (sqrt only, P4), at most 4 m.
+                let depth = (0.25 * width.sqrt() * (1.0 + 0.1 * width.sqrt().sqrt())).min(4.0);
+                // Fade in over the first doubling of area, so the channel head is not a step.
+                let head = smoothstep(CHANNEL_AREA, 2.0 * CHANNEL_AREA, area);
+                let half = 0.5 * width;
+                let bank = 1.5 * depth;
+                let on = 1.0 - smoothstep(half, half + bank, dist);
+                let c = depth * head * on;
+                if c > cut {
+                    cut = c;
+                }
+                bed = bed.max(head * (1.0 - smoothstep(half * 0.8, half, dist)));
+            }
+        }
+        (cut, bed)
+    }
+
+    /// Relief under band C's gullies, a few metres across: on alluvium, bars and swales stretched
+    /// down the slope (up to 0.4 m, finer and lower on old ground between threads); on rock,
+    /// knobs and hollows (up to 1.2 m) that roughen the slope the way joints and weathering do.
+    /// None on a playa (its floor is flat by how it forms).
+    fn microrelief(&self, x: f64, z: f64, s: &Surface) -> f64 {
+        let r = &self.region;
+        let n = r.n as i64;
+        let k = |a: i64, b: i64| (b.clamp(0, n - 1) * n + a.clamp(0, n - 1)) as usize;
+        let [playa, _, _] = self.spline(self.grid(x, z), |a, b| [if r.playa[k(a, b)] { 1.0 } else { 0.0 }, 0.0, 0.0]);
+        let open = 1.0 - smoothstep(0.2, 0.6, playa);
+        if open <= 0.0 {
+            return 0.0;
+        }
+        let seed = self.input.hash();
+        let (gx, gz) = self.gradient_b(x, z);
+        let g = (gx * gx + gz * gz).sqrt();
+        // Bars: low stripes running down the slope (blended from lattice points, so the frame
+        // turns with the slope without shearing far-off coordinates), broken by plain noise.
+        let (ux, uz) = if g > 1e-6 { (gx / g, gz / g) } else { (1.0, 0.0) };
+        let stripes = gullies(seed, 32, x, z, 14.0, ux, uz).0;
+        let bars = 0.6 * stripes + 0.4 * det::fbm3(seed, 0x4241_5253, [x, 0.0, z], 1.0 / 10.0, 2);
+        let bar_amp = 0.4 * (0.5 + 0.5 * s.thread);
+        let knobs = det::fbm3(seed, 0x4b4e_4f42, [x, 0.0, z], 1.0 / 16.0, 3);
+        let rock = 1.2 * smoothstep(0.15, 0.6, s.slope);
+        open * (s.wash * bar_amp * bars + (1.0 - s.wash) * rock * knobs)
+    }
+
+    /// Band C before the channel and the microrelief: gullies, wash threads and ledges.
+    fn surface_base(&self, x: f64, z: f64) -> Surface {
         // Per-cell controls, blended by the B-spline so no cell edge or corner shows: the critical slope of what
         // is at the surface, how much of the full cut it allows (loose cover takes shallow rills,
         // bare rock the full gullies, a playa or a channel floor none).

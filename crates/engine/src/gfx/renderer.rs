@@ -15,7 +15,8 @@ use super::mesh::{self, Mesh, Vertex};
 use crate::worldgen::{self, Kind};
 
 pub const FRAMES_IN_FLIGHT: usize = 2;
-pub const MAX_INSTANCES: usize = 8192;
+/// Room for a generated region's stones around the start and its stops (tens of thousands).
+pub const MAX_INSTANCES: usize = 65536;
 /// Cells in the surface-water window the shaders read (engine::WATER_N squared).
 const WATER_CELLS: usize = crate::engine::WATER_N * crate::engine::WATER_N;
 pub const MAX_LIGHTS: usize = 256;

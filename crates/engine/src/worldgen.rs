@@ -248,6 +248,49 @@ pub enum Kind {
 
 pub const ROCK_VARIANTS: u32 = 4;
 
+/// Stones from band C's one rule (W6), around where the player starts and around each suggested
+/// stop: everything 5 cm across and up within 30 m. Plants wait for band D (W7). A stone's id is
+/// its place, so the same stone keeps its name whichever stop placed it.
+fn region_stones(seed: u64, rw: &RegionWorld) -> Vec<BaseObject> {
+    const R: f64 = 30.0;
+    let mut centres = vec![[0.0, 0.0]];
+    centres.extend(rw.stops.iter().map(|s| [s.x, s.z]));
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    let mut counts = Vec::new();
+    for c in centres {
+        counts.push(out.len());
+        let (x0, z0) = (rw.origin[0] + c[0], rw.origin[1] + c[1]);
+        for st in rw.field.stones(x0 - R, z0 - R, x0 + R, z0 + R) {
+            let (dx, dz) = (st.x - x0, st.z - z0);
+            if st.radius < 0.025 || dx * dx + dz * dz > R * R {
+                continue;
+            }
+            let key = ((st.x * 100.0).round() as i64, (st.z * 100.0).round() as i64);
+            if !seen.insert(key) {
+                continue;
+            }
+            let h = linger_planet::det::hash(seed, 0x5253_544e, key.0, key.1, 0, 0);
+            let (x, z) = (st.x - rw.origin[0], st.z - rw.origin[1]);
+            let d = 2.0 * st.radius;
+            out.push(BaseObject {
+                id: format!("stone-{}-{}", key.0, key.1),
+                kind: Kind::Rock,
+                variant: (h % ROCK_VARIANTS as u64) as u32,
+                material: if (h >> 8).is_multiple_of(3) { MAT_BASALT } else { MAT_SANDSTONE },
+                // A fifth sunk, as the wash's stones sit.
+                pos: DVec3::new(x, crate::nearfield::base_height(seed, x, z) - 0.2 * d, z),
+                yaw: linger_planet::det::unit(h >> 3) * std::f64::consts::TAU,
+                scale: d,
+            });
+        }
+    }
+    counts.push(out.len());
+    let per: Vec<usize> = counts.windows(2).map(|w| w[1] - w[0]).collect();
+    log::info!("region stones: {} near the start and the stops ({per:?})", out.len());
+    out
+}
+
 #[derive(Clone, Debug)]
 pub struct BaseObject {
     pub id: String,
@@ -262,9 +305,8 @@ pub struct BaseObject {
 /// Base objects placed by the wash dressing (W2). Identity derives from the placement's index
 /// within its kind, so a record always names the same stone.
 pub fn base_objects(seed: u64) -> Vec<BaseObject> {
-    // The region has no stones or plants until band D places them from its fields (W7).
-    if region(seed).is_some() {
-        return Vec::new();
+    if let Some(rw) = region(seed) {
+        return region_stones(seed, rw);
     }
     let w = &world(seed).wash;
     let mut count = [0usize; 4];
