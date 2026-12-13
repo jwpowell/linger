@@ -42,6 +42,9 @@ impl Mesh {
 
 /// The generated ground patch around the site, one vertex per sample.
 pub fn ground(seed: u64) -> Mesh {
+    if let Some(r) = worldgen::region(seed) {
+        return region_grid(r, REGION_NEAR_STEP, REGION_NEAR_HALF, 0.0, 0.15);
+    }
     // The dressed ground (W2), the same heights the player walks on.
     let p = &worldgen::world(seed).ground;
     let n = p.n as i64;
@@ -89,6 +92,13 @@ pub fn ground(seed: u64) -> Mesh {
 /// faces, shrub-covered alluvium on the fans (colours read off the reference photos,
 /// docs/references/desert-wash.md).
 pub fn far(seed: u64) -> Mesh {
+    if let Some(r) = worldgen::region(seed) {
+        // The whole region at band B's spacing, under the near ring and leaving out what it covers.
+        let step = r.field.region.cell;
+        let b = r.bounds();
+        let half = (-b[0]).max(-b[1]).max(b[2]).max(b[3]);
+        return region_grid(r, step, (half / step).ceil() * step, REGION_NEAR_HALF - step, 4.0);
+    }
     let w = worldgen::world(seed);
     let a = w.planet.patch(241, 50.0);
     let b = w.planet.patch(257, 400.0);
@@ -154,6 +164,54 @@ pub fn far(seed: u64) -> Mesh {
                 let (b, c, d) = (a + 1, a + n, a + n + 1);
                 m.indices.extend_from_slice(&[a, c, b, b, c, d]);
             }
+        }
+    }
+    m
+}
+
+/// The region's near ground ring (W6): 2 m spacing out to a kilometre square around the start,
+/// under the near-field tiles.
+const REGION_NEAR_STEP: f64 = 2.0;
+const REGION_NEAR_HALF: f64 = 512.0;
+
+/// A square grid of the region's ground around the site origin, `step` apart out to `half`, lowered
+/// by `drop` (so a finer surface is the one a ray meets) and by the planet's curvature, leaving out
+/// quads inside `hole`, tinted by the handed-down fields (the form view's flat tints).
+fn region_grid(r: &worldgen::RegionWorld, step: f64, half: f64, hole: f64, drop: f64) -> Mesh {
+    const R_EARTH: f64 = 6.371e6;
+    let n = (2.0 * half / step).round() as i64 + 1;
+    let b = r.bounds();
+    let pos = |i: i64| -half + i as f64 * step;
+    let h = |i: i64, j: i64| {
+        let (x, z) = (pos(i).clamp(b[0], b[2]), pos(j).clamp(b[1], b[3]));
+        r.height(x, z) - drop - (x * x + z * z) / (2.0 * R_EARTH)
+    };
+    let mut m = Mesh::default();
+    for j in 0..n {
+        for i in 0..n {
+            let (x, z) = (pos(i), pos(j));
+            let nrm = Vec3::new(
+                ((h(i - 1, j) - h(i + 1, j)) / (2.0 * step)) as f32,
+                1.0,
+                ((h(i, j - 1) - h(i, j + 1)) / (2.0 * step)) as f32,
+            )
+            .normalize();
+            let v = m.push(Vec3::new(x as f32, h(i, j) as f32, z as f32), nrm);
+            let f = r.fields(x.clamp(b[0], b[2]), z.clamp(b[1], b[3]));
+            let c = r.field.tint(&f).map(|v| v as f32);
+            m.vertices[v as usize].pos[3] = crate::nearfield::pack_albedo(c);
+        }
+    }
+    let n = n as u32;
+    for j in 0..n - 1 {
+        for i in 0..n - 1 {
+            let inside = |a: u32| pos(a as i64).abs() < hole;
+            if inside(i) && inside(i + 1) && inside(j) && inside(j + 1) {
+                continue;
+            }
+            let a = j * n + i;
+            let (bb, c, d) = (a + 1, a + n, a + n + 1);
+            m.indices.extend_from_slice(&[a, c, bb, bb, c, d]);
         }
     }
     m

@@ -1,0 +1,124 @@
+{
+ "name": "Tilted range, fans and a dry lake (hot desert)",
+ "size_m": 30720,
+ "base_level_m": 600,
+ "blocks": [
+  {
+   "fault": [
+    [
+     6000,
+     1500
+    ],
+    [
+     6000,
+     29000
+    ]
+   ],
+   "side": 1,
+   "rate_m_yr": 0.0006,
+   "width_m": 13000,
+   "hanging_rate_m_yr": 0,
+   "hanging_width_m": 1,
+   "taper_m": 6000
+  },
+  {
+   "fault": [
+    [
+     28500,
+     29000
+    ],
+    [
+     28500,
+     1500
+    ]
+   ],
+   "side": 1,
+   "rate_m_yr": 0.0002,
+   "width_m": 3000,
+   "hanging_rate_m_yr": -0.0003,
+   "hanging_width_m": 12000,
+   "taper_m": 5000
+  }
+ ],
+ "rock": {
+  "top_m": 610,
+  "dip_toward": [
+   1,
+   0
+  ],
+  "dip_slope": 0.05,
+  "layers": [
+   {
+    "name": "limestone",
+    "thickness_m": 150,
+    "erodibility": 4e-06,
+    "critical_slope": 1.05,
+    "joint_spacing_m": 1.5,
+    "tint": [
+     0.62,
+     0.6,
+     0.55
+    ]
+   },
+   {
+    "name": "shale",
+    "thickness_m": 300,
+    "erodibility": 2e-05,
+    "critical_slope": 0.6,
+    "joint_spacing_m": 0.1,
+    "tint": [
+     0.45,
+     0.4,
+     0.38
+    ]
+   },
+   {
+    "name": "sandstone",
+    "thickness_m": 200,
+    "erodibility": 6e-06,
+    "critical_slope": 0.9,
+    "joint_spacing_m": 0.8,
+    "tint": [
+     0.6,
+     0.45,
+     0.35
+    ]
+   }
+  ],
+  "basement": {
+   "name": "granite",
+   "thickness_m": 0,
+   "erodibility": 3e-06,
+   "critical_slope": 1.0,
+   "joint_spacing_m": 2.0,
+   "tint": [
+    0.55,
+    0.52,
+    0.5
+   ]
+  }
+ },
+ "climate": {
+  "rain_mm_yr": 150,
+  "reference_rain_mm_yr": 300,
+  "wind_toward": [
+   0.6,
+   0.8
+  ],
+  "wind_m_s": 4,
+  "evaporation_mm_yr": 2000,
+  "runoff_ratio": 0.1
+ },
+ "duration_yr": 3000000,
+ "step_yr": 10000,
+ "sediment": {
+  "erodibility": 5e-06,
+  "deposition": 2.0,
+  "critical_slope": 0.7,
+  "fines": 0.25
+ },
+ "open_edges": [
+  "west"
+ ],
+ "diffusivity_m2_yr": 0.005
+}

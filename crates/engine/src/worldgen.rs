@@ -111,7 +111,122 @@ pub fn unit(h: u64) -> f64 {
 
 /// Ground height in metres at a local position (x east, z south), from the generated patch.
 pub fn ground_height(seed: u64, x: f64, z: f64) -> f64 {
+    if let Some(r) = region(seed) {
+        return r.height(x, z);
+    }
     world(seed).ground.height(x, z)
+}
+
+/// The hand-set region W6 generates from (regions/*.json), built into the binary; LINGER_REGION
+/// names another file, or "none" for the older single-site world.
+const DEFAULT_REGION: &str = include_str!("../../../regions/mojave-block.json");
+/// Band B's grid for the region: cells per side.
+pub const REGION_N: usize = 512;
+
+static REGION_MODE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Generate the world as a region (W6). The game turns it on at start; unit tests of the older
+/// single-site generator leave it off.
+pub fn set_region_mode(on: bool) {
+    REGION_MODE.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The region around the player (W6): band B's solve, read through band C, in the site frame. The
+/// site's origin is a point on the alluvium near the region's middle (where the player starts) and
+/// heights are relative to the ground there.
+pub struct RegionWorld {
+    pub field: linger_planet::band_c::RegionField,
+    /// Region coordinates of the site frame's origin, and the ground's elevation there (m).
+    pub origin: [f64; 2],
+    pub y0: f64,
+}
+
+impl RegionWorld {
+    pub fn height(&self, x: f64, z: f64) -> f64 {
+        self.field.height(self.origin[0] + x, self.origin[1] + z) - self.y0
+    }
+
+    pub fn fields(&self, x: f64, z: f64) -> linger_planet::band_c::Fields {
+        self.field.fields(self.origin[0] + x, self.origin[1] + z)
+    }
+
+    /// The region's extent in the site frame: (west, north, east, south) (m).
+    pub fn bounds(&self) -> [f64; 4] {
+        let s = self.field.size_m();
+        [-self.origin[0], -self.origin[1], s - self.origin[0], s - self.origin[1]]
+    }
+}
+
+/// The region for a seed, solved once (or read from `cache/`) and shared; None when region mode
+/// is off.
+pub fn region(seed: u64) -> Option<&'static RegionWorld> {
+    if !REGION_MODE.load(std::sync::atomic::Ordering::Relaxed) {
+        return None;
+    }
+    thread_local! {
+        static LAST: std::cell::Cell<Option<(u64, Option<&'static RegionWorld>)>> = const { std::cell::Cell::new(None) };
+    }
+    if let Some((s, r)) = LAST.with(|c| c.get())
+        && s == seed
+    {
+        return r;
+    }
+    static REGIONS: OnceLock<Mutex<HashMap<u64, Option<&'static RegionWorld>>>> = OnceLock::new();
+    let r = *REGIONS.get_or_init(Default::default).lock().unwrap().entry(seed).or_insert_with(|| build_region(seed));
+    LAST.with(|c| c.set(Some((seed, r))));
+    r
+}
+
+fn build_region(seed: u64) -> Option<&'static RegionWorld> {
+    use linger_planet::band_b::Region;
+    use linger_planet::region::RegionInput;
+    let text = match std::env::var("LINGER_REGION") {
+        Ok(v) if v == "none" => return None,
+        Ok(path) => std::fs::read_to_string(&path).map_err(|e| log::error!("region file {path}: {e}")).ok()?,
+        Err(_) => DEFAULT_REGION.to_string(),
+    };
+    let input = RegionInput::from_json(&text).map_err(|e| log::error!("region file: {e}")).ok()?;
+    let t = std::time::Instant::now();
+    let path = format!("cache/region-{:016x}-{seed}-{REGION_N}.bin", input.hash());
+    let region = match std::fs::read(&path).ok().and_then(|b| Region::from_bytes(&b)) {
+        Some(r) => r,
+        None => {
+            log::info!("solving region '{}' at {REGION_N}² (once; kept in {path})", input.name);
+            let r = Region::solve(&input, seed, REGION_N);
+            let _ = std::fs::create_dir_all("cache");
+            if let Err(e) = std::fs::write(&path, r.to_bytes()) {
+                log::warn!("region cache {path}: {e}");
+            }
+            r
+        }
+    };
+    let field = linger_planet::band_c::RegionField::new(input, region);
+    // Start on a fan near the middle: loose cover, off the playa, in the lower third of the
+    // region's relief (so not a valley floor up in the range), nearest the middle.
+    let r = &field.region;
+    let mid = r.n as f64 * 0.5;
+    let (lo, hi) = r.z.iter().fold((f64::MAX, f64::MIN), |a, &v| (a.0.min(v), a.1.max(v)));
+    let k = (0..r.n * r.n)
+        .filter(|&k| r.loose[k] > 2.0 && !r.playa[k] && r.z[k] < lo + 0.3 * (hi - lo))
+        .min_by(|&a, &b| {
+            let d = |k: usize| ((k % r.n) as f64 - mid).powi(2) + ((k / r.n) as f64 - mid).powi(2);
+            d(a).total_cmp(&d(b)).then(a.cmp(&b))
+        })
+        .unwrap_or(r.n * r.n / 2 + r.n / 2);
+    let origin = [((k % r.n) as f64 + 0.5) * r.cell, ((k / r.n) as f64 + 0.5) * r.cell];
+    let y0 = field.height(origin[0], origin[1]);
+    log::info!(
+        "region '{}': {:.1} km across, {:.0} to {:.0} m, ready in {:.1} s; the player starts at ({:.0}, {:.0}) m, {:.0} m up",
+        field.input.name,
+        field.size_m() / 1000.0,
+        r.z.iter().cloned().fold(f64::MAX, f64::min),
+        r.z.iter().cloned().fold(f64::MIN, f64::max),
+        t.elapsed().as_secs_f64(),
+        origin[0],
+        origin[1],
+        y0
+    );
+    Some(Box::leak(Box::new(RegionWorld { field, origin, y0 })))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -140,6 +255,10 @@ pub struct BaseObject {
 /// Base objects placed by the wash dressing (W2). Identity derives from the placement's index
 /// within its kind, so a record always names the same stone.
 pub fn base_objects(seed: u64) -> Vec<BaseObject> {
+    // The region has no stones or plants until band D places them from its fields (W7).
+    if region(seed).is_some() {
+        return Vec::new();
+    }
     let w = &world(seed).wash;
     let mut count = [0usize; 4];
     let mut out = Vec::with_capacity(w.placements.len());

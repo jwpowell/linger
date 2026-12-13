@@ -6,11 +6,14 @@
 //! pinned hashes in the tests and in CI on two CPU architectures check it.
 
 pub mod astro;
+pub mod band_b;
+pub mod band_c;
 pub mod cascade;
 pub mod cube;
 pub mod det;
 pub mod global;
 pub mod micro;
+pub mod region;
 pub mod site;
 pub mod wash;
 

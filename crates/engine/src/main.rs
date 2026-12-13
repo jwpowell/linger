@@ -144,6 +144,8 @@ fn start_script(e: &mut Engine, path: &Option<PathBuf>) {
 fn main() -> Result<()> {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     let args = parse_args()?;
+    // W6: the world is a generated region (LINGER_REGION=none for the older single site).
+    worldgen::set_region_mode(true);
     if args.headless || args.replay.is_some() {
         run_headless(args)
     } else {

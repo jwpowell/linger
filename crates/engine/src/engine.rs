@@ -106,9 +106,9 @@ impl RenderParams {
                 "render.view_mode",
                 "S9",
                 PValue::I32(0),
-                (0.0, 3.0),
+                (0.0, 4.0),
                 "",
-                "0 final, 1 normals, 2 depth, 3 false-colour luminance",
+                "0 final, 1 normals, 2 depth, 3 false-colour luminance, 4 form (T6: clay, sun shadows)",
             ),
             exposure_bias: p.register(
                 "eye.exposure_bias_ev",
@@ -1195,6 +1195,11 @@ impl Engine {
         for nf in &mut self.nearfield {
             let rest = nf.patch(self.seed, &view, &dirty, &keys);
             nf.ground_changed(frame, &view, &rest);
+        }
+        // The region's near ring is not the site patch's grid; digs deeper than its 15 cm drop show
+        // it until R4 streams the ground (W6 may regress G1 meanwhile).
+        if crate::worldgen::region(self.seed).is_some() {
+            return;
         }
         // Coarse mesh: every quad must lie under the fine surface, so each vertex drops by the
         // most any cell in its four quads needs (bilinear weights sum to one).

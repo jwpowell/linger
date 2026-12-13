@@ -105,6 +105,10 @@ pub struct NearField {
 
 /// Height of the coarse ground mesh (the planar triangles mesh::ground builds) at a point.
 pub(crate) fn coarse_plane(seed: u64, x: f64, z: f64) -> f64 {
+    if let Some(r) = worldgen::region(seed) {
+        // The region's near ring lies 15 cm under the ground (mesh::region_grid).
+        return r.height(x, z) - 0.15;
+    }
     let w = worldgen::world(seed);
     tri(w, &w.coarse, x, z)
 }
@@ -114,6 +118,9 @@ pub(crate) fn coarse_plane(seed: u64, x: f64, z: f64) -> f64 {
 /// so a bank steeper than the 0.5 m samples can hold keeps its straight edge instead of a
 /// sawtooth of facets. The coarse mesh lies under it (coarse_heights).
 pub(crate) fn base_height(seed: u64, x: f64, z: f64) -> f64 {
+    if let Some(r) = worldgen::region(seed) {
+        return r.height(x, z);
+    }
     let w = worldgen::world(seed);
     let fan = tri(w, &w.patch.heights, x, z);
     let g = &w.ground;
@@ -323,6 +330,9 @@ impl BaseGrid {
     /// fixed, so a patch gives exactly the values a rebuild would.
     fn new(seed: u64, key: Key, (x0, z0): (f64, f64), (x1, z1): (f64, f64)) -> BaseGrid {
         let (tx, tz) = (key.0 as f64 * TILE_M, key.1 as f64 * TILE_M);
+        if worldgen::region(seed).is_some() {
+            return BaseGrid { seed, i0: 0, j0: 0, nx: 0, nz: 0, h: Vec::new() };
+        }
         let w = worldgen::world(seed);
         let g = &w.ground;
         let (m, half) = (g.n - 1, g.half_extent());
@@ -487,6 +497,9 @@ fn box_samples(n_quads: usize) -> usize {
 /// row by row: the same values tile_vertices gives there (every vertex depends only on the ground
 /// around it), so a small change can be patched into a drawn tile without rebuilding it.
 pub fn tile_vertices_rect(seed: u64, key: Key, n_quads: usize, view: &GroundView, r: [usize; 4]) -> Vec<Vertex> {
+    if let Some(rw) = worldgen::region(seed) {
+        return region_tile(seed, rw, key, n_quads, view, r);
+    }
     let w = worldgen::world(seed);
     let micro = Micro::new(seed, PREVAILING_TOWARD, &w.wash);
     let (x0, z0) = (key.0 as f64 * TILE_M, key.1 as f64 * TILE_M);
@@ -591,6 +604,61 @@ pub fn tile_vertices_rect(seed: u64, key: Key, n_quads: usize, view: &GroundView
                 pos: [(vi as f64 * step) as f32, h[b * mx + a] as f32, (vj as f64 * step) as f32, col[j * nx + i]],
                 // w: signed distance to a clast outline (the tile instance is drawn in edge mode).
                 nrm: [(dx / len) as f32, (1.0 / len) as f32, (dz / len) as f32, edge[j * nx + i]],
+            });
+        }
+    }
+    out
+}
+
+/// A near-field tile over the region (W6): band C's ground and the flat tint of its fields, plus
+/// what the player changed. No stones or grains until band D derives them from the fields (W7).
+fn region_tile(
+    seed: u64,
+    rw: &worldgen::RegionWorld,
+    key: Key,
+    n_quads: usize,
+    view: &GroundView,
+    r: [usize; 4],
+) -> Vec<Vertex> {
+    let (x0, z0) = (key.0 as f64 * TILE_M, key.1 as f64 * TILE_M);
+    let step = TILE_M / n_quads as f64;
+    let (ri, rj) = (r[0], r[2]);
+    let (nx, nz) = (r[1] - r[0] + 1, r[3] - r[2] + 1);
+    let (mx, mz) = (nx + 2, nz + 2);
+    let mut h = vec![0.0f64; mx * mz];
+    let mut col = vec![0.0f32; nx * nz];
+    for j in 0..mz {
+        for i in 0..mx {
+            let (x, z) = (x0 + ((ri + i) as f64 - 1.0) * step, z0 + ((rj + j) as f64 - 1.0) * step);
+            let mut y = rw.height(x, z);
+            let inner = (1..=nx).contains(&i) && (1..=nz).contains(&j);
+            let mut c = if inner { rw.field.tint(&rw.fields(x, z)).map(|v| v as f32) } else { [0.0; 3] };
+            if let Some((offset, dc, w)) = edited(view, seed, x, z) {
+                y += offset;
+                let k = w as f32;
+                c = [0, 1, 2].map(|q| c[q] * (1.0 - k) + dc[q] * k);
+            }
+            h[j * mx + i] = y + LIFT_M;
+            if inner {
+                col[(j - 1) * nx + (i - 1)] = pack_albedo(c);
+            }
+        }
+    }
+    let mut out = Vec::with_capacity(nx * nz);
+    for j in 0..nz {
+        for i in 0..nx {
+            let (a, b) = (i + 1, j + 1);
+            let dx = (h[b * mx + a - 1] - h[b * mx + a + 1]) / (2.0 * step);
+            let dz = (h[(b - 1) * mx + a] - h[(b + 1) * mx + a]) / (2.0 * step);
+            let len = (dx * dx + 1.0 + dz * dz).sqrt();
+            out.push(Vertex {
+                pos: [
+                    ((ri + i) as f64 * step) as f32,
+                    h[b * mx + a] as f32,
+                    ((rj + j) as f64 * step) as f32,
+                    col[j * nx + i],
+                ],
+                nrm: [(dx / len) as f32, (1.0 / len) as f32, (dz / len) as f32, 0.05],
             });
         }
     }
