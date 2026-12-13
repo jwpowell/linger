@@ -184,3 +184,23 @@ vec3 cloud_view(vec3 d, float jit, vec3 sky_clear, out float T) {
     glow *= exp(-tl) + (1.0 - exp(-0.1 * tl)) / (1.0 + 0.1125 * tl);
     return ta * L + (1.0 - T) * glow;
 }
+
+// Radiance of the rain haze: drops scatter the light that reaches them from the whole sky under
+// the deck, so the haze takes the mean of the sky (with the deck) over the upper hemisphere,
+// cosine weighted, not the sky behind it. Sampling the horizon behind each pixel drew the deck's
+// gaps into the haze as blue streaks (PG2 note).
+vec3 rain_haze_radiance() {
+    vec3 s = vec3(0);
+    float wsum = 0.0;
+    for (int j = 0; j < 3; j++) {
+        float el = radians(8.0 + 27.0 * float(j));
+        for (int i = 0; i < 8; i++) {
+            float az = 2.0 * PI * (float(i) + 0.5 * float(j)) / 8.0;
+            vec3 d = vec3(cos(el) * cos(az), sin(el), cos(el) * sin(az));
+            float w = sin(el) * cos(el);
+            s += w * lut_sv(sv_uv(d)).rgb;
+            wsum += w;
+        }
+    }
+    return s / wsum;
+}

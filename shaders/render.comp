@@ -81,7 +81,7 @@ void main() {
         float sr = rain_sigma(vec3(0.0, 0.01, 0.0));
         if (sr > 0.0) {
             float tr = exp(-sr * tv * 1e-3);
-            L = L * tr + sky_radiance(normalize(vec3(dir.x, 0.08, dir.z))) * (1.0 - tr);
+            L = L * tr + rain_haze_radiance() * (1.0 - tr);
         }
         depth = tv;
     } else {
@@ -101,7 +101,7 @@ void main() {
                 float cover, base, top;
                 front_profile(front_s(vec2(0.0)), cover, base, top);
                 float tr = exp(-sr * min(base / max(dir.y, 1e-3), 15.0));
-                L = L * tr + sky_radiance(normalize(vec3(dir.x, 0.08, dir.z))) * (1.0 - tr);
+                L = L * tr + rain_haze_radiance() * (1.0 - tr);
             }
         } else {
             L = sky_radiance(dir) + discs_radiance(dir) + stars_radiance(dir, F.stars_info.y);

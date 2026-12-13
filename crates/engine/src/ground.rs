@@ -459,8 +459,13 @@ impl<B: Base> Ground<B> {
     /// rectangle [x0, x1) × [z0, z1), take `cut` metres off the top, then lay `sand` and `silt`
     /// metres of waterlaid grains: loose and saturated.
     pub fn water_work(&mut self, (x0, z0): (f64, f64), (x1, z1): (f64, f64), cut: f32, sand: f32, silt: f32) {
-        let (i0, j0) = (((x0 / CELL) - 0.5).ceil() as i32, ((z0 / CELL) - 0.5).ceil() as i32);
-        let (i1, j1) = (((x1 / CELL) - 0.5).ceil() as i32, ((z1 / CELL) - 0.5).ceil() as i32);
+        // Cells whose centre lies in [x0, x1). Every 10 cm a centre falls exactly on a 5 cm water
+        // cell's edge, where x1 of one and x0 of the next round differently: those cells took
+        // the water's work twice or never, a grid of ridges and grooves (PG2 note). Snapping
+        // both ends the same way gives each cell to exactly one water cell.
+        let first = |v: f64| ((v / CELL) - 0.5 - 1e-6).ceil() as i32;
+        let (i0, j0) = (first(x0), first(z0));
+        let (i1, j1) = (first(x1), first(z1));
         for j in j0..j1 {
             for i in i0..i1 {
                 let col = self.col_mut((i, j));
@@ -813,6 +818,23 @@ mod tests {
         assert!(g.is_settled(), "still moving after {sweeps} sweeps");
         let n = g.touched().count();
         assert!(n < 400, "{n} cells touched");
+    }
+
+    #[test]
+    fn water_work_over_adjacent_water_cells_touches_each_cell_once() {
+        // 5 cm water cells handing 1 cm of sand each to 2 cm ground cells, as the engine does.
+        let mut g = Ground::new(Flat(Mat::Sand, 0.0));
+        let wc = 0.05;
+        for k in -40..40 {
+            for l in -4..4 {
+                let lo = (k as f64 * wc, l as f64 * wc);
+                g.water_work(lo, (lo.0 + wc, lo.1 + wc), 0.0, 0.01, 0.0);
+            }
+        }
+        for i in -90..90 {
+            let h = g.height((i, 0));
+            assert!((h - 0.01).abs() < 1e-5, "cell {i} raised {h}");
+        }
     }
 
     #[test]
