@@ -82,6 +82,9 @@ pub struct RegionField {
     /// Distance to the nearest bare rock per band B cell (m): how far a grain has travelled, and
     /// so how much it has worn and sorted (downstream fining).
     from_rock: Vec<f64>,
+    /// `input.hash()`, kept: band C seeds every sample with it, and hashing the whole input file
+    /// per sample was 3% of the game's CPU (PG-G profile, 2026-12-13).
+    seed: u64,
 }
 
 /// Uniform cubic B-spline weights for a fraction t in [0, 1): C2 and approximating, so a channel
@@ -133,7 +136,7 @@ impl RegionField {
                 }
             }
         }
-        RegionField { input, region, from_rock }
+        RegionField { seed: input.hash(), input, region, from_rock }
     }
 
     /// Band B's own surface at (x, z), without band C's detail.
@@ -170,7 +173,7 @@ impl RegionField {
     fn channel(&self, x: f64, z: f64) -> (f64, f64) {
         let r = &self.region;
         let n = r.n as i64;
-        let seed = self.input.hash();
+        let seed = self.seed;
         let wx = x + 30.0 * det::fbm3(seed, 0x4348_4e58, [x, 0.0, z], 1.0 / 260.0, 3);
         let wz = z + 30.0 * det::fbm3(seed, 0x4348_4e5a, [x, 0.0, z], 1.0 / 260.0, 3);
         let (ci, cj) = ((wx / r.cell).floor() as i64, (wz / r.cell).floor() as i64);
@@ -223,7 +226,7 @@ impl RegionField {
         if open <= 0.0 {
             return 0.0;
         }
-        let seed = self.input.hash();
+        let seed = self.seed;
         let (gx, gz) = self.gradient_b(x, z);
         let g = (gx * gx + gz * gz).sqrt();
         // Bars: low stripes running down the slope (blended from lattice points, so the frame
@@ -271,7 +274,7 @@ impl RegionField {
         if cover <= 0.0 && wash <= 0.0 {
             return out;
         }
-        let seed = self.input.hash();
+        let seed = self.seed;
         let mut d = 0.0;
         // Alluvium: shallow threads with flat floors and low steep banks, running down the fan or
         // the valley floor and splitting and rejoining as the lattice points hand over. A floor
@@ -350,7 +353,7 @@ impl RegionField {
     /// A pure function of the region and the cell, so overlapping queries agree.
     pub fn stones(&self, x0: f64, z0: f64, x1: f64, z1: f64) -> Vec<Stone> {
         const C: f64 = 0.5;
-        let seed = self.input.hash();
+        let seed = self.seed;
         let mut out = Vec::new();
         for j in (z0 / C).floor() as i64..(z1 / C).ceil() as i64 {
             for i in (x0 / C).floor() as i64..(x1 / C).ceil() as i64 {
@@ -410,7 +413,7 @@ impl RegionField {
         let t = t0 + 0.12 * det::sin_turn(0.37 * t0) + 0.08 * det::sin_turn(0.83 * t0 + 0.3);
         let bed = t.floor();
         // Three packages in five are hard enough to stand as a cliff, each to its own degree.
-        let hb = det::hash(self.input.hash(), 0x4c45_4447, bed as i64, 0, 0, 0);
+        let hb = det::hash(self.seed, 0x4c45_4447, bed as i64, 0, 0, 0);
         let hard = det::unit(hb);
         if hard < 0.4 {
             return 0.0;
