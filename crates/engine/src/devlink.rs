@@ -826,11 +826,19 @@ impl Engine {
                 json!({"sources": self.water.len(), "heard": self.params.i32(self.ap.bench) != 0})
             }
             "place.why" => {
-                let w = crate::worldgen::world(self.seed);
                 let (x, z) = match p.get("pos").and_then(|v| v.as_array()) {
                     Some(a) if a.len() >= 2 => (a[0].as_f64().unwrap_or(0.0), a[a.len() - 1].as_f64().unwrap_or(0.0)),
                     _ => (self.camera.pos[0], self.camera.pos[2]),
                 };
+                if let Some(rw) = crate::worldgen::region(self.seed) {
+                    let (rx, rz) = (rw.origin[0] + x, rw.origin[1] + z);
+                    let f = rw.field.fields(rx, rz);
+                    let g = rw.field.grain(rx, rz);
+                    return Ok(json!({"pos": [x, z], "region": rw.field.input.name, "why": rw.field.why(rx, rz),
+                        "loose_m": round2(f.loose), "area_m2": f.area.round(), "playa": f.playa,
+                        "d50_m": round2(g.d50_m), "stone_cover": round2(g.cover)}));
+                }
+                let w = crate::worldgen::world(self.seed);
                 let r = f64_at(p, "radius").unwrap_or(3.0);
                 let i = crate::worldgen::surface_index(self.seed, x, z);
                 let wash = &w.wash;

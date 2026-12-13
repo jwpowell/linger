@@ -37,7 +37,10 @@ void main() {
         vec3 p = dir * t;
         float y = dot(albedo, LUMA);
         vec3 clay = mix(vec3(0.34), 0.34 * albedo / max(y, 1e-3), 0.4);
-        clay = clamp(clay, 0.05, 0.9);
+        // A field tint (view 4.5) shows the ramp's colour: it is written as display values, so
+        // square it to linear (near sRGB) and keep it under the clay's exposure.
+        if (fract(F.view.x) > 0.25) clay = 0.7 * albedo * albedo;
+        clay = clamp(clay, 0.01, 0.9);
         vec3 sd = F.sun_dir.xyz;
         sd = normalize(vec3(sd.x, max(sd.y, 0.08), sd.z));
         vec3 o = p + n * 2e-3;

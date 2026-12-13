@@ -863,6 +863,13 @@ impl NearField {
         }
     }
 
+    /// Rebuild every tile (the form view's field tint changed).
+    pub fn rebuild_all(&mut self, frame: u64) {
+        let keys: BTreeSet<Key> = self.tiles.keys().copied().collect();
+        let view = self.view.clone();
+        self.ground_changed(frame, &view, &keys);
+    }
+
     /// The layered ground changed under `keys` (G1): rebuild those tiles with the new view.
     /// Decided by the frame counter like every other request, so replays match.
     pub fn ground_changed(&mut self, frame: u64, view: &GroundView, keys: &BTreeSet<Key>) {

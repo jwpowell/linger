@@ -154,7 +154,8 @@ pub const HELP: &[&str] = &[
     "F (or click while looking)  spade: dig where you look, F again throws the load     R  rain on/off",
     "G  a flood's tail comes down the wash (it dwindles over the next hour); G again stops it",
     "E  hands: lift a stone you look at (E again sets it down where you look); too heavy, and you shove it",
-    "V  switches between the realistic view and the clay form view (T6)",
+    "V  switches between the realistic view and the clay form view (T6)     B  tints the form view with the next field",
+    "I  why is this here: what made the ground you look at",
     "C  a storm front comes in from upwind (half an hour away; ] moves the clock on); C again clears it",
     "1-9  scenarios, or in a generated region its stops (below)     L  lamp     N  write a note     H  hide this help",
 ];
@@ -224,6 +225,10 @@ pub struct Hud {
     pub status: Vec<String>,
     /// The scenarios' names, in key order (scenarios()).
     pub scenarios: Vec<String>,
+    /// The "why is this here" readout is on (I), and its lines for the ground the player looks at,
+    /// which the game keeps current.
+    pub why_on: bool,
+    pub why: Vec<String>,
 }
 
 const TOAST_FRAMES: u64 = 240;
@@ -231,7 +236,16 @@ const TOAST_FRAMES: u64 = 240;
 impl Hud {
     pub fn new(visible: bool) -> Self {
         let scenarios = SCENARIOS.iter().map(|s| s.name.to_string()).collect();
-        Self { visible, help: true, note: None, toast: None, status: Vec::new(), scenarios }
+        Self {
+            visible,
+            help: true,
+            note: None,
+            toast: None,
+            status: Vec::new(),
+            scenarios,
+            why_on: false,
+            why: Vec::new(),
+        }
     }
 
     pub fn toast(&mut self, text: impl Into<String>) {
@@ -246,6 +260,11 @@ impl Hud {
         let h = hour.rem_euclid(24.0);
         let mut out = vec![format!("{:02}:{:02}", h.floor() as u32, ((h.fract() * 60.0).floor() as u32).min(59))];
         out.extend(self.status.iter().cloned());
+        if self.why_on && !self.why.is_empty() {
+            out.push(String::new());
+            out.push("WHY IS THIS HERE (the ground you look at; I hides)".into());
+            out.extend(self.why.iter().map(|l| format!("  {l}")));
+        }
         if let Some((id, text)) = &self.note {
             out.push(String::new());
             out.push(format!("NOTE {id}: {text}_"));
@@ -290,6 +309,10 @@ pub enum Control {
     Front,
     /// Switch between the realistic view and the clay form view (T6).
     View,
+    /// Tint the form view with the next handed-down field (T6).
+    FieldTint,
+    /// Show or hide why the ground the player looks at is as it is (T6).
+    Why,
 }
 
 impl Control {
@@ -307,6 +330,8 @@ impl Control {
             "KeyE" => Control::Hand,
             "KeyC" => Control::Front,
             "KeyV" => Control::View,
+            "KeyB" => Control::FieldTint,
+            "KeyI" => Control::Why,
             d if d.len() == 6 && d.starts_with("Digit") => {
                 let n: usize = d[5..].parse().ok()?;
                 if !(1..=SCENARIOS.len()).contains(&n) {
@@ -333,6 +358,12 @@ impl Engine {
                 self.set_hour(next.1)?;
             }
             Control::Help => self.hud.help = !self.hud.help,
+            Control::Why => {
+                self.hud.why_on = !self.hud.why_on;
+                if self.hud.why_on && crate::worldgen::region(self.seed).is_none() {
+                    self.hud.toast("Why is this here: only in a generated region");
+                }
+            }
             Control::View => {
                 let form = self.params.i32(self.rp.view_mode) != 4;
                 self.hud.toast(if form { "Form view: clay and sun shadows" } else { "Realistic view" });
@@ -340,6 +371,16 @@ impl Engine {
                     name: "render.view_mode".into(),
                     value: serde_json::json!(if form { 4 } else { 0 }),
                 })?;
+            }
+            Control::FieldTint => {
+                let names = crate::worldgen::FIELD_TINTS;
+                let next = (self.params.i32(self.rp.field_tint).max(0) as usize + 1) % names.len();
+                self.hud.toast(format!("Form view tint: {}", names[next]));
+                self.commit(Change::Param { name: "render.field_tint".into(), value: serde_json::json!(next) })?;
+                // The tint shows in the form view: switch to it.
+                if self.params.i32(self.rp.view_mode) != 4 {
+                    self.commit(Change::Param { name: "render.view_mode".into(), value: serde_json::json!(4) })?;
+                }
             }
             Control::Spade => {
                 self.spade_use()?;

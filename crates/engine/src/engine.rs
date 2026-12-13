@@ -69,6 +69,7 @@ pub struct RenderParams {
     pub sky_samples: ParamId,
     pub tile_skip: ParamId,
     pub view_mode: ParamId,
+    pub field_tint: ParamId,
     pub exposure_bias: ParamId,
     pub auto_exposure: ParamId,
     pub manual_ev: ParamId,
@@ -101,6 +102,14 @@ impl RenderParams {
                 (0.0, 64.0),
                 "rays/px",
                 "Sky visibility rays per pixel (noisy until a denoiser lands)",
+            ),
+            field_tint: p.register(
+                "render.field_tint",
+                "T6",
+                PValue::I32(0),
+                (0.0, 5.0),
+                "",
+                "Field the form view tints a generated region with (worldgen::FIELD_TINTS)",
             ),
             view_mode: p.register(
                 "render.view_mode",
@@ -504,6 +513,7 @@ impl Engine {
         let seed = replay.as_ref().map(|r| r.header.seed).unwrap_or(opts.seed);
         let extent =
             replay.as_ref().map(|r| vk::Extent2D { width: r.header.width, height: r.header.height }).unwrap_or(extent);
+        crate::gfx::mesh::prepare_tints(seed);
         let mut r = Renderer::new(ctx, seed, extent, vsync)?;
 
         let mut params = Params::default();
@@ -1060,6 +1070,7 @@ impl Engine {
         if !self.ground_dirty.is_empty() && (self.tick.is_multiple_of(GROUND_PUSH_TICKS) || self.ground.is_settled()) {
             self.push_ground();
         }
+        self.apply_field_tint();
         let t_all = t0.elapsed();
         if t_all.as_secs_f64() > 0.02 {
             log::info!(
@@ -1070,6 +1081,15 @@ impl Engine {
             );
         }
         self.hud.status = self.spade_status();
+        self.hud.why = if self.hud.why_on { self.why_here() } else { Vec::new() };
+    }
+
+    /// The "why is this here" lines for the ground 3 m ahead of the player, from the region's fields.
+    fn why_here(&self) -> Vec<String> {
+        let Some(r) = crate::worldgen::region(self.seed) else { return Vec::new() };
+        let f = glam::DVec3::new(self.camera.yaw.sin(), 0.0, -self.camera.yaw.cos());
+        let p = glam::DVec3::from(self.camera.pos) + f * 3.0;
+        r.field.why(r.origin[0] + p.x, r.origin[1] + p.z)
     }
 
     fn spade_status(&self) -> Vec<String> {
@@ -1161,7 +1181,27 @@ impl Engine {
         Ok(v)
     }
 
-    /// Hand the changed ground to the tiles (rebuilt in place) and lower the coarse mesh under it.
+    /// When render.field_tint changes (a logged param, so replays follow), retint the region's
+    /// near ring and rebuild the near tiles with the new field (T6).
+    fn apply_field_tint(&mut self) {
+        let want = self.params.i32(self.rp.field_tint).clamp(0, 5) as u32;
+        if want == crate::worldgen::field_tint() || crate::worldgen::region(self.seed).is_none() {
+            return;
+        }
+        // Until the background threads have this field ready, keep the old tint and ask again
+        // next tick.
+        let Some(albedo) = crate::gfx::mesh::ground_albedo(want) else { return };
+        crate::worldgen::set_field_tint(want);
+        log::info!("form view tint: {}", crate::worldgen::FIELD_TINTS[want as usize]);
+        if let Err(e) = self.r.set_ground_albedo(&albedo.0, &albedo.1) {
+            log::warn!("field tint: {e}");
+        }
+        let frame = self.frame_index();
+        for nf in &mut self.nearfield {
+            nf.rebuild_all(frame);
+        }
+    }
+
     fn push_ground(&mut self) {
         use crate::ground::CELL;
         use crate::nearfield::{GroundCell, TILE_M};
@@ -1660,7 +1700,9 @@ impl Engine {
                 0.0,
             ],
             view: [
-                p.i32(rp.view_mode) as f32,
+                // A form view with a field tint is 4.5 (render.comp shows the tint's colour as is).
+                p.i32(rp.view_mode) as f32
+                    + if p.i32(rp.view_mode) == 4 && p.i32(rp.field_tint) > 0 { 0.5 } else { 0.0 },
                 p.f32(rp.exposure_bias),
                 p.f32(rp.manual_ev),
                 if p.bool(rp.auto_exposure) { 1.0 } else { 0.0 },

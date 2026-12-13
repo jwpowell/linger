@@ -1,6 +1,8 @@
 //! Placeholder geometry built on the CPU: the ground patch, a few rock shapes, a box and a shrub.
 //! Real geometry comes from the generator and the material library later.
 
+use std::sync::OnceLock;
+
 use glam::{Mat3, Vec3};
 
 use crate::worldgen;
@@ -173,6 +175,58 @@ pub fn far(seed: u64) -> Mesh {
 /// under the near-field tiles.
 const REGION_NEAR_STEP: f64 = 2.0;
 const REGION_NEAR_HALF: f64 = 512.0;
+
+/// The region's near ring and far mesh vertex albedos for each field tint, in mesh order, worked
+/// out once on background threads (prepare_tints) so a key press retints at once (T6). Display
+/// only: no content depends on them, so threads are allowed here (P4 covers generation).
+static TINTS: [OnceLock<(Vec<f32>, Vec<f32>)>; worldgen::FIELD_TINTS.len()] = [const { OnceLock::new() }; 6];
+
+/// Start working out every field tint's albedos for the region, if there is one; returns at once.
+pub fn prepare_tints(seed: u64) {
+    if worldgen::region(seed).is_none() {
+        return;
+    }
+    std::thread::spawn(move || {
+        let r = worldgen::region(seed).expect("region");
+        let step = r.field.region.cell;
+        let b = r.bounds();
+        let half = (-b[0]).max(-b[1]).max(b[2]).max(b[3]);
+        let far_half = (half / step).ceil() * step;
+        for (f, slot) in TINTS.iter().enumerate() {
+            let near = region_albedo(r, f as u32, REGION_NEAR_STEP, REGION_NEAR_HALF);
+            let far = region_albedo(r, f as u32, step, far_half);
+            let _ = slot.set((near, far));
+        }
+    });
+}
+
+/// One field tint's (near ring, far mesh) albedos, once prepare_tints has worked them out.
+pub fn ground_albedo(field: u32) -> Option<&'static (Vec<f32>, Vec<f32>)> {
+    TINTS.get(field as usize)?.get()
+}
+
+/// The packed albedos of region_grid(r, step, half, ..)'s vertices under one field tint, rows
+/// shared out over threads.
+fn region_albedo(r: &worldgen::RegionWorld, field: u32, step: f64, half: f64) -> Vec<f32> {
+    let n = (2.0 * half / step).round() as usize + 1;
+    let b = r.bounds();
+    let pos = |i: usize| -half + i as f64 * step;
+    let threads = std::thread::available_parallelism().map_or(4, |c| c.get()).clamp(1, 16);
+    let mut out = vec![0f32; n * n];
+    std::thread::scope(|s| {
+        for (t, chunk) in out.chunks_mut(n * n.div_ceil(threads)).enumerate() {
+            s.spawn(move || {
+                for (q, a) in chunk.iter_mut().enumerate() {
+                    let k = t * n * n.div_ceil(threads) + q;
+                    let (cx, cz) = (pos(k % n).clamp(b[0], b[2]), pos(k / n).clamp(b[1], b[3]));
+                    let c = r.tint_with(field, cx, cz, r.height(cx, cz)).map(|v| v as f32);
+                    *a = crate::nearfield::pack_albedo(c);
+                }
+            });
+        }
+    });
+    out
+}
 
 /// A square grid of the region's ground around the site origin, `step` apart out to `half`, lowered
 /// by `drop` (so a finer surface is the one a ray meets) and by the planet's curvature, leaving out

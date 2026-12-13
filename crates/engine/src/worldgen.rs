@@ -127,6 +127,27 @@ static REGION_MODE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBoo
 
 /// Generate the world as a region (W6). The game turns it on at start; unit tests of the older
 /// single-site generator leave it off.
+/// Which handed-down field the form view tints the region with (T6): band_c::field_tint's index.
+static FIELD_TINT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// The field tints' names, in band_c::field_tint's order.
+pub const FIELD_TINTS: [&str; 6] = [
+    "rock and its cover",
+    "loose cover depth (0 to 30 m)",
+    "grain size (sand to boulders)",
+    "where water runs (dark: more; blue: the active channel)",
+    "surface age (blue: young wash; yellow: old fan)",
+    "slope (flat to 50 degrees)",
+];
+
+pub fn field_tint() -> u32 {
+    FIELD_TINT.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub fn set_field_tint(field: u32) {
+    FIELD_TINT.store(field, std::sync::atomic::Ordering::Relaxed);
+}
+
 pub fn set_region_mode(on: bool) {
     REGION_MODE.store(on, std::sync::atomic::Ordering::Relaxed);
 }
@@ -150,7 +171,12 @@ impl RegionWorld {
 
     /// The form view's tint on ground at site height y.
     pub fn tint(&self, x: f64, z: f64, y: f64) -> [f64; 3] {
-        self.field.tint_at(self.origin[0] + x, self.origin[1] + z, y + self.y0)
+        self.tint_with(field_tint(), x, z, y)
+    }
+
+    /// The tint of one field (index into FIELD_TINTS) on ground at site height y.
+    pub fn tint_with(&self, field: u32, x: f64, z: f64, y: f64) -> [f64; 3] {
+        self.field.field_tint(field, self.origin[0] + x, self.origin[1] + z, y + self.y0)
     }
 
     /// The region's extent in the site frame: (west, north, east, south) (m).

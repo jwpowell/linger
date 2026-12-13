@@ -332,6 +332,8 @@ pub struct Renderer {
     /// The coarse ground mesh's (vertex offset, index offset, vertices, triangles), for lowering it
     /// under dug ground.
     ground_geo: (u32, u32, u32, u32),
+    /// The far mesh's (first vertex, vertex count), recoloured with the ground by the form view's tints.
+    far_geo: (u32, u32),
     slots: Vec<Slot>,
     targets: Option<Targets>,
     pub swap: Option<SwapTarget>,
@@ -440,6 +442,7 @@ impl Renderer {
         }
         let ground_geo =
             offs.iter().find(|o| o.0 == MeshKey::Ground).map(|o| (o.1, o.2, o.3, o.4)).expect("ground mesh");
+        let far_geo = offs.iter().find(|o| o.0 == MeshKey::Far).map(|o| (o.1, o.3)).expect("far mesh");
         let mut tiles = Vec::new();
         for (l, idx) in levels.iter().zip(&tile_idx) {
             indices.write(io * 4, idx);
@@ -536,6 +539,7 @@ impl Renderer {
             blas: HashMap::new(),
             tiles,
             ground_geo,
+            far_geo,
             slots: Vec::new(),
             targets: None,
             swap: None,
@@ -576,6 +580,20 @@ impl Renderer {
     /// camera's height.
     pub fn set_water_head(&mut self, head: [f32; 8]) {
         self.water_head = head;
+    }
+
+    /// Replace the coarse ground's vertex albedos (packed, in mesh order): geometry is unchanged,
+    /// so no BLAS rebuild. Waits for the GPU.
+    pub fn set_ground_albedo(&mut self, near: &[f32], far: &[f32]) -> Result<()> {
+        unsafe { self.ctx.device.device_wait_idle()? };
+        let (gv, _, gn, _) = self.ground_geo;
+        let (fv, fn_) = self.far_geo;
+        for (vo, nv, albedo) in [(gv, gn, near), (fv, fn_, far)] {
+            for (i, a) in albedo.iter().take(nv as usize).enumerate() {
+                self.vertices.write((vo as usize + i) * size_of::<Vertex>() + 12, &[*a]);
+            }
+        }
+        Ok(())
     }
 
     /// Set the heights of coarse ground vertices, (index in the mesh, height), and rebuild its BLAS:

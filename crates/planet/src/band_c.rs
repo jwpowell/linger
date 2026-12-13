@@ -539,6 +539,147 @@ impl RegionField {
         })
     }
 
+    /// The form view's tint for one handed-down field (T6), on ground at height h: 0 the rock
+    /// and its cover (tint_at), 1 loose cover depth (0 to 30 m), 2 grain size (D50, 1 mm to 1 m),
+    /// 3 where water runs (band B's contributing area, the active channel's bed, the playa),
+    /// 4 surface age (young in the active wash, older on the ground between threads and on
+    /// flatter fan surfaces; rock is not dated), 5 slope (flat to 1.2).
+    pub fn field_tint(&self, field: u32, x: f64, z: f64, h: f64) -> [f64; 3] {
+        let r = &self.region;
+        let n = r.n as i64;
+        let k = |a: i64, b: i64| (b.clamp(0, n - 1) * n + a.clamp(0, n - 1)) as usize;
+        let g = self.grid(x, z);
+        let unit = |v: f64| v.clamp(0.0, 1.0);
+        match field {
+            1 => {
+                let [loose, _, _] = self.spline(g, |a, b| [r.loose[k(a, b)], 0.0, 0.0]);
+                ramp(unit(loose.max(0.0).sqrt() / 30f64.sqrt()))
+            }
+            2 => {
+                let d = self.grain(x, z).d50_m;
+                // Fourth root spreads sand, gravel, cobbles and boulders over the ramp.
+                let q = |v: f64| v.sqrt().sqrt();
+                ramp(unit((q(d) - q(0.001)) / (q(1.0) - q(0.001))))
+            }
+            3 => {
+                let [area, playa, _] = self.spline(g, |a, b| {
+                    [r.area[k(a, b)] / (r.cell * r.cell), if r.playa[k(a, b)] { 1.0 } else { 0.0 }, 0.0]
+                });
+                let (_, bed) = self.channel(x, z);
+                let wet = unit(area.max(0.0).sqrt().sqrt() / 1000f64.sqrt().sqrt());
+                let base = [0.85 - 0.6 * wet, 0.85 - 0.4 * wet, 0.85 - 0.05 * wet];
+                let lake = [0.62, 0.74, 0.86];
+                let chan = [0.1, 0.25, 0.75];
+                [0, 1, 2].map(|c| {
+                    let v = base[c] + (lake[c] - base[c]) * playa;
+                    v + (chan[c] - v) * bed
+                })
+            }
+            4 => {
+                let s = self.surface(x, z);
+                let [loose, _, _] = self.spline(g, |a, b| [r.loose[k(a, b)], 0.0, 0.0]);
+                let alluvium = smoothstep(0.5, 3.0, loose);
+                let age = (1.0 - s.thread) * (0.4 + 0.6 * (1.0 - smoothstep(0.0, 0.08, s.coarse_slope)));
+                let grey = [0.55, 0.55, 0.55];
+                let c = ramp(unit(age));
+                [0, 1, 2].map(|q| grey[q] + (c[q] - grey[q]) * alluvium)
+            }
+            5 => ramp(unit(self.surface(x, z).slope / 1.2)),
+            _ => self.tint_at(x, z, h),
+        }
+    }
+
+    /// Why the ground at (x, z) is as it is, in a few plain lines read off the fields that made
+    /// it: what it is made of and how it got there, where its water goes, and its stones. The
+    /// form view's "why is this here" readout.
+    pub fn why(&self, x: f64, z: f64) -> Vec<String> {
+        let r = &self.region;
+        let n = r.n as i64;
+        let k = |a: i64, b: i64| (b.clamp(0, n - 1) * n + a.clamp(0, n - 1)) as usize;
+        let g = self.grid(x, z);
+        let [loose, risen, playa] =
+            self.spline(g, |a, b| [r.loose[k(a, b)], r.risen[k(a, b)], if r.playa[k(a, b)] { 1.0 } else { 0.0 }]);
+        let [from_rock, area, _] = self.spline(g, |a, b| [self.from_rock[k(a, b)], r.area[k(a, b)], 0.0]);
+        let s = self.surface(x, z);
+        let h = self.height(x, z);
+        let bed = self.input.layer(self.input.layer_at(x, z, h, risen));
+        let (_, on_bed) = self.channel(x, z);
+        let grain = self.grain(x, z);
+        let mut out = Vec::new();
+        let km = |m: f64| if m >= 1000.0 { format!("{:.1} km", m / 1000.0) } else { format!("{:.0} m", m) };
+        // Ground.
+        if playa > 0.5 {
+            out.push(format!(
+                "Dry lake floor: the basin has no way out, so silt and clay settle flat when rain ponds and dries ({:.0} m deep).",
+                loose
+            ));
+        } else if loose > 3.0 {
+            out.push(format!(
+                "Alluvium {:.0} m deep over {}: gravel and sand the washes carried down from the ranges.",
+                loose, bed.name
+            ));
+        } else if loose > 0.5 {
+            out.push(format!("A thin skin of loose gravel ({:.1} m) over {}.", loose, bed.name));
+        } else {
+            let lift = if risen > 50.0 {
+                format!(", raised {:.0} m by the fault and cut down by water", risen)
+            } else {
+                String::new()
+            };
+            out.push(format!("Bare {}{}.", bed.name, lift));
+        }
+        // Water.
+        let area_km2 = area / 1.0e6;
+        if playa > 0.5 {
+            out.push("Every wash in the basin ends here; the water leaves only by drying.".into());
+        } else if on_bed > 0.5 {
+            out.push(format!(
+                "On the bed of the active channel: rain on {:.1} km² upslope runs through here, about {:.0} m wide.",
+                area_km2,
+                3.0 * area_km2.sqrt()
+            ));
+        } else if s.thread > 0.5 {
+            out.push(format!("In a wash thread: a recent flow path, draining {:.2} km².", area_km2));
+        } else if area < 2.0 * r.cell * r.cell {
+            out.push("Near a divide: little water gathers here, so the ground stays as it weathers.".into());
+        } else if loose > 0.5 {
+            out.push(format!(
+                "Between washes: older ground that floods rarely (water from {:.2} km² passes nearby).",
+                area_km2
+            ));
+        } else {
+            out.push(format!("Water from {:.2} km² gathers and cuts down here.", area_km2));
+        }
+        // Slope.
+        let ratio = s.slope / s.critical_slope.max(1e-6);
+        if ratio > 0.8 {
+            out.push(format!("Steep ({:.0}°): near the angle at which this ground can stand.", deg(s.slope)));
+        } else if s.slope > 0.02 {
+            out.push(format!("Slope {:.0}°.", deg(s.slope)));
+        } else {
+            out.push("Nearly flat.".into());
+        }
+        // Stones.
+        if grain.cover < 0.01 {
+            out.push("No stones: nothing coarse reaches this far.".into());
+        } else if loose > 0.5 {
+            out.push(format!(
+                "Stones about {:.0} cm: {} downstream of the nearest risen rock, rounded and broken on the way{}.",
+                100.0 * grain.d50_m,
+                km(from_rock.max(0.0)),
+                if s.thread > 0.5 { "; coarser on the thread floor" } else { "" }
+            ));
+        } else {
+            out.push(format!(
+                "Blocks about {:.0} cm: {} breaks along joints {:.1} m apart.",
+                100.0 * grain.d50_m,
+                bed.name,
+                bed.joint_spacing_m
+            ));
+        }
+        out
+    }
+
     /// A plain tint for the form view from one cell's fields: playa, loose cover, or the bed's own.
     pub fn tint(&self, f: &Fields) -> [f64; 3] {
         if f.playa {
@@ -552,6 +693,16 @@ impl RegionField {
             self.input.layer(f.layer).tint
         }
     }
+}
+
+/// A perceptual-ish ramp for field tints, dark blue through teal and green to yellow.
+fn ramp(t: f64) -> [f64; 3] {
+    const STOPS: [[f64; 3]; 5] =
+        [[0.10, 0.08, 0.35], [0.12, 0.35, 0.55], [0.15, 0.6, 0.5], [0.55, 0.8, 0.3], [0.95, 0.9, 0.2]];
+    let f = t.clamp(0.0, 1.0) * 4.0;
+    let i = (f.floor() as usize).min(3);
+    let u = f - i as f64;
+    [0, 1, 2].map(|c| STOPS[i][c] + (STOPS[i + 1][c] - STOPS[i][c]) * u)
 }
 
 /// One octave of downslope stripes of wavelength `len` at (x, z), for the slope direction (ux, uz):
@@ -594,4 +745,13 @@ fn gullies(seed: u64, octave: u64, x: f64, z: f64, len: f64, ux: f64, uz: f64) -
         return (1.0, 0.0, 0.0);
     }
     (sh / sw, sx / sw, sz / sw)
+}
+
+/// Degrees from a slope (rise over run), by a rational fit of the arctangent (exactly rounded
+/// arithmetic only, P4; within 0.3° up to 60°: only for display).
+fn deg(slope: f64) -> f64 {
+    let t = slope.abs();
+    let (a, inv) = if t > 1.0 { (1.0 / t, true) } else { (t, false) };
+    let r = a * (std::f64::consts::FRAC_PI_4 + 0.273 * (1.0 - a)) * (180.0 / std::f64::consts::PI);
+    if inv { 90.0 - r } else { r }
 }

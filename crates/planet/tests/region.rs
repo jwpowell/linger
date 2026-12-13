@@ -187,3 +187,23 @@ fn stones_follow_the_fields() {
     eprintln!("mid-fan D50: floors {a:.3} m, between {b:.3} m");
     assert!(a > 1.5 * b, "wash floors {a} m against between {b} m");
 }
+
+/// The "why is this here" readout says what the fields say at each stop: bare rock at the crest,
+/// alluvium on the fan, the dry lake at the playa edge, and always something on water and stones.
+#[test]
+fn why_reads_the_fields_at_the_stops() {
+    let (input, r) = solve(MOJAVE);
+    let f = RegionField::new(input, r);
+    for s in linger_planet::stops::stops(&f) {
+        let why = f.why(s.x, s.z);
+        eprintln!("{}:\n  {}", s.name, why.join("\n  "));
+        assert!(why.len() >= 4, "{}: {why:?}", s.name);
+        let fields = f.fields(s.x, s.z);
+        if fields.playa {
+            assert!(why[0].starts_with("Dry lake"), "{}: {why:?}", s.name);
+        } else if fields.loose < 0.1 {
+            // (fields() blends cells bilinearly and why() by spline: compare only clear cases.)
+            assert!(why[0].starts_with("Bare"), "{}: {why:?}", s.name);
+        }
+    }
+}
