@@ -76,6 +76,8 @@ These come from the architecture spec. Cite the id in a code comment where a rul
 - While Jeremy has the game open, leave `shaders/` and the built binary in this folder alone: the game hot-reloads
   shaders from here, so an edit lands in his session (2026-12-13). Keep that work on a branch (a worktree under
   `.verify/` if he agrees) and resume in this folder when his game closes.
+  Before any GPU run or `lingerctl` call, check `ps` for a `target/release/linger` without `--headless`. If a
+  headless launch fails with "Address already in use", his game holds port 47800: send it nothing.
 - Check visual changes yourself through the live link (frames, probes, timings) before asking Jeremy to look.
   Jeremy wants a few large playtests, not many small checks.
 - Write the decision record in `docs/decisions/NNNN-title.md` when you choose between real alternatives.
