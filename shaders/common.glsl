@@ -105,9 +105,27 @@ float rnd(inout uint s) { return float(pcg(s) >> 8) * (1.0 / 16777216.0); }
 #include "sky.glsl"
 #include "sand.glsl"
 
+// Detail-level cross-fade (R3): where a near-field tile is in its level's fade band, the next
+// coarser tile is in the scene too. The finer one has instance mask 0x01, the coarser 0x02, every
+// other instance 0xff. Each pixel picks one of them for all its rays (render.comp sets this):
+// 0xFD sees the finer, 0xFE the coarser. Accumulation over frames blends them smoothly.
+uint g_mask = 0xFDu;
+// Flags of the last surface trace_surface hit (instance table w).
+uint g_hit_flags = 0u;
+
+// Weight of the finer tile at camera-relative point p, for a hit whose instance flags are f:
+// bit 2 marks a tile in its fade band, bits 8-15 its arrival ramp, bits 16-27 its level's radius
+// in 1/16 m, bits 28-31 the band width in metres (renderer.rs).
+float tile_fade(uint f, vec3 p) {
+    float ramp = float((f >> 8) & 255u) / 255.0;
+    float radius = float((f >> 16) & 4095u) / 16.0;
+    float band = float(f >> 28);
+    return ramp * clamp((radius - length(p.xz)) / max(band, 1e-3), 0.0, 1.0);
+}
+
 bool visible(vec3 o, vec3 d, float tmax) {
     rayQueryEXT q;
-    rayQueryInitializeEXT(q, tlas, gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsOpaqueEXT, 0xff, o, 1e-3, d, tmax);
+    rayQueryInitializeEXT(q, tlas, gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsOpaqueEXT, g_mask, o, 1e-3, d, tmax);
     while (rayQueryProceedEXT(q)) {}
     return rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT;
 }
@@ -168,7 +186,7 @@ vec3 vertex_albedo(Vertex v) {
 
 bool trace_surface(vec3 o, vec3 d, float tmin, float tmax, out float t, out vec3 n, out vec3 albedo) {
     rayQueryEXT q;
-    rayQueryInitializeEXT(q, tlas, gl_RayFlagsOpaqueEXT, 0xff, o, tmin, d, tmax);
+    rayQueryInitializeEXT(q, tlas, gl_RayFlagsOpaqueEXT, g_mask, o, tmin, d, tmax);
     while (rayQueryProceedEXT(q)) {}
     t = 0.0;
     n = vec3(0, 1, 0);
@@ -176,6 +194,7 @@ bool trace_surface(vec3 o, vec3 d, float tmin, float tmax, out float t, out vec3
     if (rayQueryGetIntersectionTypeEXT(q, true) != gl_RayQueryCommittedIntersectionTriangleEXT) return false;
     t = rayQueryGetIntersectionTEXT(q, true);
     uvec4 inst = instances[rayQueryGetIntersectionInstanceCustomIndexEXT(q, true)];
+    g_hit_flags = inst.w;
     uint prim = uint(rayQueryGetIntersectionPrimitiveIndexEXT(q, true));
     vec2 bc = rayQueryGetIntersectionBarycentricsEXT(q, true);
     mat4x3 o2w = rayQueryGetIntersectionObjectToWorldEXT(q, true);

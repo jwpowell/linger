@@ -21,7 +21,17 @@ void main() {
     vec2 prev;
     float t;
     vec3 albedo;
-    if (trace_surface(vec3(0), dir, 0.0, 1e5, t, n, albedo)) {
+    bool hit = trace_surface(vec3(0), dir, 0.0, 1e5, t, n, albedo);
+    if (hit && (g_hit_flags & 4u) != 0u) {
+        // A finer tile in its fade band: show it with its weight, else the coarser one beneath.
+        // The threshold is stratified over pixels and frames, so a few frames average out the mix.
+        float u = fract(dot(vec2(px), vec2(0.7548777, 0.5698403)) + float(F.ints.x) * 0.618034);
+        if (u >= tile_fade(g_hit_flags, dir * t)) {
+            g_mask = 0xFEu;
+            hit = trace_surface(vec3(0), dir, 0.0, 1e5, t, n, albedo);
+        }
+    }
+    if (hit) {
         vec3 p = dir * t;
         amax = max(albedo.r, max(albedo.g, albedo.b));
         prev = previous_pixel(p, false);

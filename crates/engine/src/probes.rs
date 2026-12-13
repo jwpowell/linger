@@ -36,7 +36,7 @@ pub struct KernelRun {
 
 impl KernelRun {
     pub fn needs_history(&self) -> bool {
-        self.name == "shimmer"
+        self.name == "shimmer" || self.name == "pop"
     }
 }
 
@@ -57,6 +57,10 @@ pub fn default_params(name: &str, eye_adapted: f32, sun_lux: f32) -> ([f32; 8], 
         }
         "darkness" => {
             p[0] = 1e-3;
+            1
+        }
+        "pop" => {
+            p[0] = (eye_adapted * 0.01).max(1e-6);
             1
         }
         _ => 1,
@@ -209,6 +213,8 @@ pub fn summarize(run: &KernelRun) -> Value {
             })
         }
         "delta_e" => {
+            // p[4] counts the pixels inside the distance range when one is given.
+            let pixels = if p[4] > 0.0 { p[4] } else { pixels };
             let mean = p[0] / pixels.max(1.0);
             let ratio = if p[3] > 0.0 { p[2] / p[3] } else { f64::NAN };
             json!({
@@ -218,6 +224,51 @@ pub fn summarize(run: &KernelRun) -> Value {
                 "luminance_ratio": if ratio.is_finite() { json!(r4(ratio)) } else { Value::Null },
                 "threshold": {"mean_delta_e": DELTA_E_MEAN_MAX, "luminance_ratio_tol": LUMINANCE_RATIO_TOL},
                 "pass": mean <= DELTA_E_MEAN_MAX && (ratio - 1.0).abs() <= LUMINANCE_RATIO_TOL,
+            })
+        }
+        "seam" => {
+            // Profiles in 0.5 m rings, and the step at each near-field radius: the mean over the
+            // metre just outside against the metre just inside, as a fraction of their mean.
+            let ring = |lo: f64, hi: f64| {
+                let (mut n, mut c, mut l) = (0u64, 0u64, 0u64);
+                for b in ((lo * 10.0) as usize)..((hi * 10.0) as usize).min(480) {
+                    n += bins[b];
+                    c += bins[1000 + b];
+                    l += bins[2000 + b];
+                }
+                if n < 200 { None } else { Some((c as f64 / n as f64 / 100.0, l as f64 / n as f64 / 100.0 - 10.0)) }
+            };
+            let profile: Vec<Value> = (0..96)
+                .filter_map(|k| {
+                    ring(k as f64 * 0.5, k as f64 * 0.5 + 0.5).map(|(c, l)| json!([k as f64 * 0.5, r4(c), r4(l)]))
+                })
+                .collect();
+            let steps: Vec<Value> = crate::nearfield::LEVELS
+                .iter()
+                .map(|lv| {
+                    let r = lv.radius;
+                    match (ring(r - 1.0, r), ring(r, r + 1.0)) {
+                        (Some(a), Some(b)) => json!({"radius": r,
+                            "contrast_step": r4((b.0 - a.0) / (0.5 * (a.0 + b.0)).max(1e-6)),
+                            "log_luminance_step": r4(b.1 - a.1)}),
+                        _ => json!({"radius": r, "contrast_step": null, "log_luminance_step": null}),
+                    }
+                })
+                .collect();
+            json!({
+                "metric": "displayed fine contrast and log luminance of the ground by distance (0.5 m rings: [m, contrast, log L])",
+                "steps": steps, "profile": profile,
+            })
+        }
+        "pop" => {
+            // The first frame compares against a history copied before the run: left out.
+            let bins = sum_bins(run.results.get(1..).unwrap_or(&[]));
+            let max = bins[..KERNEL_BINS - 1].iter().rposition(|&b| b > 0).map(|i| (i as f64 + 0.5) * 1e-3);
+            json!({
+                "metric": "mean change in log luminance over 8x8 blocks from the last frame, after reprojection",
+                "blocks": bins[..KERNEL_BINS - 1].iter().sum::<u64>(),
+                "p50": opt(quantile(&bins, 0.5, 1e-3)), "p99": opt(quantile(&bins, 0.99, 1e-3)),
+                "p999": opt(quantile(&bins, 0.999, 1e-3)), "max": opt(max),
             })
         }
         "darkness" => {

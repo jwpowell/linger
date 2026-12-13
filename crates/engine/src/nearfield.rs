@@ -30,6 +30,8 @@ pub struct Level {
     pub slots: usize,
     pub per_frame: usize,
     pub every: u64,
+    /// Worker threads that build its tiles.
+    pub workers: usize,
 }
 
 impl Level {
@@ -38,19 +40,23 @@ impl Level {
     }
 }
 
+/// Each level's vertex spacing is about a pixel at its outer radius at 1440p, so a coarser level
+/// never shows less than the screen can (R3; PG1: a soft ring past 6 m when mid was 2 cm there).
 /// Fine: 5 mm quads (a 2 cm pebble spans four, enough for an outline and facets) out to 6 m.
-/// Mid: 2 cm out to 16 m, where a 2 cm stone is about a pixel and a half at 1440p. Far: 8 cm out
-/// to 40 m, point samples of the same stones, so the ground keeps its speckle and patchiness until
-/// they are smaller than a pixel or two; past it the coarse mesh's mean colour matches. A key's
-/// finest ready tile is the one drawn.
-pub const LEVELS: [Level; 3] = [
-    Level { n: 400, radius: 6.0, slots: 64, per_frame: 1, every: 4 },
-    Level { n: 100, radius: 16.0, slots: 300, per_frame: 1, every: 2 },
-    Level { n: 25, radius: 40.0, slots: 1500, per_frame: 4, every: 1 },
+/// Then 1 cm to 12 m, 2 cm to 20 m and 4 cm to 40 m, each the fine surface averaged over its
+/// footprint; past 40 m the coarse mesh's mean colour matches. A key's finest ready tile is drawn,
+/// fading into the next coarser one near its radius.
+pub const LEVELS: [Level; 4] = [
+    Level { n: 400, radius: 6.0, slots: 64, per_frame: 1, every: 4, workers: 8 },
+    Level { n: 200, radius: 12.0, slots: 200, per_frame: 1, every: 2, workers: 9 },
+    Level { n: 100, radius: 20.0, slots: 450, per_frame: 2, every: 2, workers: 5 },
+    Level { n: 50, radius: 40.0, slots: 1600, per_frame: 4, every: 1, workers: 6 },
 ];
-// Upload rates: walking at 1.4 m/s needs about 4 fine, 11 mid and 28 far tiles a second; the rates
-// above give 15, 30 and 240, and stay below what the workers can build, so a frame never waits on
-// them (B1). Faster rates made frames wait up to 100 ms after a jump; the coarser levels and the
+// Upload rates: walking at 1.4 m/s needs about 4, 8, 14 and 28 tiles a second from fine to far;
+// the rates above give 15, 30, 60 and 240. A tile takes about 175, 175, 50 and 15 ms to build on
+// one core (2026-12-13), so a refill after a jump keeps 2.7, 5.2, 3.0 and 3.4 cores busy; each
+// level gets workers with about half again that in hand, so a frame never waits on them (B1).
+// Faster rates made frames wait up to 100 ms after a jump; the coarser levels and the
 // 0.5 m ground cover the gap while a jumped-to view refills.
 /// Tiles are dropped only once they are this much further away (no flicker at the edge).
 const HYSTERESIS_M: f64 = 1.5;
@@ -65,12 +71,11 @@ pub type Key = (i32, i32);
 enum State {
     /// Asked for; due by frame `due`. `seq` is the order it was asked in, which is the order the
     /// workers build in, so uploads follow it and never wait on a tile queued behind others.
-    Pending {
-        due: u64,
-        seq: u64,
-    },
+    Pending { due: u64, seq: u64 },
     Ready {
         slot: usize,
+        /// Frame it went in, for its fade-in.
+        since: u64,
     },
 }
 
@@ -211,31 +216,78 @@ pub fn tile_vertices(seed: u64, key: Key, n_quads: usize) -> Vec<Vertex> {
     let mut h = vec![0.0f64; m * m];
     let mut col = vec![1.0f32; n * n];
     let mut edge = vec![1.0f32; n * n];
+    // Coarser levels carry the fine surface averaged over each vertex's footprint (R3, B11): a box
+    // of `sub` x `sub` samples. Point samples alias: 8 cm spacing on 8.5 cm ripples drew moiré, and
+    // 2 cm spacing on 2 cm stones drew them flat and blotchy (PG1 notes 3 and 4).
+    let sub = if n_quads >= 400 { 1 } else { 2 };
+    let at = |x: f64, z: f64| -> (f64, [f32; 3], f32) {
+        // Which surface: the nearest dressing sample, from a slightly wandering point so the
+        // boundaries between sand, gravel and pavement don't follow the 0.5 m grid.
+        let wx = linger_planet::det::value3(seed, 0x4e46_5758, [x * 1.7, z * 1.7, 0.0]) * 0.3;
+        let wz = linger_planet::det::value3(seed, 0x4e46_575a, [x * 1.7, z * 1.7, 0.0]) * 0.3;
+        let si = worldgen::surface_index(seed, x + wx, z + wz);
+        let mut surface = w.wash.surface[si];
+        // A lag of flat-lying stones can't stay on a face steeper than about 30°: there the bank's
+        // silt shows (PG1 note 1: pavement wrapping over the bank edge). The dressing samples are
+        // 0.5 m apart, so a crest sample's surface otherwise runs down the face below it.
+        if matches!(surface, Surface::Pavement | Surface::BarGravel) {
+            let gx = coarse_plane(seed, x + 0.25, z) - coarse_plane(seed, x - 0.25, z);
+            let gz = coarse_plane(seed, x, z + 0.25) - coarse_plane(seed, x, z - 0.25);
+            // Rise over 0.5 m: 0.3 m is a slope of 0.6, about 31°.
+            if gx * gx + gz * gz > 0.3 * 0.3 {
+                surface = Surface::Bank;
+            }
+        }
+        let s = micro.sample(surface, x, z);
+        let c = if s.clast {
+            stone_texture(seed, s.clast_id, clast_kind(surface, s.clast_id).1, x, z)
+        } else {
+            let m = match surface {
+                // Between pavement stones lies the silt they sheltered; between bar clasts, sand.
+                // (aggregate_albedo uses the same choice.)
+                Surface::Pavement => worldgen::MAT_SILT,
+                Surface::BarGravel => worldgen::MAT_SAND,
+                Surface::Bank if w.wash.surface[si] != Surface::Bank => worldgen::MAT_SILT,
+                _ => worldgen::ground_material(seed, si),
+            };
+            grain_albedo(seed, m, x, z)
+        };
+        (s.dh, c, s.edge.clamp(-0.05, 0.05) as f32)
+    };
     for j in 0..m {
         for i in 0..m {
             let (x, z) = (x0 + (i as f64 - 1.0) * step, z0 + (j as f64 - 1.0) * step);
-            // Which surface: the nearest dressing sample, from a slightly wandering point so the
-            // boundaries between sand, gravel and pavement don't follow the 0.5 m grid.
-            let wx = linger_planet::det::value3(seed, 0x4e46_5758, [x * 1.7, z * 1.7, 0.0]) * 0.3;
-            let wz = linger_planet::det::value3(seed, 0x4e46_575a, [x * 1.7, z * 1.7, 0.0]) * 0.3;
-            let si = worldgen::surface_index(seed, x + wx, z + wz);
-            let surface = w.wash.surface[si];
-            let s = micro.sample(surface, x, z);
-            h[j * m + i] = coarse_plane(seed, x, z) + LIFT_M + s.dh;
-            if (1..=n).contains(&i) && (1..=n).contains(&j) {
-                edge[(j - 1) * n + (i - 1)] = s.edge.clamp(-0.05, 0.05) as f32;
-                col[(j - 1) * n + (i - 1)] = if s.clast {
-                    pack_albedo(stone_texture(seed, s.clast_id, clast_kind(surface, s.clast_id).1, x, z))
-                } else {
-                    let m = match surface {
-                        // Between pavement stones lies the silt they sheltered; between bar clasts, sand.
-                        // (aggregate_albedo uses the same choice.)
-                        Surface::Pavement => worldgen::MAT_SILT,
-                        Surface::BarGravel => worldgen::MAT_SAND,
-                        _ => worldgen::ground_material(seed, si),
-                    };
-                    pack_albedo(grain_albedo(seed, m, x, z))
+            let inner = (1..=n).contains(&i) && (1..=n).contains(&j);
+            let (dh, c, e) = if sub == 1 {
+                at(x, z)
+            } else {
+                let (mut dh, mut c) = (0.0, [0.0f32; 3]);
+                for b in 0..sub {
+                    for a in 0..sub {
+                        let o = |k: usize| ((k as f64 + 0.5) / sub as f64 - 0.5) * step;
+                        let (h, ci, _) = at(x + o(a), z + o(b));
+                        dh += h;
+                        for k in 0..3 {
+                            c[k] += ci[k];
+                        }
+                    }
+                }
+                let q = (sub * sub) as f64;
+                // A smoothed surface loses the shade stones cast on the silt and on each other, so
+                // it reflects more: each level gives back what lod_ab.luau measures it gaining
+                // over the fine level (noon, 2026-12-13).
+                let shade = match n_quads {
+                    200.. => 0.98,
+                    100.. => 0.95,
+                    _ => 0.91,
                 };
+                // No outlines below the vertex spacing: the edge field stays outside every clast.
+                (dh / q, c.map(|v| v / q as f32 * shade), 0.05)
+            };
+            h[j * m + i] = coarse_plane(seed, x, z) + LIFT_M + dh;
+            if inner {
+                edge[(j - 1) * n + (i - 1)] = e;
+                col[(j - 1) * n + (i - 1)] = pack_albedo(c);
             }
         }
     }
@@ -277,9 +329,10 @@ pub fn aggregate_albedo(seed: u64) -> [(u32, [f32; 3]); 2] {
                 }
             }
         }
-        // Stones shade the silt and each other, which a flat triangle can't: the tiles reflect
-        // about 13% less than their mean albedo. Measured 2026-12-13 on seed 1 pavement at 10:00
-        // (radiance 7 to 16 m against 18 to 30 m in one view); assumed for every sun height.
+        // Stones shade the silt and each other, which a flat triangle can't: the fine tiles reflect
+        // about 21% less than their mean albedo. First measured 2026-12-13 at 10:00 (13%, against
+        // the far tiles, which had their own excess); remeasured at noon with lod_ab.luau against
+        // the fine level through mid and far. Assumed for every sun height.
         acc.map(|a| (a / (n * n) as f64 * MICRO_SHADOW) as f32)
     };
     [
@@ -289,7 +342,7 @@ pub fn aggregate_albedo(seed: u64) -> [(u32, [f32; 3]); 2] {
 }
 
 /// Effective reflectance of tile ground relative to its mean albedo (see aggregate_albedo).
-const MICRO_SHADOW: f64 = 0.87;
+const MICRO_SHADOW: f64 = 0.79;
 
 /// The index pattern every tile shares (indices are relative to the tile's first vertex).
 pub fn tile_indices(n_quads: usize) -> Vec<u32> {
@@ -316,9 +369,7 @@ impl NearField {
     pub fn new(seed: u64, level: Level) -> NearField {
         let (job_tx, job_rx) = unbounded::<Key>();
         let (res_tx, res_rx) = unbounded();
-        // The fine level's tiles take the longest to build; it gets more workers so a jump or the
-        // first frames don't wait on them (B1).
-        let workers = if level.verts() > 100_000 { 12 } else { 3 };
+        let workers = level.workers;
         for k in 0..workers {
             let (rx, tx) = (job_rx.clone(), res_tx.clone());
             std::thread::Builder::new()
@@ -355,7 +406,7 @@ impl NearField {
         let drop: Vec<Key> =
             self.tiles.keys().copied().filter(|k| tile_distance(*k, player) > radius + HYSTERESIS_M).collect();
         for k in drop {
-            if let Some(State::Ready { slot }) = self.tiles.remove(&k) {
+            if let Some(State::Ready { slot, .. }) = self.tiles.remove(&k) {
                 self.free.insert(slot);
             }
             self.done.remove(&k);
@@ -409,19 +460,73 @@ impl NearField {
                 }
             };
             self.free.remove(&slot);
-            self.tiles.insert(k, State::Ready { slot });
+            self.tiles.insert(k, State::Ready { slot, since: frame });
             self.uploads.push((slot, verts));
         }
     }
 
-    /// Ready tiles as (key, slot, corner position).
-    pub fn ready(&self) -> impl Iterator<Item = (Key, usize, DVec3)> + '_ {
+    /// Ready tiles as (key, slot, corner position, frame it went in).
+    pub fn ready(&self) -> impl Iterator<Item = (Key, usize, DVec3, u64)> + '_ {
         self.tiles.iter().filter_map(|(k, s)| match s {
-            State::Ready { slot } => Some((*k, *slot, DVec3::new(k.0 as f64 * TILE_M, 0.0, k.1 as f64 * TILE_M))),
+            State::Ready { slot, since } => {
+                Some((*k, *slot, DVec3::new(k.0 as f64 * TILE_M, 0.0, k.1 as f64 * TILE_M), *since))
+            }
             State::Pending { .. } => None,
         })
     }
 
+    pub fn level(&self) -> Level {
+        self.level
+    }
+}
+
+/// Width of each level's fade band (m), inside its radius: the finer level fades into the next
+/// coarser one over this distance, pixel by pixel, instead of switching whole tiles (R3, B11).
+pub const FADE_BAND_M: [u32; 4] = [2, 3, 4, 8];
+/// Frames a newly arrived tile takes to fade in over the coarser one, so it never pops (half a
+/// second; counted in frames so replays match).
+pub const FADE_IN_FRAMES: u64 = 30;
+
+/// How a key's tiles are drawn: its finest ready tile, and when that is fading (in its band, or
+/// just arrived), the next coarser ready tile under it. Returns (level, slot, corner, mask, flags).
+/// The coarsest level fades into the 0.5 m ground, which is always there.
+pub fn draw_tiles(levels: &[NearField], frame: u64, player: DVec3, skip: u32) -> Vec<(usize, usize, DVec3, u8, u32)> {
+    let mut by_key: BTreeMap<Key, Vec<(usize, usize, DVec3, u64)>> = BTreeMap::new();
+    for (l, nf) in levels.iter().enumerate().filter(|(l, _)| skip & (1 << l) == 0) {
+        for (key, slot, corner, since) in nf.ready() {
+            by_key.entry(key).or_default().push((l, slot, corner, since));
+        }
+    }
+    let mut out = Vec::new();
+    for (key, tiles) in by_key {
+        let (l, slot, corner, since) = tiles[0];
+        let lv = levels[l].level();
+        let band = FADE_BAND_M[l] as f64;
+        // Farthest point of the tile from the player: the band's inner edge reaches it.
+        let (x0, z0) = (key.0 as f64 * TILE_M, key.1 as f64 * TILE_M);
+        let fx = (player.x - x0).abs().max((player.x - x0 - TILE_M).abs());
+        let fz = (player.z - z0).abs().max((player.z - z0 - TILE_M).abs());
+        let far = (fx * fx + fz * fz).sqrt();
+        let age = frame.saturating_sub(since);
+        let ramp = (age as f64 / FADE_IN_FRAMES as f64).min(1.0);
+        let coarser = tiles.get(1).copied();
+        let fading = far > lv.radius - band || ramp < 1.0;
+        let coarsest = (l + 1..levels.len()).all(|k| skip & (1 << k) != 0);
+        if fading && (coarser.is_some() || coarsest) {
+            let flags =
+                4 | ((ramp * 255.0).round() as u32) << 8 | ((lv.radius * 16.0) as u32) << 16 | (band as u32) << 28;
+            out.push((l, slot, corner, 0x01, flags));
+            if let Some((l2, slot2, corner2, _)) = coarser {
+                out.push((l2, slot2, corner2, 0x02, 0));
+            }
+        } else {
+            out.push((l, slot, corner, 0xff, 0));
+        }
+    }
+    out
+}
+
+impl NearField {
     pub fn counts(&self) -> (usize, usize) {
         let ready = self.tiles.values().filter(|s| matches!(s, State::Ready { .. })).count();
         (ready, self.tiles.len() - ready)
@@ -449,5 +554,53 @@ mod tests {
         let a = tile_vertices(3, (-2, 5), LEVELS[1].n);
         let b = tile_vertices(3, (-2, 5), LEVELS[1].n);
         assert!(a.iter().zip(&b).all(|(x, y)| x.pos == y.pos && x.nrm == y.nrm));
+    }
+
+    fn unpack(w: f32) -> [f64; 3] {
+        let q = (-w - 1.0) as u32;
+        [q & 255, (q >> 8) & 255, (q >> 16) & 255].map(|c| (c as f64 / 255.0).powi(2))
+    }
+
+    #[test]
+    fn coarse_levels_carry_the_fine_ground_filtered_to_their_spacing() {
+        // R3 (B11): a coarser level must show what the fine level shows, averaged to its own
+        // spacing, or it aliases (PG1: moiré in the sand, flat blotchy stones in the mid ring).
+        let key = (3, -4);
+        let fine = tile_vertices(1, key, LEVELS[0].n);
+        let nf = LEVELS[0].n + 1;
+        for (level, lv) in LEVELS.iter().enumerate().skip(1) {
+            let n = lv.n;
+            let coarse = tile_vertices(1, key, n);
+            let r = LEVELS[0].n / n; // fine quads per coarse quad
+            let (mut err, mut var, mut mean) = (0.0, 0.0, 0.0);
+            let mut k = 0.0;
+            // Interior coarse vertices: average the fine vertices inside the footprint.
+            for j in 1..n {
+                for i in 1..n {
+                    let mut box_ = 0.0;
+                    let mut cnt = 0.0;
+                    for b in 0..r {
+                        for a in 0..r {
+                            let (fi, fj) = (i * r + a - r / 2, j * r + b - r / 2);
+                            box_ += unpack(fine[fj * nf + fi].pos[3])[1];
+                            cnt += 1.0;
+                        }
+                    }
+                    let want = box_ / cnt;
+                    let got = unpack(coarse[j * (n + 1) + i].pos[3])[1];
+                    err += (got - want) * (got - want);
+                    var += want * want;
+                    mean += want;
+                    k += 1.0;
+                }
+            }
+            let mean = mean / k;
+            let sd = (var / k - mean * mean).sqrt();
+            let rms = (err / k).sqrt();
+            assert!(
+                rms < 0.5 * sd.max(0.01),
+                "level {level}: rms error {rms:.4} against spread {sd:.4} of the filtered fine ground"
+            );
+        }
     }
 }

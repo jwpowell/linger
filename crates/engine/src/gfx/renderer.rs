@@ -77,6 +77,11 @@ pub struct DrawInstance {
     pub scale: f64,
     /// Lean of the instance about its base (rad), as a direction and angle (plants in wind).
     pub lean: glam::DVec2,
+    /// Ray mask (0xff: every ray sees it; 0x01 and 0x02: the finer and coarser tile of a detail
+    /// cross-fade, see common.glsl g_mask).
+    pub mask: u8,
+    /// Extra instance flags for a fading tile (bit 2 and up, see common.glsl tile_fade).
+    pub fade: u32,
 }
 
 pub struct DrawLight {
@@ -1429,10 +1434,10 @@ impl Renderer {
                 MeshKey::Tile(..) => 3,
                 _ => 0,
             };
-            table.push([b.vtx_off, b.idx_off, inst.material, flags]);
+            table.push([b.vtx_off, b.idx_off, inst.material, flags | inst.fade]);
             tl.push(vk::AccelerationStructureInstanceKHR {
                 transform: vk::TransformMatrixKHR { matrix },
-                instance_custom_index_and_mask: vk::Packed24_8::new(i as u32, 0xff),
+                instance_custom_index_and_mask: vk::Packed24_8::new(i as u32, inst.mask),
                 instance_shader_binding_table_record_offset_and_flags: vk::Packed24_8::new(
                     0,
                     vk::GeometryInstanceFlagsKHR::TRIANGLE_FACING_CULL_DISABLE.as_raw() as u8,

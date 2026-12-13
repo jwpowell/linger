@@ -1,0 +1,31 @@
+#version 460
+// Detail-level seams (R3, B11): the displayed image's brightness and fine contrast as a function
+// of ground distance. A ring where the near field changes detail shows as a step in either at
+// its radius. Run it on a still, converged view (after reference.build, or a few seconds still).
+// Ground only: normal within about 30° of up. Distance bins of 0.1 m out to 48 m.
+// Histogram: bins 0-479 count pixels, 1000-1479 sum contrast (|Δ log L| to the right and lower
+// neighbours, in 1/100), 2000-2479 sum log L (in 1/100, offset +10 so it stays positive).
+#include "probes/kernel.glsl"
+
+float lum(ivec2 p) {
+    vec3 c = imageLoad(img_ldr, clamp(p, ivec2(0), ivec2(F.res.xy) - 1)).rgb;
+    return max(dot(c * c, LUMA), 1e-4);
+}
+
+void main() {
+    ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+    if (kinside(px) && px.x < int(F.res.x) - 1 && px.y < int(F.res.y) - 1) {
+        vec3 nrm = imageLoad(img_normal, px).xyz;
+        float t = imageLoad(img_depth, px).r;
+        vec3 p = camera_ray(vec2(px) + 0.5) * t;
+        uint b = uint(length(p.xz) * 10.0);
+        if (nrm.y > 0.85 && t < 1e8 && b < 480u) {
+            float l = log(lum(px));
+            float c = 0.5 * (abs(l - log(lum(px + ivec2(1, 0)))) + abs(l - log(lum(px + ivec2(0, 1)))));
+            atomicAdd(kbins[b], 1u);
+            atomicAdd(kbins[1000u + b], uint(c * 100.0 + 0.5));
+            atomicAdd(kbins[2000u + b], uint((l + 10.0) * 100.0 + 0.5));
+        }
+    }
+    kreduce(vec4(0), vec4(0));
+}

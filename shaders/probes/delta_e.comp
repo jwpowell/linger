@@ -2,6 +2,8 @@
 // Image error against the supersampled reference (B11): both images go through the same display
 // mapping (this frame's eye model, without its noise), then CIEDE2000 between them in CIELAB (D65).
 // Build the reference first (reference.build) with the camera still.
+// params: 0, 1 a ground distance range in metres (when 1 is above 0: only ground pixels, normal
+// within about 30° of up, at that horizontal distance; used to compare detail levels, R3).
 // a = (sum ΔE, pixels with ΔE > 2, sum luminance, sum reference luminance). Histogram: ΔE in 0.01 steps.
 // Kernel image: (ΔE, luminance, reference luminance, 1).
 #include "probes/kernel.glsl"
@@ -54,7 +56,13 @@ float ciede2000(vec3 l1, vec3 l2) {
 void main() {
     ivec2 px = ivec2(gl_GlobalInvocationID.xy);
     vec4 a = vec4(0);
-    if (kinside(px)) {
+    bool counted = kinside(px);
+    if (counted && kparam(1) > 0.0) {
+        vec3 p = camera_ray(vec2(px) + 0.5) * imageLoad(img_depth, px).r;
+        float d = length(p.xz);
+        counted = imageLoad(img_normal, px).y > 0.85 && d >= kparam(0) && d < kparam(1);
+    }
+    if (counted) {
         vec3 dir = camera_ray(vec2(px) + 0.5);
         vec3 L = imageLoad(img_radiance, px).rgb;
         vec3 R = imageLoad(img_reference, px).rgb;
@@ -64,5 +72,5 @@ void main() {
         kbin(de, 100.0);
         imageStore(img_kernel, px, vec4(de, lum, rlum, 1.0));
     }
-    kreduce(a, vec4(0));
+    kreduce(a, vec4(counted ? 1.0 : 0.0, 0.0, 0.0, 0.0));
 }

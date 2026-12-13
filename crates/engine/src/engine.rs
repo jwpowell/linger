@@ -67,6 +67,7 @@ impl Reply {
 
 pub struct RenderParams {
     pub sky_samples: ParamId,
+    pub tile_skip: ParamId,
     pub view_mode: ParamId,
     pub exposure_bias: ParamId,
     pub auto_exposure: ParamId,
@@ -85,6 +86,14 @@ pub struct RenderParams {
 impl RenderParams {
     fn register(p: &mut Params) -> Self {
         Self {
+            tile_skip: p.register(
+                "render.tile_skip",
+                "S9",
+                PValue::I32(0),
+                (0.0, 15.0),
+                "bits",
+                "Near-field levels left undrawn (bit k is LEVELS[k], 0 the finest): to compare levels (R3)",
+            ),
             sky_samples: p.register(
                 "render.sky_samples",
                 "S9",
@@ -917,7 +926,7 @@ impl Engine {
             uploads.extend(std::mem::take(&mut nf.uploads).into_iter().map(|(slot, verts)| (level, slot, verts)));
         }
         self.r.upload_tiles(&uploads)?;
-        let (instances, lights) = self.draw_lists();
+        let (instances, lights) = self.draw_lists(f);
 
         // Capture jobs due this frame.
         let mut jobs = Vec::new();
@@ -1084,7 +1093,7 @@ impl Engine {
         }
     }
 
-    fn draw_lists(&self) -> (Vec<DrawInstance>, Vec<DrawLight>) {
+    fn draw_lists(&self, frame: u64) -> (Vec<DrawInstance>, Vec<DrawLight>) {
         let cam = DVec3::from(self.camera.pos);
         let mut inst = vec![DrawInstance {
             mesh: MeshKey::Ground,
@@ -1093,24 +1102,24 @@ impl Engine {
             yaw: 0.0,
             scale: 1.0,
             lean: glam::DVec2::ZERO,
+            mask: 0xff,
+            fade: 0,
         }];
         inst.push(DrawInstance { mesh: MeshKey::Far, ..inst[0] });
-        // A key's finest ready tile is the one drawn.
-        let mut drawn = std::collections::HashSet::new();
-        for (level, nf) in self.nearfield.iter().enumerate() {
-            for (key, slot, corner) in nf.ready() {
-                if !drawn.insert(key) {
-                    continue;
-                }
-                inst.push(DrawInstance {
-                    mesh: MeshKey::Tile(level as u32, slot as u32),
-                    material: crate::worldgen::MAT_SAND,
-                    pos: corner - cam,
-                    yaw: 0.0,
-                    scale: 1.0,
-                    lean: glam::DVec2::ZERO,
-                });
-            }
+        // A key's finest ready tile is drawn, fading into the next coarser one in its band (R3).
+        for (level, slot, corner, mask, fade) in
+            crate::nearfield::draw_tiles(&self.nearfield, frame, cam, self.params.i32(self.rp.tile_skip) as u32)
+        {
+            inst.push(DrawInstance {
+                mesh: MeshKey::Tile(level as u32, slot as u32),
+                material: crate::worldgen::MAT_SAND,
+                pos: corner - cam,
+                yaw: 0.0,
+                scale: 1.0,
+                lean: glam::DVec2::ZERO,
+                mask,
+                fade,
+            });
         }
         for (id, o) in self.scene.objects.iter() {
             inst.push(DrawInstance {
@@ -1120,6 +1129,8 @@ impl Engine {
                 yaw: o.yaw,
                 scale: o.scale,
                 lean: self.shrub_index.get(id).map(|&k| self.shrubs[k].sway.lean).unwrap_or_default(),
+                mask: 0xff,
+                fade: 0,
             });
         }
         let light = |pos: DVec3, lumens: f64, kelvin: f64, radius: f64| {

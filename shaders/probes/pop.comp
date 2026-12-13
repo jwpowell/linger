@@ -1,0 +1,29 @@
+#version 460
+// Detail pops (R3, B11): the mean change in log luminance over each 8x8 block from the last frame,
+// after following the motion vectors. Per-pixel noise averages out over a block; a patch of ground
+// that switches detail level in one frame moves the whole block. Run it while walking.
+// Only ground is counted (normal within about 30° of up, 3 to 45 m away), so plants, rock edges and
+// disocclusions don't fill the tail. params: 0 floor luminance (cd/m²). a = (sum d, valid pixels, 0, 0) per pixel.
+// Histogram: |block mean d| in 0.001 steps, one count per block with most of its pixels valid.
+#include "probes/kernel.glsl"
+
+void main() {
+    ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+    vec4 a = vec4(0);
+    if (kinside(px)) {
+        vec4 m = imageLoad(img_motion, px);
+        vec2 q = vec2(px) + 0.5 - m.xy;
+        float lo = max(kparam(0), 1e-6);
+        vec3 nrm = imageLoad(img_normal, px).xyz;
+        vec3 p = camera_ray(vec2(px) + 0.5) * imageLoad(img_depth, px).r;
+        float d = length(p.xz);
+        bool ground = nrm.y > 0.85 && d > 3.0 && d < 45.0;
+        if (ground && m.z > 0.5 && q.x >= 0.5 && q.y >= 0.5 && q.x <= F.res.x - 0.5 && q.y <= F.res.y - 0.5) {
+            float l1 = dot(imageLoad(img_radiance, px).rgb, LUMA);
+            float l0 = dot(history_at(q), LUMA);
+            a = vec4(log(max(l1, lo)) - log(max(l0, lo)), 1.0, 0.0, 0.0);
+        }
+    }
+    kreduce(a, vec4(0));
+    if (gl_LocalInvocationIndex == 0u && kred_a[0].y >= 48.0) kbin(abs(kred_a[0].x / kred_a[0].y), 1000.0);
+}
