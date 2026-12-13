@@ -131,7 +131,7 @@ impl RenderParams {
                 PValue::F32(250.0),
                 (50.0, 2000.0),
                 "cd/m²",
-                "Luminance of display white; the eye shows its adapted level at middle grey, 18% of it (after Ferwerda 1996)",
+                "Luminance of display white; the eye shows its adapted level at 12.7% of it, where a light meter puts the scene average (after Ferwerda 1996)",
             ),
             cone_regen: p.register(
                 "eye.cone_regen_s",

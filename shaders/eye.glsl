@@ -16,6 +16,9 @@
 // - Rod vision is colourless and seen slightly blue (Thompson et al. 2002); photon shot noise
 //   grows as rod signal falls; veiling glare from bright sources per the CIE 1999 general
 //   disability glare equation (age 25).
+// - Chromatic adaptation (von Kries) to the daylight illuminant, to CIECAM02's degree D.
+// - The Hunt effect: colourfulness grows with luminance (CIECAM02's F_L^0.25), so chroma is
+//   scaled by the scene-to-display ratio before the display curve.
 
 float log10f(float x) { return log(max(x, 1e-12)) * 0.4342944819; }
 
@@ -79,10 +82,44 @@ float rod_weight(float y) { return 1.0 - smoothstep(-2.3, 0.7, log10f(max(y, eye
 // it puts them in photopic-equivalent units, so a white surface reads the same to either system.
 const float SP_WHITE = 2.57;
 
+// Display level of the adapted world luminance, as a fraction of display white (see eye_map).
+const float MID_GREY = 0.127;
+
 // Visual threshold now, in photopic-equivalent cd/m², for cones and rods, including bleaching.
 void thresholds(out float tc, out float tr) {
     tc = tvi_cone(eye.adapted) * pow(10.0, eye.cone_elev);
     tr = tvi_rod(eye.rod_adapted) * pow(10.0, eye.rod_elev) / SP_WHITE;
+}
+
+// CIECAM02 luminance-level adaptation factor F_L for adapting luminance La (cd/m²).
+float ciecam_fl(float la) {
+    float a = 5.0 * la;
+    float k = 1.0 / (a + 1.0);
+    float k4 = k * k * k * k;
+    return 0.2 * k4 * a + 0.1 * (1.0 - k4) * (1.0 - k4) * pow(a, 1.0 / 3.0);
+}
+
+// The Hunt effect: colours look more colourful at higher luminance (perceived colourfulness
+// grows as F_L^0.25 in CIECAM02). A display at tens of cd/m² loses the colourfulness a sunlit
+// scene at thousands has, so chroma is scaled by the ratio of the two (about 1.4 at noon on
+// desert ground), capped at 1.25 because the display curve's toe already adds chroma to darks. Never below 1: dim scenes are left to the mesopic blend, which already fades
+// colour, so the loss isn't counted twice.
+float hunt_gain(float scene_la, float display_la) {
+    return clamp(pow(ciecam_fl(scene_la) / ciecam_fl(display_la), 0.25), 1.0, 1.25);
+}
+
+// Von Kries adaptation in cone space (Hunt-Pointer-Estevez on XYZ, from linear sRGB): cone
+// signals are scaled so the adapted white looks like the display's white (D65), to the degree D
+// that CIECAM02 gives for the adapting luminance (near complete in daylight, partial in dim light).
+const mat3 RGB_TO_LMS = mat3(0.3139902, 0.1553724, 0.0177523,
+                             0.6395129, 0.7578945, 0.1094421,
+                             0.0464975, 0.0867014, 0.8725692);
+vec3 adapt_white(vec3 L) {
+    float D = clamp(1.0 - (1.0 / 3.6) * exp((-eye.adapted - 42.0) / 92.0), 0.0, 1.0);
+    vec3 w = RGB_TO_LMS * eye.white.rgb;
+    vec3 d65 = RGB_TO_LMS * vec3(1.0);
+    vec3 k = D * d65 / max(w, vec3(1e-6)) + (1.0 - D);
+    return inverse(RGB_TO_LMS) * (k * (RGB_TO_LMS * L));
 }
 
 // Physical radiance L (cd/m² per channel) seen in direction dir, to linear display values.
@@ -93,14 +130,15 @@ void thresholds(out float tc, out float tr) {
 vec3 eye_map(vec3 L, vec3 dir, ivec2 px, bool noise) {
     if (F.view.w < 0.5) return aces(L * (1.0 / (1.2 * exp2(F.view.z))) * exp2(F.view.y));
     if (F.eye3.y > 0.5) L += glare_at(dir);
+    L = max(adapt_white(L), vec3(0.0));
     float white = F.eye2.z;
     float tc, tr;
     thresholds(tc, tr);
-    // The adapted world level is shown at middle grey (18% of display white), as a photograph
-    // exposes it. Ferwerda's half of white put sunlit ground in the curve's shoulder and flattened
-    // its contrast: dark stones read 1.7x darker than pale silt instead of the 3 to 4x that photos of
-    // the same ground show (docs/references/desert-wash.md).
-    float gain = tvi_cone(white * 0.18) / min(tc, tr);
+    // The adapted world level is shown where a light meter puts the scene average: 12.7% of
+    // display white (reflected-light calibration K = 12.5, ISO 2720), as a photograph exposes it.
+    // Ferwerda's half of white, and then 18%, put sunlit silt in the curve's shoulder and flattened
+    // the ground's contrast against the photos (o41: grey spread 0.27; ours was 0.17).
+    float gain = tvi_cone(white * MID_GREY) / min(tc, tr);
     float ls = scotopic(L);
     if (noise && F.eye3.z > 0.5) {
         // Photon shot noise in the rod signal.
@@ -112,5 +150,8 @@ vec3 eye_map(vec3 L, vec3 dir, ivec2 px, bool noise) {
     }
     float w = rod_weight(dot(L, LUMA)) * tc / (tc + tr);
     vec3 seen = (1.0 - w) * L + w * (ls / SP_WHITE) * rod_tint();
+    // Hunt effect: restore the colourfulness the scene's luminance gives, at constant luminance.
+    float y = dot(seen, LUMA);
+    seen = max(vec3(y) + hunt_gain(eye.adapted, white * MID_GREY) * (seen - vec3(y)), vec3(0.0));
     return aces(seen * gain / white * exp2(F.view.y));
 }

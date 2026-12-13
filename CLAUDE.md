@@ -66,6 +66,9 @@ These come from the architecture spec. Cite the id in a code comment where a rul
   thing (licensed, listed in `docs/references/`), put the current frame next to them, and write down the gaps that
   matter most. Keep doing that side-by-side as the work goes, so a look problem surfaces in days, not after a
   milestone. Physics checks (lux, darkness, grain) do not replace looking at the real place.
+- Checkpoints are status, never a stop (Jeremy's rule). Post a checkpoint or answer a side question, then keep
+  working in the same turn. Only stop for the playtest itself or for something only Jeremy can do. While a long
+  check runs (verify), do work that doesn't touch the binary or shaders it is using.
 - Check visual changes yourself through the live link (frames, probes, timings) before asking Jeremy to look.
   Jeremy wants a few large playtests, not many small checks.
 - Write the decision record in `docs/decisions/NNNN-title.md` when you choose between real alternatives.

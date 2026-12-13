@@ -12,6 +12,7 @@ const T_RIPPLE_FADE: u64 = 0x5249_5046;
 const T_CLAST: u64 = 0x434c_4153;
 const T_FINE: u64 = 0x4649_4e45;
 const T_SILT: u64 = 0x5349_4c54;
+const T_PATCH: u64 = 0x5041_5443;
 
 /// What the micro-relief puts at a point.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -52,6 +53,11 @@ struct Pack {
     tag: u64,
 }
 
+/// How much the share of empty cells swings from patch to patch (about 1.5 m across): bare silt
+/// openings and denser stony bands, as both the pavement and the wash photos show, instead of an
+/// even mix everywhere.
+const PATCHINESS: f64 = 0.3;
+
 /// Unit normals of a regular hexagon; each clast turns and bends them into its own outline.
 const HEX: [[f64; 2]; 6] = [
     [1.0, 0.0],
@@ -82,14 +88,15 @@ impl Micro {
             }
             Surface::Pavement => {
                 // Pavement: one layer of flat-lying angular stones, a few up to 7 cm across, most 1
-                // to 3 cm, about two thirds cover, on pale silt (the pavement photo in docs/references).
+                // to 3 cm, about three quarters cover, on pale silt (o41 in docs/references: the
+                // stones, not the silt, set the ground's tone).
                 self.clasts(
                     x,
                     z,
                     &[
-                        Pack { cell: 0.08, fill: 0.45, flat: 0.5, empty: 0.6, tag: T_CLAST ^ 0x50 },
-                        Pack { cell: 0.035, fill: 0.5, flat: 0.6, empty: 0.2, tag: T_CLAST ^ 0x51 },
-                        Pack { cell: 0.015, fill: 0.5, flat: 0.6, empty: 0.3, tag: T_FINE ^ 0x50 },
+                        Pack { cell: 0.08, fill: 0.5, flat: 0.5, empty: 0.3, tag: T_CLAST ^ 0x50 },
+                        Pack { cell: 0.035, fill: 0.5, flat: 0.6, empty: 0.05, tag: T_CLAST ^ 0x51 },
+                        Pack { cell: 0.015, fill: 0.5, flat: 0.6, empty: 0.15, tag: T_FINE ^ 0x50 },
                     ],
                 )
             }
@@ -129,7 +136,10 @@ impl Micro {
             for j in -1..=1 {
                 for i in -1..=1 {
                     let h = det::hash(self.seed, p.tag, cx + i, cz + j, 0, 0);
-                    if det::unit(det::mix(h ^ 7)) < p.empty {
+                    // Patchiness, read at the cell's centre so a clast is wholly there or not.
+                    let (ccx, ccz) = (((cx + i) as f64 + 0.5) * p.cell, ((cz + j) as f64 + 0.5) * p.cell);
+                    let patch = det::value3(self.seed, T_PATCH, [ccx * 0.7, ccz * 0.7, 0.0]);
+                    if det::unit(det::mix(h ^ 7)) < p.empty + PATCHINESS * patch {
                         continue;
                     }
                     let px = ((cx + i) as f64 + 0.2 + 0.6 * det::unit(h)) * p.cell;

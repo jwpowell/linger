@@ -110,13 +110,15 @@ fn coarse_plane(seed: u64, x: f64, z: f64) -> f64 {
 fn clast_kind(surface: Surface, id: u64) -> (u32, [f32; 3]) {
     // The lithology's material id is kept for S2 (footsteps, roughness) once it reads the tiles.
     use worldgen::{MAT_BASALT, MAT_CALICHE, MAT_SANDSTONE, MAT_VARNISHED};
+    // Read off o41 (docs/references): mostly dark grey varnished stones, a few lighter greys and
+    // only a scatter of brown and pink.
     const PAVEMENT: &[(f64, u32, [f32; 3])] = &[
-        (0.45, MAT_VARNISHED, [0.07, 0.07, 0.072]),
-        (0.25, MAT_BASALT, [0.13, 0.13, 0.135]),
-        (0.12, MAT_BASALT, [0.21, 0.20, 0.19]),
-        (0.08, MAT_VARNISHED, [0.15, 0.12, 0.10]),
-        (0.05, MAT_SANDSTONE, [0.34, 0.32, 0.29]),
-        (0.05, MAT_SANDSTONE, [0.24, 0.17, 0.15]),
+        (0.50, MAT_VARNISHED, [0.06, 0.06, 0.065]),
+        (0.25, MAT_BASALT, [0.11, 0.11, 0.115]),
+        (0.12, MAT_BASALT, [0.17, 0.17, 0.17]),
+        (0.05, MAT_VARNISHED, [0.13, 0.11, 0.095]),
+        (0.04, MAT_SANDSTONE, [0.28, 0.27, 0.25]),
+        (0.04, MAT_SANDSTONE, [0.20, 0.15, 0.13]),
     ];
     const BARS: &[(f64, u32, [f32; 3])] = &[
         (0.30, MAT_SANDSTONE, [0.28, 0.20, 0.16]),
@@ -137,8 +139,8 @@ fn clast_kind(surface: Surface, id: u64) -> (u32, [f32; 3]) {
             break;
         }
     }
-    // Lightness 0.8x to 1.25x, and a small shift between warm and cool.
-    let l = (0.8 + 0.45 * unit(0x4c4a)) as f32;
+    // Lightness 0.75x to 1.15x, and a small shift between warm and cool.
+    let l = (0.75 + 0.4 * unit(0x4c4a)) as f32;
     let t = ((unit(0x4c4b) - 0.5) * 0.12) as f32;
     let c = pick.2;
     (pick.1, [(c[0] * l * (1.0 + t)).min(0.9), (c[1] * l).min(0.9), (c[2] * l * (1.0 - t)).min(0.9)])
@@ -228,7 +230,8 @@ pub fn aggregate_albedo(seed: u64) -> [(u32, [f32; 3]); 2] {
         let n = 200;
         for j in 0..n {
             for i in 0..n {
-                let (x, z) = (i as f64 * 0.01 + 1000.0, j as f64 * 0.01 + 1000.0);
+                // A 10 m square, so the patchy stone cover averages out.
+                let (x, z) = (i as f64 * 0.05 + 1000.0, j as f64 * 0.05 + 1000.0);
                 let s = micro.sample(surface, x, z);
                 let c =
                     if s.clast { clast_kind(surface, s.clast_id).1 } else { worldgen::MATERIALS[matrix as usize].1 };

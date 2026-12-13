@@ -107,6 +107,24 @@ void main() {
     // Thresholds rise only for bleaching beyond the steady state of the current neural level,
     // since Ferwerda's curves already describe the steady state.
     float a = pupil_area(pd);
+    // Chromatic adaptation: the white the cones adapt to is the daylight falling on level ground,
+    // sun and moon through the air plus the sky's hemisphere (from the sky-view LUT). Lamps are
+    // left out, so lamplight stays warm against the night, as it looks.
+    vec3 wp = vec3(0);
+    if (F.sun_dir.w > 0.0) wp += sun_toa() * transmittance(cam_r(), F.sun_dir.y) * max(F.sun_dir.y, 0.0);
+    if (F.moon_dir.w > 0.0) wp += moon_toa() * transmittance(cam_r(), F.moon_dir.y) * max(F.moon_dir.y, 0.0);
+    for (int a = 0; a < 16; a++) {
+        for (int b = 0; b < 4; b++) {
+            // Cosine-weighted rings: elevation from equal steps in sin^2, azimuth around.
+            float u = (float(b) + 0.5) / 4.0;
+            float sy = sqrt(u);
+            float cy = sqrt(1.0 - u);
+            float az = (float(a) + 0.5) / 16.0 * 2.0 * PI;
+            wp += sky_radiance(vec3(cy * cos(az), sy, cy * sin(az))) * (PI / 64.0);
+        }
+    }
+    float wy = dot(wp, LUMA);
+    eye.white = vec4(wy > 0.0 ? wp / wy : vec3(1.0), 0.0);
     eye.cone_elev = CONE_ELEV_PER_BLEACH * max(pigment_steady(lc * a) - pc, 0.0);
     eye.rod_elev = ROD_ELEV_PER_BLEACH * max(pigment_steady(lr * a) - pr, 0.0);
 }

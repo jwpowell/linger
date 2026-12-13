@@ -19,8 +19,8 @@ pub const MAX_INSTANCES: usize = 8192;
 pub const MAX_LIGHTS: usize = 256;
 pub const MAX_PROBES: usize = 64;
 const N_TIMESTAMPS: u32 = 6;
-/// Eye state (common.glsl `Eye`): 12 scalars, then 20 glare vectors.
-const EYE_BYTES: u64 = 48 + 20 * 16;
+/// Eye state (common.glsl `Eye`): 12 scalars, 20 glare vectors, then the adapted white.
+const EYE_BYTES: u64 = 48 + 20 * 16 + 16;
 /// The probe buffer starts with a copy of the eye's 12 scalars.
 const PROBE_HEAD: usize = 48;
 
@@ -431,6 +431,9 @@ impl Renderer {
         // (The first frame settles it to the view anyway.)
         let mut init = [0.0f32; EYE_BYTES as usize / 4];
         init[..11].copy_from_slice(&[1000.0, 1000.0, 2500.0, 2500.0, 0.0, 0.5, 0.5, 2.5, 0.0, 0.0, 0.0]);
+        // Adapted white starts at the display's (D65, linear sRGB 1, 1, 1).
+        let n = init.len();
+        init[n - 4..n - 1].copy_from_slice(&[1.0, 1.0, 1.0]);
         eye.write(0, &init);
 
         use vk::ImageUsageFlags as U;

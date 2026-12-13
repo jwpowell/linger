@@ -65,6 +65,7 @@ layout(std430, set = 0, binding = 11) buffer Eye {
     float veil;        // veiling glare luminance at the centre of view, cd/m²
     float pad0;
     vec4 glare[2 * GLARE_SOURCES];
+    vec4 white;        // daylight illuminant on a level surface, luminance 1 (rgb); w unused
 } eye;
 layout(std430, set = 0, binding = 12) buffer Probe { vec4 head[3]; vec4 points[64]; vec4 normals[64]; vec4 results[64]; } probe;
 layout(std430, set = 0, binding = 13) buffer Capture { uint cap[]; };
