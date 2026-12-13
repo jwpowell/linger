@@ -1,0 +1,223 @@
+//! In-game playtest controls and the on-screen text that goes with them (PG1 feedback: the player
+//! never types live-link commands). Every control commits the same session changes the live link
+//! would (time, camera, lamp, eye settle), so a playtest replays exactly (I17). Dev builds only.
+use anyhow::Result;
+
+use crate::engine::Engine;
+use crate::player::Camera;
+use crate::scene::DevOp;
+use crate::session::Change;
+
+/// Named times of day the T key steps through.
+pub const TIMES: [(&str, f64); 6] =
+    [("dawn", 6.0), ("morning", 9.0), ("noon", 12.0), ("afternoon", 16.5), ("dusk", 19.25), ("night", 22.0)];
+
+/// A ready-made situation: where to stand (offset from the spawn point, x and z in metres),
+/// where to look, the time and the lamp.
+pub struct Scenario {
+    pub name: &'static str,
+    pub offset: [f64; 2],
+    pub yaw_deg: f64,
+    pub pitch_deg: f64,
+    pub hour: f64,
+    pub lamp: bool,
+}
+
+pub const SCENARIOS: [Scenario; 6] = [
+    Scenario { name: "Spawn at noon", offset: [0.0, 0.0], yaw_deg: 0.0, pitch_deg: -5.0, hour: 12.0, lamp: false },
+    Scenario {
+        name: "Pavement close-up, mid-morning",
+        offset: [-2.0, 3.0],
+        yaw_deg: 120.0,
+        pitch_deg: -55.0,
+        hour: 10.0,
+        lamp: false,
+    },
+    Scenario {
+        name: "Across the wash, late afternoon",
+        offset: [20.0, 12.0],
+        yaw_deg: 200.0,
+        pitch_deg: -3.0,
+        hour: 16.5,
+        lamp: false,
+    },
+    Scenario { name: "Shrubs at dusk", offset: [6.0, 8.0], yaw_deg: 75.0, pitch_deg: -12.0, hour: 19.25, lamp: false },
+    Scenario { name: "Lamp at night", offset: [0.0, 0.0], yaw_deg: 0.0, pitch_deg: -15.0, hour: 22.0, lamp: true },
+    Scenario { name: "Dawn over the wash", offset: [6.0, 8.0], yaw_deg: 90.0, pitch_deg: -2.0, hour: 6.0, lamp: false },
+];
+
+pub const HELP: &[&str] = &[
+    "WASD / arrows  walk        Shift  brisk walk      mouse drag  look",
+    "[ / ]  time -/+ 30 min (Shift: 5 min)     T  next time of day",
+    "1-6  scenarios (below)     L  lamp     N  write a note     H  hide this help",
+];
+
+impl Engine {
+    pub fn hour_now(&self) -> f64 {
+        self.clock(self.planet_time()).1
+    }
+
+    /// Jump the clock to `hour` today (or later today) and let the eye catch up at once, as the
+    /// live link's env.time does.
+    pub fn set_hour(&mut self, hour: f64) -> Result<()> {
+        let natural = self.planet_time() - self.scene.time_offset_s;
+        let offset_s = self.orbit.time_at_hour(natural, hour.rem_euclid(24.0)) - natural;
+        self.commit(Change::Dev { op: DevOp::Time { offset_s } })?;
+        self.commit(Change::EyeSettle)?;
+        Ok(())
+    }
+
+    pub fn scenario(&mut self, s: &Scenario, spawn: &Camera) -> Result<()> {
+        let mut c = self.camera.clone();
+        c.pos = [spawn.pos[0] + s.offset[0], spawn.pos[1], spawn.pos[2] + s.offset[1]];
+        c.yaw = s.yaw_deg.to_radians().rem_euclid(std::f64::consts::TAU);
+        c.pitch = s.pitch_deg.to_radians().clamp(-1.5, 1.5);
+        // Walking, not a floating dev view: the player stands on the ground there.
+        c.free = false;
+        self.commit(Change::Camera { camera: c })?;
+        if self.camera.lamp != s.lamp {
+            self.commit(Change::Lamp { on: s.lamp })?;
+        }
+        self.set_hour(s.hour)
+    }
+}
+
+/// What the HUD shows: the time, help, the note being typed, and short confirmations.
+pub struct Hud {
+    /// Drawn at all: on in the windowed game, off headless unless asked (hud.show).
+    pub visible: bool,
+    pub help: bool,
+    /// The note being typed (id, text so far).
+    pub note: Option<(u32, String)>,
+    /// A confirmation and the frame it was posted; shown for TOAST_FRAMES. Counted in frames, not
+    /// wall time, so a replay draws the same HUD.
+    toast: Option<(String, Option<u64>)>,
+}
+
+const TOAST_FRAMES: u64 = 240;
+
+impl Hud {
+    pub fn new(visible: bool) -> Self {
+        Self { visible, help: true, note: None, toast: None }
+    }
+
+    pub fn toast(&mut self, text: impl Into<String>) {
+        self.toast = Some((text.into(), None));
+    }
+
+    /// The lines to draw this frame, top left.
+    pub fn lines(&mut self, hour: f64, frame: u64) -> Vec<String> {
+        if !self.visible {
+            return Vec::new();
+        }
+        let h = hour.rem_euclid(24.0);
+        let mut out = vec![format!("{:02}:{:02}", h.floor() as u32, ((h.fract() * 60.0).floor() as u32).min(59))];
+        if let Some((id, text)) = &self.note {
+            out.push(String::new());
+            out.push(format!("NOTE {id}: {text}_"));
+            out.push("Enter saves, Esc saves as is, #word adds a tag".into());
+        }
+        if let Some((t, at)) = &mut self.toast {
+            let at = *at.get_or_insert(frame);
+            if frame < at + TOAST_FRAMES {
+                out.push(String::new());
+                out.push(t.clone());
+            }
+        }
+        if self.help {
+            out.push(String::new());
+            out.extend(HELP.iter().map(|s| s.to_string()));
+            for (i, s) in SCENARIOS.iter().enumerate() {
+                out.push(format!("  {}  {}", i + 1, s.name));
+            }
+        }
+        out
+    }
+}
+
+/// A playtest control, from a key in the windowed game or from the live link (hud.key), so the
+/// agent drives the same path the player does.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Control {
+    /// Move the clock by this many hours.
+    Time(f64),
+    NextTime,
+    Help,
+    Scenario(usize),
+}
+
+impl Control {
+    /// From a key name (winit KeyCode spelling: BracketLeft, KeyT, Digit3 ...); `fine` is Shift.
+    pub fn from_key(name: &str, fine: bool) -> Option<Self> {
+        let step = if fine { 5.0 / 60.0 } else { 0.5 };
+        Some(match name {
+            "BracketLeft" => Control::Time(-step),
+            "BracketRight" => Control::Time(step),
+            "KeyT" => Control::NextTime,
+            "KeyH" => Control::Help,
+            d if d.len() == 6 && d.starts_with("Digit") => {
+                let n: usize = d[5..].parse().ok()?;
+                if !(1..=SCENARIOS.len()).contains(&n) {
+                    return None;
+                }
+                Control::Scenario(n - 1)
+            }
+            _ => return None,
+        })
+    }
+}
+
+impl Engine {
+    pub fn control(&mut self, c: Control) -> Result<()> {
+        match c {
+            Control::Time(dh) => {
+                let h = self.hour_now() + dh;
+                self.set_hour(h)?;
+            }
+            Control::NextTime => {
+                let h = self.hour_now();
+                let next = TIMES.iter().find(|t| t.1 > h + 0.05).unwrap_or(&TIMES[0]);
+                self.hud.toast(format!("Time: {}", next.0));
+                self.set_hour(next.1)?;
+            }
+            Control::Help => self.hud.help = !self.hud.help,
+            Control::Scenario(i) => {
+                let s = &SCENARIOS[i];
+                self.hud.toast(format!("Scenario {}: {}", i + 1, s.name));
+                let spawn = self.spawn.clone();
+                self.scenario(s, &spawn)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hud_shows_time_note_and_help() {
+        let mut h = Hud::new(true);
+        h.toast("Note 3 saved");
+        h.note = Some((4, "dusty".into()));
+        let l = h.lines(19.5, 10);
+        assert_eq!(l[0], "19:30");
+        assert!(l.iter().any(|s| s == "NOTE 4: dusty_"));
+        assert!(l.iter().any(|s| s == "Note 3 saved"));
+        assert!(l.iter().any(|s| s.contains("6  Dawn over the wash")));
+        h.help = false;
+        h.note = None;
+        assert_eq!(h.lines(6.0, 11), vec!["06:00".to_string(), String::new(), "Note 3 saved".to_string()]);
+        assert_eq!(h.lines(6.0, 10 + TOAST_FRAMES), vec!["06:00".to_string()]);
+        assert!(Hud::new(false).lines(6.0, 0).is_empty());
+    }
+
+    #[test]
+    fn keys_map_to_controls() {
+        assert_eq!(Control::from_key("BracketRight", false), Some(Control::Time(0.5)));
+        assert_eq!(Control::from_key("Digit3", false), Some(Control::Scenario(2)));
+        assert_eq!(Control::from_key("Digit9", false), None);
+        assert_eq!(Control::from_key("KeyW", false), None);
+    }
+}

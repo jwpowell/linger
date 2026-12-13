@@ -1,0 +1,38 @@
+#version 460
+// Dev HUD (playtest): draws the on-screen text over the final image after captures and probes
+// have read it, so stills, clips and replays never contain it. Only dispatched in the window.
+#include "common.glsl"
+#include "hud.glsl"
+layout(local_size_x = 8, local_size_y = 8) in;
+
+void main() {
+    ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+    if (px.x >= int(F.res.x) || px.y >= int(F.res.y) || hud_info.w == 0u) return;
+    vec3 c = imageLoad(img_ldr, px).rgb;
+    // Text, top left: white glyphs on a dimmed band behind each line.
+    {
+        int sc = int(hud_info.z);
+        ivec2 q = px - ivec2(16);
+        ivec2 cell = ivec2(8 * sc, 10 * sc);
+        if (q.x >= 0 && q.y >= 0) {
+            ivec2 rc = q / cell;
+            if (rc.x < int(hud_info.x) && rc.y < int(hud_info.y)) {
+                uint row_start = uint(rc.y) * hud_info.x;
+                // The band spans the line's text; find its length (last non-space character).
+                uint len = 0u;
+                for (uint i = 0u; i < hud_info.x; i++) {
+                    uint ch = (hud_text[(row_start + i) >> 2] >> (((row_start + i) & 3u) * 8u)) & 255u;
+                    if (ch > 32u) len = i + 1u;
+                }
+                if (uint(rc.x) <= len && len > 0u) {
+                    c *= 0.35;
+                    ivec2 g = (q - rc * cell) / sc - ivec2(0, 1);
+                    uint idx = row_start + uint(rc.x);
+                    uint ch = (hud_text[idx >> 2] >> ((idx & 3u) * 8u)) & 255u;
+                    if (glyph_bit(ch, g)) c = vec3(1.0);
+                }
+            }
+        }
+    }
+    imageStore(img_ldr, px, vec4(c, 1.0));
+}

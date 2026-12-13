@@ -87,6 +87,8 @@ layout(std430, set = 0, binding = 23) readonly buffer StarCells { uint star_cell
 // (normal, view distance), in two pairs swapped each frame by the frame index's parity.
 layout(set = 0, binding = 24, rgba32f) uniform image2D img_accum[2];
 layout(set = 0, binding = 25, rgba32f) uniform image2D img_geo[2];
+// On-screen text (dev HUD): info = (cols, rows, scale, on), then characters, four to a word.
+layout(std430, set = 0, binding = 26) readonly buffer Hud { uvec4 hud_info; uint hud_text[]; };
 
 layout(push_constant) uniform PC { uvec4 a; uvec4 b; } pc;
 

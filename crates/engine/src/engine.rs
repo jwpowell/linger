@@ -245,6 +245,10 @@ pub struct Engine {
     pub rp: RenderParams,
     pub scene: Scene,
     pub camera: Camera,
+    /// Where the player started: scenarios are placed from here.
+    pub spawn: Camera,
+    /// Playtest HUD (time, help, notes, confirmations); drawn only when visible.
+    pub hud: crate::playtest::Hud,
     pub seed: u64,
     pub start_planet_s: f64,
     /// The site's place on the planet and the planet's motion: drives the sky (S7).
@@ -452,7 +456,9 @@ impl Engine {
             ep,
             rp,
             scene: Scene::new(seed),
+            spawn: camera.clone(),
             camera,
+            hud: crate::playtest::Hud::new(false),
             seed,
             start_planet_s,
             orbit,
@@ -598,6 +604,10 @@ impl Engine {
             Change::EyeSettle => {
                 self.settle_eye = true;
                 json!({})
+            }
+            Change::Hud { visible } => {
+                self.hud.visible = *visible;
+                json!({"hud": visible})
             }
         })
     }
@@ -933,6 +943,9 @@ impl Engine {
             Some(job)
         };
         let build_ms = ms(t_build);
+        let hud = self.hud.lines(self.hour_now(), self.r.frame_index());
+        let scale = if self.r.extent.height >= 1200 { 2 } else { 1 };
+        self.r.set_hud(&hud, scale);
         let t_render = Instant::now();
         let ok = self.r.render(
             &u,

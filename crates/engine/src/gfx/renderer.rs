@@ -17,6 +17,9 @@ use crate::worldgen::{self, Kind};
 pub const FRAMES_IN_FLIGHT: usize = 2;
 pub const MAX_INSTANCES: usize = 8192;
 pub const MAX_LIGHTS: usize = 256;
+/// On-screen text grid (shaders/hud.glsl): characters per line and lines.
+pub const HUD_COLS: usize = 96;
+pub const HUD_ROWS: usize = 32;
 pub const MAX_PROBES: usize = 64;
 const N_TIMESTAMPS: u32 = 6;
 /// Eye state (common.glsl `Eye`): 12 scalars, 20 glare vectors, then the adapted white.
@@ -228,6 +231,7 @@ struct Slot {
     capture: Buffer,
     probe: Buffer,
     kout: Buffer,
+    hud: Buffer,
     set: vk::DescriptorSet,
     queries: vk::QueryPool,
     pending: Option<Pending>,
@@ -289,6 +293,8 @@ pub struct Renderer {
     pool: vk::DescriptorPool,
     pub pipelines: HashMap<String, vk::Pipeline>,
     retired: Vec<(u64, vk::Pipeline)>,
+    /// HUD text for the post pass: [cols, rows, scale, on] then the characters, four to a word.
+    hud_data: Vec<u32>,
     vertices: Buffer,
     indices: Buffer,
     materials: Buffer,
@@ -349,6 +355,7 @@ impl Renderer {
             b(23, T::STORAGE_BUFFER),
             bn(24, T::STORAGE_IMAGE, 2),
             bn(25, T::STORAGE_IMAGE, 2),
+            b(26, T::STORAGE_BUFFER),
         ];
         let set_layout = unsafe {
             d.create_descriptor_set_layout(&vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings), None)?
@@ -365,7 +372,7 @@ impl Renderer {
         let sizes = [
             vk::DescriptorPoolSize { ty: T::ACCELERATION_STRUCTURE_KHR, descriptor_count: n },
             vk::DescriptorPoolSize { ty: T::STORAGE_IMAGE, descriptor_count: 15 * n },
-            vk::DescriptorPoolSize { ty: T::STORAGE_BUFFER, descriptor_count: 11 * n },
+            vk::DescriptorPoolSize { ty: T::STORAGE_BUFFER, descriptor_count: 12 * n },
             vk::DescriptorPoolSize { ty: T::UNIFORM_BUFFER, descriptor_count: n },
         ];
         let pool = unsafe {
@@ -484,6 +491,7 @@ impl Renderer {
             pool,
             pipelines: HashMap::new(),
             retired: Vec::new(),
+            hud_data: vec![0; 4 + HUD_COLS * HUD_ROWS / 4],
             vertices,
             indices,
             materials,
@@ -732,6 +740,8 @@ impl Renderer {
             MemoryLocation::GpuToCpu,
             "kernel out",
         )?;
+        let hud =
+            ctx.create_buffer(((4 + HUD_COLS * HUD_ROWS / 4) * 4) as u64, ssbo, MemoryLocation::CpuToGpu, "hud")?;
         let sls = [self.set_layout];
         let set = unsafe {
             d.allocate_descriptor_sets(
@@ -759,6 +769,7 @@ impl Renderer {
             capture,
             probe,
             kout,
+            hud,
             set,
             queries,
             pending: None,
@@ -794,6 +805,7 @@ impl Renderer {
             })
         };
         let (i24, i25) = (pair(&t.accum), pair(&t.geo));
+        let b26 = buf(&s.hud);
         use vk::DescriptorType as T;
         let w = |b: u32| vk::WriteDescriptorSet::default().dst_set(s.set).dst_binding(b);
         let writes = [
@@ -823,6 +835,7 @@ impl Renderer {
             w(23).descriptor_type(T::STORAGE_BUFFER).buffer_info(&b23),
             w(24).descriptor_type(T::STORAGE_IMAGE).image_info(&i24),
             w(25).descriptor_type(T::STORAGE_IMAGE).image_info(&i25),
+            w(26).descriptor_type(T::STORAGE_BUFFER).buffer_info(&b26),
         ];
         unsafe { self.ctx.device.update_descriptor_sets(&writes, &[]) };
     }
@@ -1048,6 +1061,24 @@ impl Renderer {
         Some(FrameDone { frame: p.frame, gpu, captures, probes, kernel, eye })
     }
 
+    /// Text to draw over the frame, top left, at `scale` screen pixels per font pixel. Empty
+    /// hides it. Lines are cut to HUD_COLS characters and HUD_ROWS lines; non-ASCII shows as '?'.
+    pub fn set_hud(&mut self, lines: &[String], scale: u32) {
+        let mut chars = vec![0u8; HUD_COLS * HUD_ROWS];
+        for (r, l) in lines.iter().take(HUD_ROWS).enumerate() {
+            for (c, ch) in l.chars().take(HUD_COLS).enumerate() {
+                chars[r * HUD_COLS + c] = if ch.is_ascii() { ch as u8 } else { b'?' };
+            }
+        }
+        self.hud_data[0] = HUD_COLS as u32;
+        self.hud_data[1] = HUD_ROWS as u32;
+        self.hud_data[2] = scale.max(1);
+        self.hud_data[3] = u32::from(!lines.is_empty());
+        for (i, w) in chars.chunks_exact(4).enumerate() {
+            self.hud_data[4 + i] = u32::from_le_bytes([w[0], w[1], w[2], w[3]]);
+        }
+    }
+
     /// Record, submit and present one frame. Returns false if the swapchain needs recreating.
     pub fn render(
         &mut self,
@@ -1124,6 +1155,7 @@ impl Renderer {
             })
             .collect();
         s.lights.write(0, &ld);
+        s.hud.write(0, &self.hud_data);
         if let Some(pj) = &probe {
             let mut buf = vec![[0f32; 4]; MAX_PROBES * 2];
             for (i, (p, n)) in pj.points.iter().zip(&pj.normals).enumerate().take(MAX_PROBES) {
@@ -1227,6 +1259,11 @@ impl Renderer {
             barrier(&d, cmd, P::COMPUTE_SHADER, rw, P::COMPUTE_SHADER | P::HOST, rw | A::HOST_READ);
         }
 
+        if self.swap.is_none() && self.hud_data[3] != 0 {
+            // Headless (hud.show): drawn before captures, so an agent can see what the player would.
+            dispatch("hud", w.div_ceil(8), h.div_ceil(8), &[0; 8])?;
+            barrier(&d, cmd, P::COMPUTE_SHADER, rw, P::COMPUTE_SHADER | P::TRANSFER, rw | A::TRANSFER_READ);
+        }
         for (c, off) in captures.iter().zip(&offsets) {
             let pc = [
                 c.region[0],
@@ -1279,6 +1316,12 @@ impl Renderer {
                 );
             }
             barrier(&d, cmd, P::TRANSFER, A::TRANSFER_WRITE, P::COMPUTE_SHADER, rw);
+        }
+        if self.swap.is_some() && self.hud_data[3] != 0 {
+            // In the window, after captures and probes have read the frame: stills and clips stay clean.
+            barrier(&d, cmd, P::COMPUTE_SHADER | P::TRANSFER, rw | A::TRANSFER_READ, P::COMPUTE_SHADER, rw);
+            dispatch("hud", w.div_ceil(8), h.div_ceil(8), &[0; 8])?;
+            barrier(&d, cmd, P::COMPUTE_SHADER, rw, P::COMPUTE_SHADER | P::TRANSFER, rw | A::TRANSFER_READ);
         }
         unsafe { d.cmd_write_timestamp2(cmd, P::COMPUTE_SHADER, s.queries, 4) };
 
@@ -1441,6 +1484,7 @@ impl Drop for Renderer {
                     &mut s.capture,
                     &mut s.probe,
                     &mut s.kout,
+                    &mut s.hud,
                 ] {
                     ctx.destroy_buffer(b);
                 }

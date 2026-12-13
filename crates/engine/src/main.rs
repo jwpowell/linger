@@ -11,6 +11,7 @@ mod nearfield;
 mod notes;
 mod params;
 mod player;
+mod playtest;
 mod probes;
 mod scene;
 mod script;
@@ -217,6 +218,7 @@ impl App {
             options(&self.args),
         )?;
         start_script(&mut e, &self.args.script);
+        e.hud.visible = true;
         self.engine = Some(e);
         self.window = Some(window);
         Ok(())
@@ -227,6 +229,21 @@ impl App {
         self.error = Some(e);
         el.exit();
     }
+}
+
+/// Playtest controls (time, scenarios, help): true when the key was one of them.
+fn control_key(e: &mut Engine, key: &PhysicalKey, repeat: bool, held: u32) -> bool {
+    let PhysicalKey::Code(code) = key else { return false };
+    let Some(c) = playtest::Control::from_key(&format!("{code:?}"), held & keys::BRISK != 0) else { return false };
+    // Holding a time key steps the clock; the others act once per press.
+    if repeat && !matches!(c, playtest::Control::Time(_)) {
+        return true;
+    }
+    if let Err(err) = e.control(c) {
+        log::error!("control: {err:#}");
+        e.hud.toast(format!("Failed: {err}"));
+    }
+    true
 }
 
 impl ApplicationHandler for App {
@@ -257,8 +274,14 @@ impl ApplicationHandler for App {
                 match &event.logical_key {
                     Key::Named(NamedKey::Enter | NamedKey::Escape) => {
                         match e.note_finish(id, &text, &[]) {
-                            Ok(_) => log::info!("note {id} saved"),
-                            Err(err) => log::error!("note {id}: {err:#}"),
+                            Ok(_) => {
+                                log::info!("note {id} saved");
+                                e.hud.toast(format!("Note {id} saved with a still and a 3 s clip"));
+                            }
+                            Err(err) => {
+                                log::error!("note {id}: {err:#}");
+                                e.hud.toast(format!("Note {id} failed: {err}"));
+                            }
                         }
                         if let Some(w) = &self.window {
                             w.set_title(&e.title());
@@ -305,6 +328,9 @@ impl ApplicationHandler for App {
                     log::error!("lamp: {err:#}");
                 }
             }
+            WindowEvent::KeyboardInput { event, .. }
+                if event.state == ElementState::Pressed
+                    && control_key(e, &event.physical_key, event.repeat, self.keys) => {}
             WindowEvent::KeyboardInput { event, .. } => {
                 let bit = match event.physical_key {
                     PhysicalKey::Code(KeyCode::KeyW | KeyCode::ArrowUp) => keys::FORWARD,
@@ -324,6 +350,7 @@ impl ApplicationHandler for App {
                 self.looking = state == ElementState::Pressed;
             }
             WindowEvent::RedrawRequested => {
+                e.hud.note = self.note.clone();
                 let input = Input { keys: self.keys, look: std::mem::take(&mut self.look) };
                 if let Err(err) = e.frame_live(input) {
                     self.fail(el, err);

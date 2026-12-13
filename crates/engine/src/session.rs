@@ -56,6 +56,11 @@ pub enum Change {
     /// Development: bring the eye to the steady state for the current view at once (S10), as
     /// after a time jump. Changes the rendered frames, so it is logged.
     EyeSettle,
+    /// Development: show or hide the playtest HUD. Headless, it is drawn into the frame (so an
+    /// agent can check it), which changes captures, so it is logged.
+    Hud {
+        visible: bool,
+    },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

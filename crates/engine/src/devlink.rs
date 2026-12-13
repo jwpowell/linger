@@ -66,6 +66,8 @@ pub const METHODS: &[(&str, &str)] = &[
     ("player.lamp", "{on?} Light or put out the carried lamp (toggles without on), as the L key does"),
     ("player.input", "{keys: [forward|back|left|right|brisk]} Hold these keys as the player would (empty releases)"),
     ("eye.settle", "Adapt the eye to the current view at once (env.time does this itself)"),
+    ("hud.show", "{on?} Show or hide the playtest HUD (headless it is drawn into captures, to check it)"),
+    ("hud.key", "{key, shift?} Press a playtest key as the player would: BracketLeft/Right, KeyT, KeyH, Digit1-6"),
     ("audio.state", "Sound levels by group (dB SPL), the device, and the traced propagation"),
     ("audio.clip", "{seconds?: 5, path?} Record what the listener hears to a float WAV; replies when done"),
     (
@@ -231,7 +233,7 @@ impl Engine {
             // Methods that answer later.
             "param.set" | "param.reset" | "scene.place" | "scene.move" | "scene.remove" | "scene.light"
             | "env.time" | "env.weather" | "overlay.remove" | "overlay.clear" | "camera.set" | "view.goto"
-            | "player.lamp" | "eye.settle" | "player.input" => match self.handle_change(method, &p) {
+            | "player.lamp" | "eye.settle" | "player.input" | "hud.show" => match self.handle_change(method, &p) {
                 Ok(v) => self.deferred.push((reply, v, received)),
                 Err(e) => reply.err(format!("{e:#}")),
             },
@@ -290,6 +292,17 @@ impl Engine {
                     Err(e) => reply.err(format!("{e:#}")),
                 }
             }
+            "hud.key" => {
+                let key = p.get("key").and_then(|v| v.as_str()).unwrap_or_default();
+                let shift = p.get("shift").and_then(|v| v.as_bool()).unwrap_or(false);
+                match crate::playtest::Control::from_key(key, shift) {
+                    Some(c) => match self.control(c) {
+                        Ok(()) => reply.ok(json!({"control": format!("{c:?}"), "hour": self.hour_now()})),
+                        Err(e) => reply.err(format!("{e:#}")),
+                    },
+                    None => reply.err(format!("{key} is not a playtest key")),
+                }
+            }
             _ => reply.result(self.handle_now(method, &p)),
         }
     }
@@ -306,6 +319,7 @@ impl Engine {
             "param.reset" => Change::ParamReset,
             "player.lamp" => Change::Lamp { on: p.get("on").and_then(|v| v.as_bool()).unwrap_or(!self.camera.lamp) },
             "eye.settle" => Change::EyeSettle,
+            "hud.show" => Change::Hud { visible: p.get("on").and_then(|v| v.as_bool()).unwrap_or(!self.hud.visible) },
             "player.input" => {
                 use crate::player::keys;
                 let mut k = 0;
