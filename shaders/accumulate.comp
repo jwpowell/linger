@@ -149,8 +149,12 @@ void main() {
             // 0.45 still). Even sub-pixel motion counts, since distant ground moves less than a pixel
             // a frame at walking pace. Under motion keep the history short and clamp it harder;
             // a still camera (motion exactly zero) still converges to 256 samples.
+            // Motion means the camera moved: the motion vectors also carry the sub-pixel jitter,
+            // which a still camera must keep averaging over.
+            bool cam_moved = any(notEqual(F.cam_delta.xyz, vec3(0.0))) || any(notEqual(F.cam_fwd.xyz, F.prev_fwd.xyz))
+                || any(notEqual(F.cam_right.xyz, F.prev_right.xyz));
             float speed = length(mv.xy);
-            float moving = clamp(speed / 0.02, 0.0, 1.0);
+            float moving = cam_moved ? 1.0 : 0.0;
             float cap = mix(MAX_SAMPLES, mix(12.0, 4.0, clamp(speed / 6.0, 0.0, 1.0)), moving);
             float k = mix(4.0, 2.0, moving);
             float lo = m1 - k * sd - 0.05 * m1 - 2.0 * st, hi = m1 + k * sd + 0.05 * m1 + 2.0 * st;
