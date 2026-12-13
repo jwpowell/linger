@@ -32,6 +32,9 @@ void main() {
         vec3 ind = indirect_illuminance(p, n, s, F.ints.w);
         L = albedo / PI * (es + ek + el + em + ind);
         L = through_sand(L, dir, t, n, es, ind);
+        vec3 thr;
+        vec3 air = aerial(dir, t, thr);
+        L = L * thr + air;
         depth = t;
     } else {
         prev = previous_pixel(dir, true);

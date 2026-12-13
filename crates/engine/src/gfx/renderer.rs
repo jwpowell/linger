@@ -31,6 +31,8 @@ pub enum MeshKey {
     Cube,
     Shrub,
     Stick,
+    /// The far terrain rings around the patch (mesh::far).
+    Far,
     /// A near-field ground tile: level, slot (nearfield.rs).
     Tile(u32, u32),
 }
@@ -63,6 +65,7 @@ impl Source {
     }
 }
 
+#[derive(Clone, Copy)]
 pub struct DrawInstance {
     pub mesh: MeshKey,
     pub material: u32,
@@ -377,6 +380,7 @@ impl Renderer {
         meshes.push((MeshKey::Cube, mesh::cube()));
         meshes.push((MeshKey::Shrub, mesh::shrub(seed)));
         meshes.push((MeshKey::Stick, mesh::stick()));
+        meshes.push((MeshKey::Far, mesh::far(seed)));
         // Room for the near-field tiles after the fixed meshes; the tiles of a level share one
         // index pattern.
         let levels = crate::nearfield::LEVELS;
@@ -1332,7 +1336,7 @@ impl Renderer {
             // Flag 1: the mesh carries a material per vertex (the dressed ground).
             // Bit 0: per-vertex albedo. Bit 1: near-field tile, whose normal w is a clast edge distance.
             let flags = match inst.mesh {
-                MeshKey::Ground => 1,
+                MeshKey::Ground | MeshKey::Far => 1,
                 MeshKey::Tile(..) => 3,
                 _ => 0,
             };

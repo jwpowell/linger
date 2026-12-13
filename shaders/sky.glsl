@@ -128,6 +128,45 @@ vec3 airglow(vec3 d) {
     return vec3(0.92, 1.0, 1.06) * F.atmo.y * van_rhijn * transmittance(r, d.y);
 }
 
+// Light from one source scattered toward -d at point p (radius rs): single scattering with its
+// phase function plus the multiple-scattering LUT.
+vec3 scatter_light(vec3 p, float rs, Medium m, vec3 d, vec3 ldir, vec3 E) {
+    float mu = dot(p / rs, ldir);
+    float c = dot(d, ldir);
+    vec3 single = transmittance(rs, mu) * (m.ray * phase_rayleigh(c) + vec3(m.mie * phase_mie(c)));
+    vec3 multi = multiscatter(rs, mu) * (m.ray + vec3(m.mie));
+    return E * (single + multi);
+}
+
+// Aerial perspective: the air between the camera and a surface t metres away along d. Returns
+// the light the air scatters toward the camera and sets thr to the surface's transmittance. The
+// same integral as the sky-view LUT, cut at the surface, so distant terrain fades into the sky
+// it stands against. A short path takes one step; a long one eight, denser near the camera.
+vec3 aerial(vec3 d, float t, out vec3 thr) {
+    float len = t * 1e-3;
+    vec3 o = vec3(0.0, cam_r(), 0.0);
+    vec3 es = F.sun_dir.w > 0.0 ? sun_toa() : vec3(0);
+    vec3 em = F.moon_dir.w > 0.0 ? moon_toa() : vec3(0);
+    int N = len < 0.05 ? 1 : 8;
+    thr = vec3(1.0);
+    vec3 L = vec3(0);
+    float t0 = 0.0;
+    for (int i = 0; i < N; i++) {
+        float f = (float(i) + 1.0) / float(N);
+        float t1 = len * f * f;
+        float dt = t1 - t0;
+        vec3 p = o + d * (t0 + 0.5 * dt);
+        t0 = t1;
+        float rs = length(p);
+        Medium m = medium(rs);
+        vec3 S = scatter_light(p, rs, m, d, F.sun_dir.xyz, es) + scatter_light(p, rs, m, d, F.moon_dir.xyz, em);
+        vec3 st = exp(-m.ext * dt);
+        L += thr * (S - S * st) / max(m.ext, vec3(1e-9));
+        thr *= st;
+    }
+    return L;
+}
+
 // Radiance of the sky in direction d from the camera: scattered sun and moon light plus airglow.
 // Rays that would meet the ground beyond the terrain patch see only the air in front of it, which
 // is darker than truth, never brighter (I5).

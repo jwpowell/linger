@@ -225,6 +225,6 @@ mod tests {
                 h.f64(ground_height(1, i as f64 * 3.7, j as f64 * 2.9));
             }
         }
-        assert_eq!(crate::hash::hex(h.finish()), "5425d3233c2fadaa");
+        assert_eq!(crate::hash::hex(h.finish()), "9710f7d6efc6a333");
     }
 }

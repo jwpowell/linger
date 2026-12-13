@@ -1076,6 +1076,7 @@ impl Engine {
             scale: 1.0,
             lean: glam::DVec2::ZERO,
         }];
+        inst.push(DrawInstance { mesh: MeshKey::Far, ..inst[0] });
         // A key's finest ready tile is the one drawn.
         let mut drawn = std::collections::HashSet::new();
         for (level, nf) in self.nearfield.iter().enumerate() {

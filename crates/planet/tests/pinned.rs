@@ -18,7 +18,7 @@ fn check(seed: u64, expected: &[(&str, &str)]) {
 
 #[test]
 fn generator_version_is_pinned() {
-    assert_eq!(GENERATOR_VERSION, 4);
+    assert_eq!(GENERATOR_VERSION, 5);
 }
 
 #[test]
@@ -28,16 +28,16 @@ fn seed_1_is_pinned() {
         &[
             ("astronomy", "a4737207ae0ee30e"),
             ("cascade_level_04", "467f281e6b6f75c1"),
-            ("cascade_level_08", "e8672065609e8043"),
-            ("cascade_level_12", "882c6ea9671dd5c7"),
-            ("cascade_level_16", "22a306b7652329cc"),
-            ("cascade_level_20", "ec8a5fa54d5ec4bb"),
-            ("generator_version", "4"),
+            ("cascade_level_08", "0bc038d4fbd44999"),
+            ("cascade_level_12", "69ecbc0ecb8ac33d"),
+            ("cascade_level_16", "713e74f310cf2fda"),
+            ("cascade_level_20", "6c969b7b4f0c89f1"),
+            ("generator_version", "5"),
             ("global", "fa0e463cca6e07f1"),
-            ("micro_45cm", "87af5b60d184d61d"),
-            ("patch_64m", "e46d23a7e6749766"),
-            ("site", "2b375a321f09a2e1"),
-            ("wash_128m", "b277bd730c8df3da"),
+            ("micro_45cm", "1c43b8c7132aebc4"),
+            ("patch_64m", "c4ecbbbb94e3454a"),
+            ("site", "66b9bd9f5c617b81"),
+            ("wash_128m", "f5d96500f12c8a72"),
         ],
     );
 }
@@ -48,17 +48,17 @@ fn seed_77_is_pinned() {
         77,
         &[
             ("astronomy", "25a3f4a4d19345cc"),
-            ("cascade_level_04", "0b26152c72c0dd17"),
-            ("cascade_level_08", "634e973bc8d892a7"),
-            ("cascade_level_12", "63cc39ac7853e2a7"),
-            ("cascade_level_16", "14ab71bfeb8cc97e"),
-            ("cascade_level_20", "e573660968ab53c7"),
-            ("generator_version", "4"),
+            ("cascade_level_04", "dda63c57837858aa"),
+            ("cascade_level_08", "d973ceeaa6c8e81b"),
+            ("cascade_level_12", "360c48d82224a8c7"),
+            ("cascade_level_16", "cb58ef3840684cd5"),
+            ("cascade_level_20", "7bd6a79854dd0f9a"),
+            ("generator_version", "5"),
             ("global", "f107a42038703a78"),
             ("micro_45cm", "0c5837f7220de2be"),
-            ("patch_64m", "8ab12df4c3b50852"),
-            ("site", "7031b798190e594d"),
-            ("wash_128m", "ac09291e7a8fbbf6"),
+            ("patch_64m", "9d5ad183e16f9292"),
+            ("site", "4ca2e4fa1f81107e"),
+            ("wash_128m", "dba41c4d39ad756d"),
         ],
     );
 }

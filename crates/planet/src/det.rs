@@ -45,6 +45,26 @@ fn lerp(a: f64, b: f64, t: f64) -> f64 {
     a + (b - a) * t
 }
 
+/// cos(2π·t) from exactly rounded operations: reduce to a quarter turn, then a Taylor polynomial
+/// to x^14 (error under 1e-9 on [0, π/2]). The same bits on every machine, unlike libm (P4).
+pub fn cos_turn(t: f64) -> f64 {
+    let r = (t - (t + 0.5).floor()).abs(); // [0, 0.5]
+    let (r, sign) = if r > 0.25 { (0.5 - r, -1.0) } else { (r, 1.0) };
+    let x = r * core::f64::consts::TAU;
+    let x2 = x * x;
+    // Horner form of 1 - x²/2! + x⁴/4! - ... - x¹⁴/14!.
+    let mut c = -1.0 / 87_178_291_200.0;
+    for k in [1.0 / 479_001_600.0, -1.0 / 3_628_800.0, 1.0 / 40_320.0, -1.0 / 720.0, 1.0 / 24.0, -0.5, 1.0] {
+        c = c * x2 + k;
+    }
+    sign * c
+}
+
+/// sin(2π·t), as cos_turn a quarter turn back.
+pub fn sin_turn(t: f64) -> f64 {
+    cos_turn(t - 0.25)
+}
+
 /// Value noise in 3D on the integer lattice, in [-1, 1].
 pub fn value3(seed: u64, tag: u64, p: [f64; 3]) -> f64 {
     let f = [p[0].floor(), p[1].floor(), p[2].floor()];
@@ -167,6 +187,16 @@ mod tests {
             let b = value3(5, 1, [p[0] + 1e-7, p[1], p[2]]);
             assert!((-1.0..=1.0).contains(&a));
             assert!((a - b).abs() < 1e-5);
+        }
+    }
+
+    #[test]
+    #[allow(clippy::disallowed_methods)] // libm only as the yardstick here
+    fn cos_turn_matches_cos() {
+        for i in -2000..2000 {
+            let t = i as f64 * 0.00137 + 0.3;
+            assert!((cos_turn(t) - (t * core::f64::consts::TAU).cos()).abs() < 1e-9, "{t}");
+            assert!((sin_turn(t) - (t * core::f64::consts::TAU).sin()).abs() < 1e-9, "{t}");
         }
     }
 }

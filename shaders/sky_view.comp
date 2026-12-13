@@ -6,14 +6,6 @@
 #include "common.glsl"
 layout(local_size_x = 8, local_size_y = 8) in;
 
-vec3 scatter_light(vec3 p, float rs, Medium m, vec3 d, vec3 ldir, vec3 E) {
-    float mu = dot(p / rs, ldir);
-    float c = dot(d, ldir);
-    vec3 single = transmittance(rs, mu) * (m.ray * phase_rayleigh(c) + vec3(m.mie * phase_mie(c)));
-    vec3 multi = multiscatter(rs, mu) * (m.ray + vec3(m.mie));
-    return E * (single + multi);
-}
-
 void main() {
     ivec2 px = ivec2(gl_GlobalInvocationID.xy);
     if (any(greaterThanEqual(px, SV_SIZE))) return;

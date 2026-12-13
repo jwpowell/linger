@@ -24,6 +24,16 @@ const ROUGH_RELAX: f64 = 0.8;
 const ROUGH_RELAX_FROM: u8 = 6;
 const SURFACE_ROUGHNESS_M: f64 = 2.0;
 
+/// Gullies (levels GULLY_FROM to GULLY_TO, about 600 m down to 10 m cells): water cuts slopes
+/// into valleys that run downhill, deeper where the slope is steeper (stream power grows with
+/// slope). Each level adds V-shaped valleys across the parent's downhill direction, one per
+/// parent cell, with relief GULLY_K times the drop across that width. Later levels cut the walls
+/// the earlier ones made, which branches the valleys. After Phacelle noise (Runevision, 2025):
+/// stripes oriented by a smooth direction field, blended as phasors so neighbours never cancel.
+const GULLY_FROM: u8 = 7;
+const GULLY_TO: u8 = 13;
+const GULLY_K: f64 = 0.4;
+
 const T_DETAIL: u64 = 101;
 const T_ROUGH: u64 = 102;
 
@@ -108,9 +118,10 @@ pub fn window(g: &Global, face: u8, level: u8, i0: i64, j0: i64, w: usize, h: us
     }
     let n = cells_per_edge(level) as i64;
     assert!(i0 >= 0 && j0 >= 0 && i0 + w as i64 <= n && j0 + h as i64 <= n, "window crosses a face edge");
-    // Parent cells needed: every parent of a child, plus one ring for the subdivision stencil.
-    let (pi0, pj0) = ((i0 >> 1) - 1, (j0 >> 1) - 1);
-    let (pi1, pj1) = (((i0 + w as i64 - 1) >> 1) + 1, ((j0 + h as i64 - 1) >> 1) + 1);
+    // Parent cells needed: every parent of a child, plus two rings: one for the subdivision
+    // stencil and one more for the slope at the neighbouring parents (gullies).
+    let (pi0, pj0) = ((i0 >> 1) - 2, (j0 >> 1) - 2);
+    let (pi1, pj1) = (((i0 + w as i64 - 1) >> 1) + 2, ((j0 + h as i64 - 1) >> 1) + 2);
     let pw = (pi1 - pi0 + 1) as usize;
     let ph = (pj1 - pj0 + 1) as usize;
     let parent = if level == 1 {
@@ -141,6 +152,40 @@ pub fn window(g: &Global, face: u8, level: u8, i0: i64, j0: i64, w: usize, h: us
         (0.5625 * a + 0.1875 * b + 0.1875 * c + 0.0625 * d, 0.5625 * ra + 0.1875 * rb + 0.1875 * rc + 0.0625 * rd)
     };
     let noise = |tag: u64, ci: i64, cj: i64| det::gauss(det::hash(seed, tag, face as i64, level as i64, ci, cj));
+    let gullies = (GULLY_FROM..=GULLY_TO).contains(&level);
+    // Valley depth at child cell (ci, cj), before the block mean is taken out.
+    let gully = |ci: i64, cj: i64| {
+        // Child centre in parent lattice units, and the four parent centres around it.
+        let (x, y) = ((ci as f64 + 0.5) * 0.5 - 0.5, (cj as f64 + 0.5) * 0.5 - 0.5);
+        let (qx, qy) = (x.floor(), y.floor());
+        let (tx, ty) = (x - qx, y - qy);
+        let (mut re, mut im, mut amp_sum) = (0.0, 0.0, 0.0);
+        for (dx, dy, wq) in
+            [(0, 0, (1.0 - tx) * (1.0 - ty)), (1, 0, tx * (1.0 - ty)), (0, 1, (1.0 - tx) * ty), (1, 1, tx * ty)]
+        {
+            let (qi, qj) = (qx as i64 + dx, qy as i64 + dy);
+            // Downhill gradient at the parent, metres per parent cell.
+            let gx = (p(qi + 1, qj).0 - p(qi - 1, qj).0) * 0.5;
+            let gy = (p(qi, qj + 1).0 - p(qi, qj - 1).0) * 0.5;
+            let g = (gx * gx + gy * gy).sqrt();
+            if g <= 0.0 {
+                continue;
+            }
+            // Across-slope coordinate in parent cells; one valley per parent cell.
+            let across = (x * -gy + y * gx) / g;
+            re += wq * det::cos_turn(across);
+            im += wq * det::sin_turn(across);
+            amp_sum += wq * GULLY_K * g;
+        }
+        let m = (re * re + im * im).sqrt();
+        if m <= 1e-12 {
+            return 0.0;
+        }
+        // A V valley where the blended phase is zero: |sin(θ/2)| = sqrt((1 - cos θ) / 2), in
+        // [0, 1]. Where directions disagree the phasors partly cancel (m < 1) and the valleys fade.
+        let v = ((1.0 - re / m) * 0.5).max(0.0).sqrt();
+        amp_sum * m * v
+    };
     let mut elev = Vec::with_capacity(w * h);
     let mut rough = Vec::with_capacity(w * h);
     for cj in j0..j0 + h as i64 {
@@ -157,7 +202,11 @@ pub fn window(g: &Global, face: u8, level: u8, i0: i64, j0: i64, w: usize, h: us
                 r = SURFACE_ROUGHNESS_M + (r - SURFACE_ROUGHNESS_M) * ROUGH_RELAX;
             }
             let (_, pr) = p(ci >> 1, cj >> 1);
-            let e = s + (pe - sub_mean) + amp * pr * (noise(T_DETAIL, ci, cj) - noise_mean);
+            let mut e = s + (pe - sub_mean) + amp * pr * (noise(T_DETAIL, ci, cj) - noise_mean);
+            if gullies {
+                let gully_mean = sibs.iter().map(|&(x, y)| gully(x, y)).sum::<f64>() * 0.25;
+                e += gully(ci, cj) - gully_mean;
+            }
             elev.push(e);
             rough.push(r);
         }

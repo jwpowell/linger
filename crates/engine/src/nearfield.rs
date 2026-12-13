@@ -142,7 +142,7 @@ fn grain_albedo(seed: u64, m: u32, x: f64, z: f64) -> [f32; 3] {
 
 /// A linear albedo packed into a vertex's otherwise unused w (negative marks it; the shader's
 /// vertex_albedo decodes it). Square-root coded, 8 bits a channel, for precision in the darks.
-fn pack_albedo(c: [f32; 3]) -> f32 {
+pub(crate) fn pack_albedo(c: [f32; 3]) -> f32 {
     let q = |v: f32| (v.max(0.0).sqrt() * 255.0).round().min(255.0) as u32;
     -((q(c[0]) | q(c[1]) << 8 | q(c[2]) << 16) as f32 + 1.0)
 }
