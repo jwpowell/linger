@@ -79,6 +79,8 @@ pub struct DrawInstance {
     pub scale: f64,
     /// Lean of the instance about its base (rad), as a direction and angle (plants in wind).
     pub lean: glam::DVec2,
+    /// Full orientation of a stone that has moved as a rigid body (G3); replaces yaw.
+    pub rot: Option<glam::DQuat>,
     /// Ray mask (0xff: every ray sees it; 0x01 and 0x02: the finer and coarser tile of a detail
     /// cross-fade, see common.glsl g_mask).
     pub mask: u8,
@@ -1480,7 +1482,8 @@ impl Renderer {
         let mut tl = Vec::with_capacity(instances.len());
         for (i, inst) in instances.iter().take(MAX_INSTANCES).enumerate() {
             let Some(b) = self.blas.get(&inst.mesh) else { continue };
-            let mut m = Mat3::from_rotation_y(-inst.yaw as f32) * (inst.scale as f32);
+            let r = inst.rot.map_or_else(|| Mat3::from_rotation_y(-inst.yaw as f32), |q| Mat3::from_quat(q.as_quat()));
+            let mut m = r * (inst.scale as f32);
             let lean = inst.lean.as_vec2();
             let a = lean.length();
             if a > 1e-5 {

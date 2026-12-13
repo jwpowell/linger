@@ -24,7 +24,7 @@ if args.shots then
   local c = {-6.4, 3.7}
   local px, pz = s[1] + (c[1] - s[1]) * 0.45, s[2] + (c[2] - s[2]) * 0.45
   local dx, dz = s[1] - px, s[2] - pz
-  local yaw = math.deg(math.atan(dx, -dz)) + (args.turn or 40)
+  local yaw = math.deg(math.atan2(dx, -dz)) + (args.turn or 40)
   local g = call("ground.state", {pos = {px, pz}})
   for _, pitch in ipairs({-25, -55}) do
     _call("camera.set", {pos = {px, g.surface_m + 1.62, pz}, yaw_deg = yaw, pitch_deg = pitch})

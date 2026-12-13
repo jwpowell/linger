@@ -108,6 +108,7 @@ pub const HELP: &[&str] = &[
     "[ / ]  time -/+ 30 min (Shift: 5 min)     T  next time of day",
     "F (or click while looking)  spade: dig where you look, F again throws the load     R  rain on/off",
     "G  a flood's tail comes down the wash (it dwindles over the next hour); G again stops it",
+    "E  hands: lift a stone you look at (E again sets it down where you look); too heavy, and you shove it",
     "1-8  scenarios (below)     L  lamp     N  write a note     H  hide this help",
 ];
 
@@ -223,6 +224,8 @@ pub enum Control {
     Rain,
     /// Send the tail of a flood down the wash from a storm upstream (G2).
     Stream,
+    /// The hands: lift, set down or shove the stone where the player looks (G3).
+    Hand,
 }
 
 impl Control {
@@ -237,6 +240,7 @@ impl Control {
             "KeyF" => Control::Spade,
             "KeyR" => Control::Rain,
             "KeyG" => Control::Stream,
+            "KeyE" => Control::Hand,
             d if d.len() == 6 && d.starts_with("Digit") => {
                 let n: usize = d[5..].parse().ok()?;
                 if !(1..=SCENARIOS.len()).contains(&n) {
@@ -265,6 +269,9 @@ impl Engine {
             Control::Help => self.hud.help = !self.hud.help,
             Control::Spade => {
                 self.spade_use()?;
+            }
+            Control::Hand => {
+                self.hand_use()?;
             }
             Control::Rain => {
                 // A summer thunderstorm cell over a desert wash rains 25 to 75 mm/h for a short while.

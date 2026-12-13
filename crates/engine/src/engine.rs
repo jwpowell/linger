@@ -328,6 +328,8 @@ pub struct Engine {
     /// Ground cells changed since the tiles and coarse mesh last caught up.
     ground_dirty: std::collections::BTreeSet<crate::ground::Cell>,
     pub spade: Spade,
+    /// Stones as rigid bodies (G3).
+    pub stones: crate::stones::Stones,
     /// Surface water on the ground around the spawn point (G2).
     pub surface_water: crate::water::Water,
     /// Where a stream coming down the wash enters the water window: cells and their shares.
@@ -701,6 +703,7 @@ impl Engine {
             ground: crate::ground::Ground::new(crate::ground::WashBase { seed }),
             ground_dirty: Default::default(),
             spade: Spade::default(),
+            stones: crate::stones::Stones::new(seed),
         })
     }
 
@@ -747,14 +750,28 @@ impl Engine {
                 json!({})
             }
             Change::Dev { op } => {
+                // A stone being simulated that a directive moves or removes leaves the simulation
+                // first; a placed rock joins it, so it falls and settles where it was put (I8).
+                if let crate::scene::DevOp::Move { id, .. } | crate::scene::DevOp::Remove { id } = op
+                    && self.stones.is_simulated(id)
+                {
+                    self.stones.clear();
+                }
                 let seq = self.scene.apply(op.clone(), self.frame_index())?;
+                if let crate::scene::DevOp::Place { id, kind: crate::worldgen::Kind::Rock, .. } = op
+                    && let Some(o) = self.scene.objects.get(id).cloned()
+                {
+                    self.stones.promote(id, &o, true, &mut self.ground);
+                }
                 json!({"overlay_seq": seq})
             }
             Change::OverlayRemove { seq } => {
+                self.stones.clear();
                 self.scene.remove_overlay_entry(*seq)?;
                 json!({})
             }
             Change::OverlayClear => {
+                self.stones.clear();
                 self.scene.clear_overlay();
                 json!({})
             }
@@ -798,6 +815,21 @@ impl Engine {
                 json!({"hud": visible})
             }
             Change::Spade { dig, x, z } => self.spade_start(*dig, *x, *z),
+            Change::Hand { eye, dir } => {
+                use crate::stones::Hand;
+                let h = self.stones.hand(DVec3::from(*eye), DVec3::from(*dir), &self.scene.objects, &mut self.ground);
+                let name = |id: &str| {
+                    self.scene.objects.get(id).map_or("stone", |o| crate::worldgen::MATERIALS[o.material as usize].0)
+                };
+                match h {
+                    Hand::Lifted { id, kg } => {
+                        json!({"lifted": id, "kg": kg, "material": name(&id)})
+                    }
+                    Hand::SetDown { id } => json!({"set_down": id}),
+                    Hand::Shoved { id, kg } => json!({"shoved": id, "kg": kg, "material": name(&id)}),
+                    Hand::Nothing => json!({"error": "nothing in reach"}),
+                }
+            }
         })
     }
 
@@ -913,6 +945,7 @@ impl Engine {
             ground.disturbed_height(x, z).map(f64::from)
         });
         self.ground_tick();
+        self.stones_tick();
         // Wind and plants (G4).
         let t = self.planet_time();
         let w = &self.scene.weather;
@@ -1003,7 +1036,9 @@ impl Engine {
             }));
         }
         let t_water = t0.elapsed();
-        self.ground_dirty.extend(self.ground.take_changed());
+        let changed = self.ground.take_changed();
+        self.stones.ground_changed(&changed, &self.scene.objects, &mut self.ground);
+        self.ground_dirty.extend(changed);
         if !self.ground_dirty.is_empty() && (self.tick.is_multiple_of(GROUND_PUSH_TICKS) || self.ground.is_settled()) {
             self.push_ground();
         }
@@ -1028,7 +1063,41 @@ impl Engine {
             let left = done.saturating_sub(self.tick) as f64 * TICK_DT;
             format!("{} ({left:.0} s)", if dig { "digging" } else { "throwing" })
         });
-        load.into_iter().chain(busy).collect()
+        let held = self.stones.held().map(|(id, kg)| {
+            let m = self.scene.objects.get(id).map_or("stone", |o| crate::worldgen::MATERIALS[o.material as usize].0);
+            format!("holding a {kg:.0} kg {m} stone (E sets it down where you look)")
+        });
+        load.into_iter().chain(busy).chain(held).collect()
+    }
+
+    /// Stones for this tick (G3): step the rigid bodies and write the poses of those that moved
+    /// back to the scene, which owns them as scenery again once they rest.
+    fn stones_tick(&mut self) {
+        let eye = DVec3::from(self.camera.pos);
+        let f = self.camera.forward();
+        let ahead = DVec3::new(f.x, 0.0, f.z).normalize_or(DVec3::NEG_Z);
+        for (id, p, r) in self.stones.tick(eye, ahead, &self.scene.objects, &mut self.ground) {
+            self.scene.set_pose(&id, p, r);
+        }
+    }
+
+    /// The player's hands where they look, within reach: logged as a change (S8).
+    pub fn hand_use(&mut self) -> Result<Value> {
+        let eye = DVec3::from(self.camera.pos);
+        let dir = self.camera.forward();
+        let v = self.commit(Change::Hand { eye: eye.to_array(), dir: dir.to_array() })?;
+        let kg = v.get("kg").and_then(Value::as_f64).unwrap_or(0.0);
+        let m = v.get("material").and_then(Value::as_str).unwrap_or("stone");
+        if v.get("lifted").is_some() {
+            self.hud.toast(format!("You lift a {kg:.0} kg {m} stone"));
+        } else if v.get("shoved").is_some() {
+            self.hud.toast(format!("Too heavy to lift ({kg:.0} kg of {m}): you shove it"));
+        } else if v.get("set_down").is_some() {
+            self.hud.toast("You set the stone down");
+        } else {
+            self.hud.toast("nothing in reach: look at a stone near your feet");
+        }
+        Ok(v)
     }
 
     /// Hand the changed ground to the tiles (rebuilt in place) and lower the coarse mesh under it.
@@ -1524,6 +1593,7 @@ impl Engine {
             yaw: 0.0,
             scale: 1.0,
             lean: glam::DVec2::ZERO,
+            rot: None,
             mask: 0xff,
             fade: 0,
         }];
@@ -1539,6 +1609,7 @@ impl Engine {
                 yaw: 0.0,
                 scale: 1.0,
                 lean: glam::DVec2::ZERO,
+                rot: None,
                 mask,
                 fade,
             });
@@ -1551,6 +1622,7 @@ impl Engine {
                 yaw: o.yaw,
                 scale: o.scale,
                 lean: self.shrub_index.get(id).map(|&k| self.shrubs[k].sway.lean).unwrap_or_default(),
+                rot: o.rot,
                 mask: 0xff,
                 fade: 0,
             });

@@ -68,6 +68,12 @@ pub enum Change {
         x: f64,
         z: f64,
     },
+    /// The player's hands along the look ray from `eye` (G3): set down what they hold, lift a
+    /// stone they can carry, shove one they cannot.
+    Hand {
+        eye: [f64; 3],
+        dir: [f64; 3],
+    },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

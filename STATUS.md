@@ -50,6 +50,19 @@ a dammed stream backs up 11 cm, overtops, lowers the crest 13 to 34 cm and cuts 
 60 fps, no frame over 50 ms, sim p99 14.1 ms, GPU p99 14.8 ms, deepest water 18 cm, deepest cut 25 cm. Not yet
 done: the window following the player, soaked water feeding the ground's cohesion, dug ground rebuilding its dressing.
 
+G3 first slice 2026-12-13 on `claude/water`: stones are Rapier rigid bodies (enhanced determinism), promoted from
+scenery when the hands touch them, the ground goes from under them, a moving stone reaches them or the live link
+places one, and demoted back to scenery when all rest (docs/decisions/0016). A promoted stone cuts its socket into
+the layered ground; lifted out, it leaves the hollow. Key E: lift a stone of 25 kg or less, carry it, E again sets it
+down where you look; heavier stones get a 90 N s shove. Tests: a dropped stone rests on the ground and demotes; a
+cobble set on a slab stays, set overhanging it topples; hands lift a 2 kg cobble and set it down within 15 cm, a
+shove leaves a tonne in place; digging under a stone brings it down; replays give identical poses. In game: a 1.8 kg
+basalt cobble lifted, carried 3.5 m at walking pace and set on a boulder (rolled off its dome, rest in 1.3 s); the
+323 kg boulder moves 1.5 cm under a shove; 60 fps, no frame over 50 ms. Fixed on the way: a quarter of the scenery
+rocks were drawn buried (placement heights off the wash's generation grid, up to 1.8 m under the drawn ground), and
+cobbles showed only a sliver (sunk to a fifth of their size; now a twentieth, about 40% of the height buried).
+Not yet: stone sounds, stones in water, the player's body against stones.
+
 PG1 called 2026-12-13 on 4d7a9c4. Full verify passes: GPU p99 14.1 ms, 0 darkness violations, shimmer p95 0.0145,
 ΔE mean ≤ 0.59, replay 6/6 captures and 45/45 states. C1 still fails, with the judge at 9/9. The playtest goes ahead
 anyway, as agreed. In progress on `claude/sparse-angular-stones`: rare large slabs, sparser angular stones, and

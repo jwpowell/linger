@@ -70,10 +70,12 @@ pub const METHODS: &[(&str, &str)] = &[
     ("hud.show", "{on?} Show or hide the playtest HUD (headless it is drawn into captures, to check it)"),
     (
         "hud.key",
-        "{key, shift?} Press a playtest key as the player would: BracketLeft/Right, KeyT, KeyH, KeyF (spade), KeyR (rain), KeyG (stream), Digit1-8",
+        "{key, shift?} Press a playtest key as the player would: BracketLeft/Right, KeyT, KeyH, KeyF (spade), KeyE (hands), KeyR (rain), KeyG (stream), Digit1-8",
     ),
     ("water.state", "{pos?: [x, z]} Surface water: depth at pos (default the last bite), volumes, wet cells"),
     ("spade.use", "Work the spade where the player looks, as the F key does; replies with the effort or why not"),
+    ("hand.use", "The hands where the player looks, as the E key does: lift, set down or shove a stone"),
+    ("stones.state", "Rigid bodies (G3): how many are simulated and awake, what is held, promotions and demotions"),
     (
         "ground.state",
         "{pos?: [x, z]} The spade's load and work, the dug ground, and the surface at pos (default: the last bite)",
@@ -601,6 +603,13 @@ impl Engine {
             "help" => json!(METHODS.iter().map(|(m, d)| json!({"method": m, "params": d})).collect::<Vec<_>>()),
             "ping" => json!({"frame": self.r.frame_index(), "tick": self.tick}),
             "spade.use" => self.spade_use()?,
+            "hand.use" => self.hand_use()?,
+            "stones.state" => {
+                let held = self.stones.held().map(|(id, kg)| json!({"id": id, "kg": kg}));
+                json!({"simulated": self.stones.active(), "awake": self.stones.awake(), "held": held,
+                       "promoted": self.stones.promoted, "demoted": self.stones.demoted,
+                       "moving": self.stones.awake_bodies().into_iter().map(|(id, p, v, w)| json!({"id": id, "pos": p.to_array(), "speed": v, "spin": w})).collect::<Vec<_>>()})
+            }
             "water.state" => {
                 let w = &self.surface_water;
                 let (x, z) = match p.get("pos").and_then(|v| v.as_array()) {

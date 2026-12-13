@@ -474,6 +474,28 @@ impl<B: Base> Ground<B> {
         }
     }
 
+    /// Lower cell c's surface to h where a stone's underside sat in it (G3). The generated world
+    /// drew the ground through its stones, so the socket's volume was stone, not ground: nothing
+    /// comes out. The walls are not woken; the stone holds them until it leaves (`stir`).
+    pub fn carve(&mut self, c: Cell, h: f32) -> bool {
+        let top = self.height(c);
+        if top <= h + 1e-4 {
+            return false;
+        }
+        let col = self.col_mut(c);
+        col.take(top - h);
+        col.disturbed = true;
+        self.changed.insert(c);
+        true
+    }
+
+    /// Let these cells and their neighbours fail again (a stone left the socket that held them).
+    pub fn stir(&mut self, cells: &[Cell]) {
+        for &c in cells {
+            self.wake(c);
+        }
+    }
+
     /// Cells whose surface changed since the last call.
     pub fn take_changed(&mut self) -> BTreeSet<Cell> {
         std::mem::take(&mut self.changed)

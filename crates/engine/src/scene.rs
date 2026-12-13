@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 
 use anyhow::{Result, anyhow, bail};
-use glam::DVec3;
+use glam::{DQuat, DVec3};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -21,6 +21,15 @@ pub struct Object {
     pub yaw: f64,
     pub scale: f64,
     pub base: bool,
+    /// Full orientation once the object has moved as a rigid body (G3); before that it stands
+    /// upright, turned by yaw.
+    pub rot: Option<DQuat>,
+}
+
+impl Object {
+    pub fn rotation(&self) -> DQuat {
+        self.rot.unwrap_or_else(|| DQuat::from_rotation_y(-self.yaw))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -134,6 +143,8 @@ pub struct Scene {
     pub time_offset_s: f64,
     pub weather: Weather,
     pub overlay: Vec<OverlayEntry>,
+    /// Where simulation has moved objects (G3, S3): kept over the base and overlay on rebuild.
+    moved: BTreeMap<String, (DVec3, DQuat)>,
     next_seq: u64,
     pub dirty: bool,
 }
@@ -155,6 +166,7 @@ impl Scene {
                 stream_l_s: 0.0,
             },
             overlay: Vec::new(),
+            moved: BTreeMap::new(),
             next_seq: 1,
             dirty: true,
         };
@@ -177,6 +189,7 @@ impl Scene {
                         yaw: b.yaw,
                         scale: b.scale,
                         base: true,
+                        rot: None,
                     },
                 )
             })
@@ -199,7 +212,22 @@ impl Scene {
         for op in ops {
             let _ = self.apply_op(&op);
         }
+        for (id, (p, r)) in &self.moved {
+            if let Some(o) = self.objects.get_mut(id) {
+                o.pos = *p;
+                o.rot = Some(*r);
+            }
+        }
         self.dirty = true;
+    }
+
+    /// Simulation moved an object (G3): only the owning subsystem calls this (I8).
+    pub fn set_pose(&mut self, id: &str, pos: DVec3, rot: DQuat) {
+        if let Some(o) = self.objects.get_mut(id) {
+            o.pos = pos;
+            o.rot = Some(rot);
+            self.moved.insert(id.to_string(), (pos, rot));
+        }
     }
 
     /// Check a directive and fill in defaults without applying it.
@@ -263,16 +291,22 @@ impl Scene {
                     Kind::Drift => worldgen::MAT_DRIFT,
                 });
                 let variant = if kind == Kind::Rock { variant % worldgen::ROCK_VARIANTS } else { 0 };
-                self.objects
-                    .insert(id, Object { kind, variant, material, pos: DVec3::from(pos), yaw, scale, base: false });
+                self.objects.insert(
+                    id,
+                    Object { kind, variant, material, pos: DVec3::from(pos), yaw, scale, base: false, rot: None },
+                );
             }
             DevOp::Move { id, pos, yaw, scale } => {
+                if pos.is_some() || yaw.is_some() {
+                    self.moved.remove(&id);
+                }
                 if let Some(o) = self.objects.get_mut(&id) {
                     if let Some(p) = pos {
                         o.pos = DVec3::from(p);
                     }
                     if let Some(y) = yaw {
                         o.yaw = y;
+                        o.rot = None;
                     }
                     if let Some(s) = scale {
                         o.scale = s;
@@ -284,6 +318,7 @@ impl Scene {
                 }
             }
             DevOp::Remove { id } => {
+                self.moved.remove(&id);
                 if self.objects.remove(&id).is_none() {
                     self.lights.remove(&id);
                 }
@@ -355,7 +390,8 @@ impl Scene {
             .filter(|(id, o)| ok(id, o.pos))
             .map(|(id, o)| {
                 json!({"id": id, "kind": o.kind, "material": worldgen::MATERIALS[o.material as usize].0,
-                       "pos": o.pos.to_array(), "yaw": o.yaw, "scale": o.scale, "base": o.base})
+                       "pos": o.pos.to_array(), "yaw": o.yaw, "scale": o.scale, "base": o.base,
+                       "rot": o.rot.map(|r| r.to_array())})
             })
             .collect();
         let lights: Vec<Value> = self
@@ -380,6 +416,9 @@ impl Scene {
             o.pos.to_array().iter().for_each(|v| h.f64(*v));
             h.f64(o.yaw);
             h.f64(o.scale);
+            if let Some(r) = o.rot {
+                r.to_array().iter().for_each(|v| h.f64(*v));
+            }
         }
         for (id, l) in &self.lights {
             h.str(id);

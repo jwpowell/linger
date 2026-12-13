@@ -122,7 +122,7 @@ pub fn base_objects(seed: u64) -> Vec<BaseObject> {
                 } else {
                     MAT_SANDSTONE
                 };
-                (if p.item == Item::Cobble { "cobble" } else { "boulder" }, Kind::Rock, m, 0.2)
+                (if p.item == Item::Cobble { "cobble" } else { "boulder" }, Kind::Rock, m, 0.05)
             }
             Item::Drift => ("drift", Kind::Drift, MAT_DRIFT, 0.0),
             Item::Shrub => ("shrub", Kind::Plant, MAT_SHRUB, 0.0),
@@ -132,7 +132,14 @@ pub fn base_objects(seed: u64) -> Vec<BaseObject> {
             kind,
             variant: if kind == Kind::Rock { (hash3(seed, k as i64, 4, 31) % ROCK_VARIANTS as u64) as u32 } else { 0 },
             material,
-            pos: DVec3::new(p.pos[0], p.pos[1] - p.size * sink, p.pos[2]),
+            // Seated on the ground as it is drawn (the coarse mesh the tiles refine). The wash's own
+            // placement height comes from its generation grid, which on banks and bar edges lay up to
+            // 2 m off the drawn ground and buried a quarter of the stones out of sight (seen in G3).
+            pos: DVec3::new(
+                p.pos[0],
+                crate::nearfield::coarse_plane(seed, p.pos[0], p.pos[2]) - p.size * sink,
+                p.pos[2],
+            ),
             yaw: p.turn * std::f64::consts::TAU,
             scale: p.size,
         });
@@ -241,6 +248,6 @@ mod tests {
                 h.f64(ground_height(1, i as f64 * 3.7, j as f64 * 2.9));
             }
         }
-        assert_eq!(crate::hash::hex(h.finish()), "9710f7d6efc6a333");
+        assert_eq!(crate::hash::hex(h.finish()), "a2d810776c508450");
     }
 }

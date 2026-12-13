@@ -27,6 +27,7 @@ shaderc = "0.10"
 png = "0.18"
 mlua = { version = "0.12.3", features = ["luau", "serialize"] }
 cpal = "0.18.2"
+rapier3d = { version = "0.36", features = ["enhanced-determinism"] }
 
 [lints]
 workspace = true

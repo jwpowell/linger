@@ -235,21 +235,44 @@ fn noise3(seed: u64, p: Vec3) -> f32 {
 /// A rough rock about 1 m across, flattened underneath.
 pub fn rock(seed: u64, variant: u32) -> Mesh {
     let mut m = icosphere(4);
-    let s = seed ^ (0xA0C0 + variant as u64);
-    let squash = 0.55 + 0.25 * worldgen::unit(worldgen::hash3(s, 1, 2, 3)) as f32;
+    let shape = RockShape::new(seed, variant);
     for v in &mut m.vertices {
-        let d = Vec3::from_slice(&v.pos[..3]);
-        let r =
-            0.5 * (1.0 + 0.28 * noise3(s, d * 1.7) + 0.10 * noise3(s + 1, d * 4.3) + 0.035 * noise3(s + 2, d * 11.0));
-        let mut p = d * r;
-        p.y *= squash;
-        if p.y < -0.1 {
-            p.y = -0.1 + (p.y + 0.1) * 0.3;
-        }
+        let p = shape.at(Vec3::from_slice(&v.pos[..3]));
         v.pos = [p.x, p.y, p.z, 1.0];
     }
     m.recompute_normals();
     m
+}
+
+/// Points on the same rock at a coarser subdivision: what its convex hull is built from (G3).
+pub fn rock_points(seed: u64, variant: u32) -> Vec<Vec3> {
+    let shape = RockShape::new(seed, variant);
+    icosphere(2).vertices.iter().map(|v| shape.at(Vec3::from_slice(&v.pos[..3]))).collect()
+}
+
+struct RockShape {
+    s: u64,
+    squash: f32,
+}
+
+impl RockShape {
+    fn new(seed: u64, variant: u32) -> Self {
+        let s = seed ^ (0xA0C0 + variant as u64);
+        RockShape { s, squash: 0.55 + 0.25 * worldgen::unit(worldgen::hash3(s, 1, 2, 3)) as f32 }
+    }
+
+    /// The rock's surface in the unit direction d.
+    fn at(&self, d: Vec3) -> Vec3 {
+        let s = self.s;
+        let r =
+            0.5 * (1.0 + 0.28 * noise3(s, d * 1.7) + 0.10 * noise3(s + 1, d * 4.3) + 0.035 * noise3(s + 2, d * 11.0));
+        let mut p = d * r;
+        p.y *= self.squash;
+        if p.y < -0.1 {
+            p.y = -0.1 + (p.y + 0.1) * 0.3;
+        }
+        p
+    }
 }
 
 fn add_box(m: &mut Mesh, xf: Mat3, origin: Vec3) {

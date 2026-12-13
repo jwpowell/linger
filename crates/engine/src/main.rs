@@ -17,6 +17,7 @@ mod probes;
 mod scene;
 mod script;
 mod session;
+mod stones;
 mod telemetry;
 mod water;
 mod wind;
