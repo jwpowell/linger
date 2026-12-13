@@ -53,6 +53,14 @@ Progress since (each checked side by side with the photos):
   where real ones are angular with a few big slabs. Stones carpet the ground, where o41 and o42 show a continuous
   sand matrix with stones scattered in it. And plants and hills, as before. Next for the ground: angular fractured
   clast outlines, a long-tailed size distribution with sparse large slabs, and much lower cover (about 40%).
+- Rounds 5 to 7, 2026-12-13: pavement is now angular stones scattered in silt, with a long-tailed size spread
+  (rare slabs to 15 cm, cover about 0.6), convex tops inside fractured outlines, mottled faces, varied silt and a
+  pale grit palette. The judge is still 6/6, with confidence down from 97 to 99% to 90 to 96%. Its cues now sit
+  below the 5 mm vertex grid. The stones read as flat cut-outs with no surface texture, and the matrix lacks sand
+  grain. Next (branch `claude/surface-detail`, untested) is sub-vertex surface detail in the shader: sand grains
+  and pitted stone faces as a band-limited normal and albedo perturbation (decision 0014, to write once measured).
+  Round 7 also said real o41 pavement packs denser than ours, so cover may go back up toward 0.7.
+- Verify is stopped at Jeremy's request (2026-12-13). Don't restart it until he says so.
 - Performance: frame stalls after camera jumps fixed (tile workers serialised on a lock); jumps hold 60 fps.
 - Plants (gaps 1, 4): left as stand-ins. o13 shows creosote about as dense as ours, so no thinning.
 
