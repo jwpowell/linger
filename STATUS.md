@@ -1,8 +1,21 @@
 # Status
 
-Updated 2026-12-13 (late evening).
+Updated 2026-12-13 (night).
 
 ## Now
+
+PG-G dry runs, 2026-12-13 night (`scripts/luau/pgg_dry_run.luau`, all six stops by their keys, headless, uncontended).
+- A ground runaway on generated slopes OOMed the machine (19.6 s ticks, 400k cells, 1,100 stones). Fixed: the ground
+  moves only in an 8 m square around the player (I7), with exact catch-up when the player arrives; stones keep their
+  seats (seated at the hull's widest point, socket cells released one by one, gather only around moving stones,
+  undermining only where ground was lost, friction 0.85).
+- Region tiles read band C on a 4 cm lattice, Catmull-Rom between (decision 0022; error p99 0.16 mm, max 0.2 mm), and
+  disturbed cells carry their rise: fine tiles 1.7 s mean to under 250 ms, 0 slow tiles.
+- Stones: the heightfield is rewritten in place for changed cells (128 rebuilds a run down to 15); at most 24 stones are
+  simulated (I7, `MAX_BODIES`); resting stones go back to scenery one by one.
+- Last run: 51 fps over 4,248 frames, frame interval p50 16.7 ms, p95 16.7, p99 20.5; sim p99 5.8 ms.
+- Known: walking into the stony ground at stop 1 still costs one frame of about 1.1 s; each stop jump waits 2 to 3 s for
+  its tiles (frames wait for their tile so replays stay exact). Not chased further: PG-G judges the land, not the hitch.
 
 Generator first proof (W6) on `claude/generator`, 2026-12-13 evening. The region is generated from a hand-set input
 file (`regions/mojave-block.json`; a second, `regions/granite-horst.json`, gives a different region with no code change).
