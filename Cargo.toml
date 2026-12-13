@@ -17,6 +17,13 @@ crossbeam-channel = "0.5"
 [profile.dev]
 opt-level = 1
 
+# Quick iteration: release speed for dependencies and the frame loop, no LTO, more parallel codegen
+# and incremental builds. `cargo build --profile fast`; the binary lands in target/fast/.
+[profile.fast]
+inherits = "release"
+incremental = true
+codegen-units = 256
+
 [profile.dev.package."*"]
 opt-level = 3
 

@@ -18,6 +18,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub const DEFAULT_ADDR: &str = "127.0.0.1:47800";
+/// An agent's headless game binds an ephemeral port (`127.0.0.1:0`) and writes the address it got
+/// here, relative to the working folder, so agents never reach the player's game on DEFAULT_ADDR.
+pub const AGENT_ADDR_FILE: &str = "sessions/agent.addr";
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Request {

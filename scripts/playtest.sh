@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Play a frozen copy of a commit (default: main), so agent work in the repo never reaches the game:
+# no shader hot reload from the repo, no rebuilt binary underneath it. Sessions and captures go to
+# the copy, ~/linger-play/<commit>/. The windowed game takes the player's port, 127.0.0.1:47800.
+#
+#   scripts/playtest.sh [REV] [-- game args]
+set -euo pipefail
+cd "$(git rev-parse --show-toplevel)"
+rev=main
+if [[ $# -gt 0 && $1 != -- ]]; then rev=$1; shift; fi
+[[ ${1:-} == -- ]] && shift
+sha=$(git rev-parse --short "$rev")
+play="$HOME/linger-play"
+dest="$play/$sha"
+if [[ ! -x $dest/linger ]]; then
+  src=$(mktemp -d)
+  trap 'git worktree remove --force "$src" >/dev/null 2>&1 || true' EXIT
+  git worktree add -q --detach "$src" "$sha"
+  # One target dir for every played commit, so building the next one is incremental.
+  (cd "$src" && CARGO_TARGET_DIR="$play/target" cargo build --release -p linger -p lingerctl)
+  mkdir -p "$dest/scripts"
+  cp "$play/target/release/linger" "$play/target/release/lingerctl" "$dest/"
+  cp -r "$src/shaders" "$dest/"
+  cp -r "$src/scripts/luau" "$dest/scripts/"
+fi
+echo "playing $sha from $dest"
+cd "$dest"
+exec ./linger "$@"

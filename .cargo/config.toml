@@ -1,0 +1,8 @@
+# Faster builds (friction review, 2026-12-13): sccache caches compiled crates across worktrees,
+# and mold links in a fraction of the default linker's time.
+[build]
+rustc-wrapper = "sccache"
+
+[target.x86_64-unknown-linux-gnu]
+linker = "clang"
+rustflags = ["-C", "link-arg=-fuse-ld=mold"]

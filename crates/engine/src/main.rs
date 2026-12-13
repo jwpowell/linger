@@ -60,7 +60,7 @@ fn parse_args() -> Result<Args> {
         headless: false,
         frames: None,
         replay: None,
-        link: Some(linger_link::DEFAULT_ADDR.into()),
+        link: None,
         width: 2560,
         height: 1440,
         vsync: true,
@@ -71,6 +71,7 @@ fn parse_args() -> Result<Args> {
         mute: false,
         sound: false,
     };
+    let mut link_set = false;
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
         let mut val = || it.next().with_context(|| format!("{arg} needs a value"));
@@ -78,8 +79,14 @@ fn parse_args() -> Result<Args> {
             "--headless" => a.headless = true,
             "--frames" => a.frames = Some(val()?.parse()?),
             "--replay" => a.replay = Some(val()?.into()),
-            "--link" => a.link = Some(val()?),
-            "--no-link" => a.link = None,
+            "--link" => {
+                a.link = Some(val()?);
+                link_set = true;
+            }
+            "--no-link" => {
+                a.link = None;
+                link_set = true;
+            }
             "--size" => {
                 let v = val()?;
                 let (w, h) = v.split_once('x').context("--size WxH")?;
@@ -99,6 +106,11 @@ fn parse_args() -> Result<Args> {
             }
             other => bail!("unknown argument {other}\n{USAGE}"),
         }
+    }
+    if !link_set {
+        // The player's windowed game takes the well-known port; a headless game (an agent's)
+        // takes an ephemeral one and writes it to AGENT_ADDR_FILE, so the two never collide.
+        a.link = Some(if a.headless { "127.0.0.1:0".into() } else { linger_link::DEFAULT_ADDR.into() });
     }
     Ok(a)
 }

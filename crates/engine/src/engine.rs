@@ -425,6 +425,11 @@ impl Engine {
             (Some(a), None) if cfg!(feature = "dev") => {
                 let l = LinkServer::start(a)?;
                 log::info!("live link listening on {}", l.addr);
+                if a.ends_with(":0") {
+                    let f = opts.sessions_dir.join("agent.addr");
+                    std::fs::create_dir_all(&opts.sessions_dir)?;
+                    std::fs::write(&f, l.addr.to_string())?;
+                }
                 Some(l)
             }
             _ => None,

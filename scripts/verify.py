@@ -19,7 +19,9 @@ are reported as "tracked" and do not fail the run (see TRACKED below); everythin
 
 Usage: scripts/verify.py [--quick] [--port N]
 """
+import atexit
 import json
+import signal
 import os
 import socket
 import subprocess
@@ -119,7 +121,36 @@ def audio_suite(L, out):
     return cases
 
 
+# Every game this script starts runs in its own process group, killed however the script ends
+# (exception, Ctrl-C, SIGTERM from a timeout), so no headless game is ever left behind.
+CHILDREN = []
+
+
+def spawn(args, **kw):
+    p = subprocess.Popen(args, start_new_session=True, **kw)
+    CHILDREN.append(p)
+    return p
+
+
+def kill_children(*_):
+    for p in CHILDREN:
+        if p.poll() is None:
+            try:
+                os.killpg(p.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
+
+def on_signal(sig, _frame):
+    kill_children()
+    raise SystemExit(f"verify: stopped by signal {sig}")
+
+
 def main():
+    atexit.register(kill_children)
+    signal.signal(signal.SIGTERM, on_signal)
+    signal.signal(signal.SIGINT, on_signal)
+    signal.signal(signal.SIGHUP, on_signal)
     build()
     stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H-%M-%SZ")
     out = os.path.join(ROOT, "captures", "verify", stamp)
@@ -128,7 +159,7 @@ def main():
     dirty = bool(subprocess.run(["git", "status", "--porcelain"], cwd=ROOT, capture_output=True, text=True).stdout.strip())
     bin_ = os.path.join(ROOT, "target", "release", "linger")
     log = open(os.path.join(out, "game.log"), "w")
-    game = subprocess.Popen([bin_, "--headless", "--size", "2560x1440", "--link", f"{ADDR[0]}:{ADDR[1]}"],
+    game = spawn([bin_, "--headless", "--size", "2560x1440", "--link", f"{ADDR[0]}:{ADDR[1]}"],
                             cwd=ROOT, stdout=subprocess.PIPE, stderr=log, text=True)
     results = {"budget": [], "darkness": [], "appearance": [], "determinism": {}, "audio": []}
     try:
@@ -193,7 +224,9 @@ def main():
     # Determinism: replay twice; both must reproduce everything and end in the same state.
     reps = []
     for _ in range(2):
-        r = subprocess.run([bin_, "--replay", session], cwd=ROOT, capture_output=True, text=True)
+        rp = spawn([bin_, "--replay", session], cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        out_, err_ = rp.communicate()
+        r = subprocess.CompletedProcess(rp.args, rp.returncode, out_, err_)
         reps.append(json.loads(r.stdout) if r.stdout.strip().startswith("{") else {"error": r.stderr[-2000:]})
     r0, r1 = reps
     results["determinism"] = {

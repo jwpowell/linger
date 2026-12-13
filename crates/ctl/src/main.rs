@@ -10,14 +10,16 @@
 //!   lingerctl wait [seconds]                wait until the game answers
 //!   lingerctl notes [session-dir]           build the playtest notes batch (batch.md, batch.html); offline
 //!
-//! Options: --addr HOST:PORT (or LINGER_LINK), --timeout SECONDS (default 60).
+//! Options: --addr HOST:PORT (or LINGER_LINK), --player, --timeout SECONDS (default 60).
+//! Without --addr or LINGER_LINK it talks to the headless game whose address is in
+//! sessions/agent.addr. It reaches the player's windowed game (127.0.0.1:47800) only with --player.
 
 mod batch;
 
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
-use linger_link::{DEFAULT_ADDR, LinkClient};
+use linger_link::{AGENT_ADDR_FILE, DEFAULT_ADDR, LinkClient};
 use serde_json::{Map, Value, json};
 
 fn parse_value(s: &str) -> Value {
@@ -38,14 +40,18 @@ fn kv_params(args: &[String]) -> Result<Value> {
 
 fn main() -> Result<()> {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
-    let mut addr = std::env::var("LINGER_LINK").unwrap_or_else(|_| DEFAULT_ADDR.to_string());
+    let mut addr = std::env::var("LINGER_LINK").ok();
     let mut timeout = 60.0f64;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
             "--addr" => {
-                addr = args.get(i + 1).context("--addr needs a value")?.clone();
+                addr = Some(args.get(i + 1).context("--addr needs a value")?.clone());
                 args.drain(i..i + 2);
+            }
+            "--player" => {
+                addr = Some(DEFAULT_ADDR.to_string());
+                args.remove(i);
             }
             "--timeout" => {
                 timeout = args.get(i + 1).context("--timeout needs a value")?.parse()?;
@@ -54,6 +60,13 @@ fn main() -> Result<()> {
             _ => i += 1,
         }
     }
+    let addr = match addr {
+        Some(a) => a,
+        None => match std::fs::read_to_string(AGENT_ADDR_FILE) {
+            Ok(a) => a.trim().to_string(),
+            Err(_) => String::new(),
+        },
+    };
     let Some(cmd) = args.first().cloned() else {
         bail!("usage: lingerctl <method> [key=value ...]   (try: lingerctl help)");
     };
@@ -67,6 +80,13 @@ fn main() -> Result<()> {
         };
         println!("{}", serde_json::to_string_pretty(&batch::build(&dir)?)?);
         return Ok(());
+    }
+
+    if addr.is_empty() {
+        bail!(
+            "no game address: start a headless game (it writes {AGENT_ADDR_FILE}), pass --addr, \
+             or pass --player to reach the player's windowed game"
+        );
     }
 
     if cmd == "wait" {
