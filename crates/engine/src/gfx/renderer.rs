@@ -623,6 +623,45 @@ impl Renderer {
         Ok(())
     }
 
+    /// Write rectangles of vertices into drawn tiles (level, slot, [i0, i1, j0, j1], rows), then
+    /// rebuild each touched tile's structure once.
+    pub fn patch_tiles(&mut self, patches: &[(usize, usize, [usize; 4], Vec<Vertex>)]) -> Result<()> {
+        if patches.is_empty() {
+            return Ok(());
+        }
+        unsafe { self.ctx.device.device_wait_idle()? };
+        let mut touched = std::collections::BTreeSet::new();
+        for (level, slot, r, verts) in patches {
+            let lv = crate::nearfield::LEVELS[*level];
+            let (v0, _, _) = self.tiles[*level];
+            let vo = v0 as usize + slot * lv.verts();
+            let w = r[1] - r[0] + 1;
+            for (row, j) in (r[2]..=r[3]).enumerate() {
+                let at = vo + j * (lv.n + 1) + r[0];
+                self.vertices.write(at * size_of::<Vertex>(), &verts[row * w..(row + 1) * w]);
+            }
+            touched.insert((*level, *slot));
+        }
+        let mut jobs = Vec::with_capacity(touched.len());
+        for (level, slot) in touched {
+            let (v0, i0, ntri) = self.tiles[level];
+            let lv = crate::nearfield::LEVELS[level];
+            let vo = v0 + (slot * lv.verts()) as u32;
+            let key = MeshKey::Tile(level as u32, slot as u32);
+            if let Some(mut old) = self.blas.remove(&key) {
+                unsafe { self.ctx.accel.destroy_acceleration_structure(old.accel, None) };
+                self.ctx.destroy_buffer(&mut old.buf);
+            }
+            jobs.push((key, vo, i0, lv.verts() as u32, ntri));
+        }
+        let geo: Vec<(u32, u32, u32, u32)> = jobs.iter().map(|j| (j.1, j.2, j.3, j.4)).collect();
+        let built = self.build_blases(&geo)?;
+        for (j, b) in jobs.into_iter().zip(built) {
+            self.blas.insert(j.0, b);
+        }
+        Ok(())
+    }
+
     fn build_blas(&self, vtx_off: u32, idx_off: u32, nvtx: u32, ntri: u32) -> Result<Blas> {
         Ok(self.build_blases(&[(vtx_off, idx_off, nvtx, ntri)])?.remove(0))
     }

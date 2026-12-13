@@ -61,6 +61,8 @@ pub const LEVELS: [Level; 4] = [
 /// Tiles are dropped only once they are this much further away (no flicker at the edge).
 const HYSTERESIS_M: f64 = 1.5;
 const DELAY_FRAMES: u64 = 20;
+/// Height samples a frame may spend patching small ground changes into drawn tiles (patch).
+const PATCH_BUDGET: usize = 8_000;
 /// Height of the fine surface above the coarse triangles, so the coarse mesh never shows through.
 const LIFT_M: f64 = 0.004;
 /// Prevailing sand-moving wind, toward the east-north-east (from 250°, see wind::regional).
@@ -94,6 +96,9 @@ pub struct NearField {
     view: GroundView,
     /// Uploads waiting for the renderer this frame: (slot, vertices).
     pub uploads: Vec<(usize, Vec<Vertex>)>,
+    /// Small changes patched into drawn tiles this frame: (slot, vertex rect [i0, i1, j0, j1] of
+    /// the tile's grid, its vertices row by row).
+    pub patches: Vec<(usize, [usize; 4], Vec<Vertex>)>,
     /// Requests made so far.
     asked: u64,
 }
@@ -292,49 +297,57 @@ struct BaseGrid {
     seed: u64,
     i0: i64,
     j0: i64,
-    n: usize,
+    /// Lattice columns and rows (0: no cut near, the triangles exactly).
+    nx: usize,
+    nz: usize,
     h: Vec<f64>,
 }
 
 impl BaseGrid {
     const STEP: f64 = 0.05;
 
-    fn new(seed: u64, x0: f64, z0: f64, size: f64) -> BaseGrid {
+    /// For tile `key`, sampled over [x0, x1] x [z0, z1] and a margin: the whole tile, or only the
+    /// rect a patch rewrites. Whether to interpolate is decided by the whole tile and the lattice is
+    /// fixed, so a patch gives exactly the values a rebuild would.
+    fn new(seed: u64, key: Key, (x0, z0): (f64, f64), (x1, z1): (f64, f64)) -> BaseGrid {
+        let (tx, tz) = (key.0 as f64 * TILE_M, key.1 as f64 * TILE_M);
         let w = worldgen::world(seed);
         let g = &w.ground;
         let (m, half) = (g.n - 1, g.half_extent());
         let pad = 0.6;
         let q = |v: f64| (((v + half) / g.spacing).floor().max(0.0) as usize).min(m - 1);
-        let cut = (q(z0 - pad)..=q(z0 + size + pad))
-            .any(|j| (q(x0 - pad)..=q(x0 + size + pad)).any(|i| w.cut_quads[j * m + i]));
+        let cut = (q(tz - pad)..=q(tz + TILE_M + pad))
+            .any(|j| (q(tx - pad)..=q(tx + TILE_M + pad)).any(|i| w.cut_quads[j * m + i]));
         let i0 = ((x0 - pad) / Self::STEP).floor() as i64;
         let j0 = ((z0 - pad) / Self::STEP).floor() as i64;
         if !cut {
-            return BaseGrid { seed, i0, j0, n: 0, h: Vec::new() };
+            return BaseGrid { seed, i0, j0, nx: 0, nz: 0, h: Vec::new() };
         }
-        let n = ((size + 2.0 * pad) / Self::STEP).ceil() as usize + 2;
-        let mut h = Vec::with_capacity(n * n);
-        for j in 0..n {
-            for i in 0..n {
+        let nx = ((x1 + pad) / Self::STEP).ceil() as i64 - i0 + 2;
+        let nz = ((z1 + pad) / Self::STEP).ceil() as i64 - j0 + 2;
+        let (nx, nz) = (nx as usize, nz as usize);
+        let mut h = Vec::with_capacity(nx * nz);
+        for j in 0..nz {
+            for i in 0..nx {
                 h.push(base_height(seed, (i0 + i as i64) as f64 * Self::STEP, (j0 + j as i64) as f64 * Self::STEP));
             }
         }
-        BaseGrid { seed, i0, j0, n, h }
+        BaseGrid { seed, i0, j0, nx, nz, h }
     }
 
     fn at(&self, x: f64, z: f64) -> f64 {
-        if self.n == 0 {
+        if self.nx == 0 {
             return base_height(self.seed, x, z);
         }
         let fx = x / Self::STEP - self.i0 as f64;
         let fz = z / Self::STEP - self.j0 as f64;
         let (i, j) = (fx.floor(), fz.floor());
-        if i < 0.0 || j < 0.0 || i as usize + 1 >= self.n || j as usize + 1 >= self.n {
+        if i < 0.0 || j < 0.0 || i as usize + 1 >= self.nx || j as usize + 1 >= self.nz {
             return base_height(self.seed, x, z);
         }
         let (u, v) = (fx - i, fz - j);
-        let k = j as usize * self.n + i as usize;
-        let (a, b, c, d) = (self.h[k], self.h[k + 1], self.h[k + self.n], self.h[k + self.n + 1]);
+        let (k, n) = (j as usize * self.nx + i as usize, self.nx);
+        let (a, b, c, d) = (self.h[k], self.h[k + 1], self.h[k + n], self.h[k + n + 1]);
         (a + (b - a) * u) * (1.0 - v) + (c + (d - c) * u) * v
     }
 }
@@ -435,21 +448,32 @@ fn edited(view: &GroundView, seed: u64, x: f64, z: f64) -> Option<(f64, [f32; 3]
 
 /// The vertices of tile (tx, tz), relative to its corner (tx·4 m, 0, tz·4 m).
 pub fn tile_vertices(seed: u64, key: Key, n_quads: usize, view: &GroundView) -> Vec<Vertex> {
+    tile_vertices_rect(seed, key, n_quads, view, [0, n_quads, 0, n_quads])
+}
+
+/// The vertices of a rectangle of tile `key`'s grid, columns r[0]..=r[1] and rows r[2]..=r[3],
+/// row by row: the same values tile_vertices gives there (every vertex depends only on the ground
+/// around it), so a small change can be patched into a drawn tile without rebuilding it.
+pub fn tile_vertices_rect(seed: u64, key: Key, n_quads: usize, view: &GroundView, r: [usize; 4]) -> Vec<Vertex> {
     let w = worldgen::world(seed);
     let micro = Micro::new(seed, PREVAILING_TOWARD, &w.wash.flow, &w.wash.placements);
     let (x0, z0) = (key.0 as f64 * TILE_M, key.1 as f64 * TILE_M);
     let step = TILE_M / n_quads as f64;
-    let n = n_quads + 1;
+    let (ri, rj) = (r[0], r[2]);
+    let (nx, nz) = (r[1] - r[0] + 1, r[3] - r[2] + 1);
     // One extra ring of heights for normals at the edges.
-    let m = n + 2;
-    let mut h = vec![0.0f64; m * m];
-    let mut col = vec![1.0f32; n * n];
-    let mut edge = vec![1.0f32; n * n];
+    let (mx, mz) = (nx + 2, nz + 2);
+    let mut h = vec![0.0f64; mx * mz];
+    let mut col = vec![1.0f32; nx * nz];
+    let mut edge = vec![1.0f32; nx * nz];
     // Coarser levels carry the fine surface averaged over each vertex's footprint (R3, B11): a box
     // of `sub` x `sub` samples. Point samples alias: 8 cm spacing on 8.5 cm ripples drew moiré, and
     // 2 cm spacing on 2 cm stones drew them flat and blotchy (PG1 notes 3 and 4).
     let sub = if n_quads >= 400 { 1 } else { 2 };
-    let grid = BaseGrid::new(seed, x0, z0, TILE_M);
+    // The rect and its ring of normal samples.
+    let lo = |o: f64, r: usize| o + (r as f64 - 1.0) * step;
+    let hi = |o: f64, r: usize| o + (r as f64 + 1.0) * step;
+    let grid = BaseGrid::new(seed, key, (lo(x0, r[0]), lo(z0, r[2])), (hi(x0, r[1]), hi(z0, r[3])));
     let base = |x: f64, z: f64| grid.at(x, z);
     let at = |x: f64, z: f64| -> (f64, [f32; 3], f32) {
         let (surface, si) = surface_at_by(seed, x, z, &base);
@@ -483,10 +507,10 @@ pub fn tile_vertices(seed: u64, key: Key, n_quads: usize, view: &GroundView) -> 
             None => (s.dh, c, s.edge.clamp(-0.05, 0.05) as f32),
         }
     };
-    for j in 0..m {
-        for i in 0..m {
-            let (x, z) = (x0 + (i as f64 - 1.0) * step, z0 + (j as f64 - 1.0) * step);
-            let inner = (1..=n).contains(&i) && (1..=n).contains(&j);
+    for j in 0..mz {
+        for i in 0..mx {
+            let (x, z) = (x0 + ((ri + i) as f64 - 1.0) * step, z0 + ((rj + j) as f64 - 1.0) * step);
+            let inner = (1..=nx).contains(&i) && (1..=nz).contains(&j);
             let (dh, c, e) = if sub == 1 {
                 at(x, z)
             } else {
@@ -513,24 +537,25 @@ pub fn tile_vertices(seed: u64, key: Key, n_quads: usize, view: &GroundView) -> 
                 // No outlines below the vertex spacing: the edge field stays outside every clast.
                 (dh / q, c.map(|v| v / q as f32 * shade), 0.05)
             };
-            h[j * m + i] = base(x, z) + LIFT_M + dh;
+            h[j * mx + i] = base(x, z) + LIFT_M + dh;
             if inner {
-                edge[(j - 1) * n + (i - 1)] = e;
-                col[(j - 1) * n + (i - 1)] = pack_albedo(c);
+                edge[(j - 1) * nx + (i - 1)] = e;
+                col[(j - 1) * nx + (i - 1)] = pack_albedo(c);
             }
         }
     }
-    let mut out = Vec::with_capacity(n * n);
-    for j in 0..n {
-        for i in 0..n {
+    let mut out = Vec::with_capacity(nx * nz);
+    for j in 0..nz {
+        for i in 0..nx {
             let (a, b) = (i + 1, j + 1);
-            let dx = (h[b * m + a - 1] - h[b * m + a + 1]) / (2.0 * step);
-            let dz = (h[(b - 1) * m + a] - h[(b + 1) * m + a]) / (2.0 * step);
+            let dx = (h[b * mx + a - 1] - h[b * mx + a + 1]) / (2.0 * step);
+            let dz = (h[(b - 1) * mx + a] - h[(b + 1) * mx + a]) / (2.0 * step);
             let len = (dx * dx + 1.0 + dz * dz).sqrt();
+            let (vi, vj) = (ri + i, rj + j);
             out.push(Vertex {
-                pos: [(i as f64 * step) as f32, h[b * m + a] as f32, (j as f64 * step) as f32, col[j * n + i]],
+                pos: [(vi as f64 * step) as f32, h[b * mx + a] as f32, (vj as f64 * step) as f32, col[j * nx + i]],
                 // w: signed distance to a clast outline (the tile instance is drawn in edge mode).
-                nrm: [(dx / len) as f32, (1.0 / len) as f32, (dz / len) as f32, edge[j * n + i]],
+                nrm: [(dx / len) as f32, (1.0 / len) as f32, (dz / len) as f32, edge[j * nx + i]],
             });
         }
     }
@@ -621,6 +646,7 @@ impl NearField {
             res_rx,
             view: GroundView::default(),
             uploads: Vec::new(),
+            patches: Vec::new(),
             asked: 0,
         }
     }
@@ -741,6 +767,75 @@ impl NearField {
         }
     }
 
+    /// A small change (a footprint, a spadeful) goes into the drawn tiles at once, worked out here
+    /// on the main thread, instead of waiting DELAY_FRAMES and the upload queue for a rebuild (PG2
+    /// note 1: footprints popped in a second after the foot lifted). Only the vertices the changed
+    /// cells can reach are recomputed (edited() blends over one cell; normals and the coarser
+    /// levels' box filter reach a vertex or two further). Tiles with a rebuild in flight, and
+    /// changes too large to do in a frame, are returned for ground_changed. Pure in the seed and
+    /// the view, decided at the same tick as before, so replays match.
+    pub fn patch(
+        &mut self,
+        seed: u64,
+        view: &GroundView,
+        cells: &BTreeSet<(i32, i32)>,
+        keys: &BTreeSet<Key>,
+    ) -> BTreeSet<Key> {
+        use crate::ground::CELL;
+        let n = self.level.n;
+        // Only the finest level, which draws everything within 6 m: a coarser tile for the same
+        // key shows the change only from 6 m out, by when its rebuild is long in. Patching all
+        // four levels cost about 25 ms of a tick for a footprint (B1).
+        if n < LEVELS[0].n {
+            return keys.clone();
+        }
+        let step = TILE_M / n as f64;
+        let reach = CELL + 2.0 * step;
+        // A tile's vertex rect: the changed cells' reach, clipped to its grid.
+        let mut rects: Vec<(Key, usize, [usize; 4])> = Vec::new();
+        let mut rest = BTreeSet::new();
+        let mut cost = 0usize;
+        for &k in keys {
+            let slot = match self.tiles.get(&k) {
+                Some(State::Ready { slot, redo: None, .. }) => *slot,
+                Some(_) => {
+                    rest.insert(k);
+                    continue;
+                }
+                None => continue,
+            };
+            let (x0, z0) = (k.0 as f64 * TILE_M, k.1 as f64 * TILE_M);
+            let mut b = [f64::MAX, f64::MIN, f64::MAX, f64::MIN];
+            for &(i, j) in cells {
+                let (cx0, cz0) = (i as f64 * CELL - reach, j as f64 * CELL - reach);
+                let (cx1, cz1) = ((i + 1) as f64 * CELL + reach, (j + 1) as f64 * CELL + reach);
+                if cx1 < x0 || cx0 > x0 + TILE_M || cz1 < z0 || cz0 > z0 + TILE_M {
+                    continue;
+                }
+                b = [b[0].min(cx0), b[1].max(cx1), b[2].min(cz0), b[3].max(cz1)];
+            }
+            if b[0] > b[1] {
+                continue;
+            }
+            let lo = |v: f64, o: f64| (((v - o) / step).floor().max(0.0) as usize).min(n);
+            let hi = |v: f64, o: f64| (((v - o) / step).ceil().max(0.0) as usize).min(n);
+            let r = [lo(b[0], x0), hi(b[1], x0), lo(b[2], z0), hi(b[3], z0)];
+            let sub = if n >= 400 { 1 } else { 2 };
+            cost += (r[1] - r[0] + 3) * (r[3] - r[2] + 3) * sub * sub;
+            rects.push((k, slot, r));
+        }
+        // About 10 ms of one core at most (a footprint is about 3000); past that the workers rebuild.
+        if cost > PATCH_BUDGET {
+            rest.extend(rects.iter().map(|r| r.0));
+            return rest;
+        }
+        self.view = view.clone();
+        for (k, slot, r) in rects {
+            self.patches.push((slot, r, tile_vertices_rect(seed, k, n, view, r)));
+        }
+        rest
+    }
+
     /// Ready tiles as (key, slot, corner position, frame it went in).
     pub fn ready(&self) -> impl Iterator<Item = (Key, usize, DVec3, u64)> + '_ {
         self.tiles.iter().filter_map(|(k, s)| match s {
@@ -812,6 +907,37 @@ impl NearField {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_patched_rect_matches_the_rebuilt_tile() {
+        // A footprint's cells, then the rect patch() would write, against the whole tile rebuilt.
+        let mut cells = BTreeMap::new();
+        for i in 20..32 {
+            for j in 60..66 {
+                let top = base_height(1, (i as f64 + 0.5) * 0.02, (j as f64 + 0.5) * 0.02) as f32 - 0.015;
+                cells.insert((i, j), GroundCell { top, mat: crate::ground::Mat::Sand, moisture: 0.0 });
+            }
+        }
+        let view: GroundView = std::sync::Arc::new(cells);
+        // A tile clear of the channel (0, 0), and one the cut runs through, where the base is
+        // interpolated from a lattice.
+        let cut = (-20..20)
+            .flat_map(|a| (-20..20).map(move |b| (a, b)))
+            .find(|&k| BaseGrid::new(1, k, (0.0, 0.0), (0.0, 0.0)).nx > 0)
+            .expect("a tile in the cut");
+        for (key, n) in [((0, 0), 100), ((0, 0), 200), (cut, 100), (cut, 200)] {
+            let full = tile_vertices(1, key, n, &view);
+            let r = [15, 80, 100, 160].map(|v| v * n / 200);
+            let part = tile_vertices_rect(1, key, n, &view, r);
+            let w = r[1] - r[0] + 1;
+            for (row, j) in (r[2]..=r[3]).enumerate() {
+                for i in r[0]..=r[1] {
+                    let (a, b) = (full[j * (n + 1) + i], part[row * w + i - r[0]]);
+                    assert!(a.pos == b.pos && a.nrm == b.nrm, "n {n} vertex ({i}, {j}) differs");
+                }
+            }
+        }
+    }
 
     #[test]
     fn a_bank_runs_straight_and_the_coarse_mesh_stays_under_it() {

@@ -1189,7 +1189,8 @@ impl Engine {
         }
         let frame = self.frame_index();
         for nf in &mut self.nearfield {
-            nf.ground_changed(frame, &view, &keys);
+            let rest = nf.patch(self.seed, &view, &dirty, &keys);
+            nf.ground_changed(frame, &view, &rest);
         }
         // Coarse mesh: every quad must lie under the fine surface, so each vertex drops by the
         // most any cell in its four quads needs (bilinear weights sum to one).
@@ -1475,12 +1476,14 @@ impl Engine {
         }
         let (kernel, copy_history) = self.kernel_job();
         // Near-field tiles for this frame (R2): decided by the frame counter, so replays match.
-        let mut uploads = Vec::new();
+        let (mut uploads, mut patches) = (Vec::new(), Vec::new());
         for (level, nf) in self.nearfield.iter_mut().enumerate() {
             nf.update(f, DVec3::from(self.camera.pos));
             uploads.extend(std::mem::take(&mut nf.uploads).into_iter().map(|(slot, verts)| (level, slot, verts)));
+            patches.extend(std::mem::take(&mut nf.patches).into_iter().map(|(slot, r, verts)| (level, slot, r, verts)));
         }
         self.r.upload_tiles(&uploads)?;
+        self.r.patch_tiles(&patches)?;
         let (instances, lights) = self.draw_lists(f);
 
         // Capture jobs due this frame.
