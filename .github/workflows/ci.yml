@@ -2,10 +2,9 @@
 # scripts/verify.py) run on the reference machine instead.
 name: ci
 on:
-  # main only: work branches merge to main within the hour, so running them too only doubled the runs.
-  push:
-    branches: [main]
-  pull_request:
+  # Disabled for now at Jeremy's request (2026-12-13): runs only when started by hand from the
+  # Actions tab. scripts/check.sh and scripts/verify.py run locally before every merge.
+  workflow_dispatch:
 
 jobs:
   gate:

@@ -76,4 +76,4 @@ Light, shadows, the eye, sound and the measurement tools are physics-checked and
 - Textured ground ends at 40 m; from there to 128 m the 0.5 m mesh has the tiles' mean colour but no texture (C2, R3).
 - Notes are text only. Voice needs audio input, which comes with A1.
 - Dev time jumps settle the eye at once (`env.time`, `settle: false` to keep the eye's state); real play never jumps.
-- No CI yet. GitHub runners have no RDNA GPU, so CI could only run `scripts/check.sh`.
+- GitHub CI is disabled (manual runs only) at Jeremy's request, 2026-12-13. `scripts/check.sh` and `scripts/verify.py` run locally before every merge; the CI job also needs `libasound2-dev` if it is turned back on.
