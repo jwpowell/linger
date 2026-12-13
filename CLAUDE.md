@@ -78,6 +78,9 @@ These come from the architecture spec. Cite the id in a code comment where a rul
   `.verify/` if he agrees) and resume in this folder when his game closes.
   Before any GPU run or `lingerctl` call, check `ps` for a `target/release/linger` without `--headless`. If a
   headless launch fails with "Address already in use", his game holds port 47800: send it nothing.
+- Measure with in-game kernels, not images (Jeremy, 2026-12-13): checks like smear, ghosting, shimmer and darkness
+  are compute probes (`shaders/probes/`) that return numbers over the live link. Pull frames back to the model
+  only where judgment needs eyes, such as side-by-side photo comparisons, and keep those small and few.
 - Check visual changes yourself through the live link (frames, probes, timings) before asking Jeremy to look.
   Jeremy wants a few large playtests, not many small checks.
 - Write the decision record in `docs/decisions/NNNN-title.md` when you choose between real alternatives.
