@@ -31,7 +31,7 @@ use winit::application::ApplicationHandler;
 use winit::event::{DeviceEvent, DeviceId, ElementState, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::keyboard::{Key, KeyCode, NamedKey, PhysicalKey};
-use winit::window::{Window, WindowId};
+use winit::window::{CursorGrabMode, Window, WindowId};
 
 use engine::{Engine, Options, Reply};
 use player::{Input, keys};
@@ -144,8 +144,17 @@ fn main() -> Result<()> {
         run_headless(args)
     } else {
         let el = EventLoop::new()?;
-        let mut app =
-            App { args, engine: None, window: None, keys: 0, look: [0.0; 2], looking: false, note: None, error: None };
+        let mut app = App {
+            args,
+            engine: None,
+            window: None,
+            keys: 0,
+            look: [0.0; 2],
+            looking: false,
+            captured: false,
+            note: None,
+            error: None,
+        };
         el.run_app(&mut app)?;
         match app.error {
             Some(e) => Err(e),
@@ -197,6 +206,9 @@ struct App {
     keys: u32,
     look: [f64; 2],
     looking: bool,
+    /// The mouse is captured (click in the window; Esc or losing focus releases it): it looks
+    /// around without a button held, as in a usual first-person game.
+    captured: bool,
     /// T4: a note being typed (id, text so far). Movement keys go to the note while it is open.
     note: Option<(u32, String)>,
     error: Option<anyhow::Error>,
@@ -244,6 +256,26 @@ fn control_key(e: &mut Engine, key: &PhysicalKey, repeat: bool, held: u32) -> bo
         e.hud.toast(format!("Failed: {err}"));
     }
     true
+}
+
+impl App {
+    fn capture_mouse(&mut self, on: bool) {
+        let Some(w) = &self.window else { return };
+        if on {
+            // Locked keeps the pointer still (raw motion only); some compositors only confine.
+            let ok = w
+                .set_cursor_grab(CursorGrabMode::Locked)
+                .or_else(|_| w.set_cursor_grab(CursorGrabMode::Confined))
+                .is_ok();
+            w.set_cursor_visible(!ok);
+            self.captured = ok;
+        } else if self.captured {
+            let _ = w.set_cursor_grab(CursorGrabMode::None);
+            w.set_cursor_visible(true);
+            self.captured = false;
+        }
+        self.looking = false;
+    }
 }
 
 impl ApplicationHandler for App {
@@ -329,6 +361,11 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::KeyboardInput { event, .. }
+                if event.state == ElementState::Pressed && event.physical_key == PhysicalKey::Code(KeyCode::Escape) =>
+            {
+                self.capture_mouse(false);
+            }
+            WindowEvent::KeyboardInput { event, .. }
                 if event.state == ElementState::Pressed
                     && control_key(e, &event.physical_key, event.repeat, self.keys) => {}
             WindowEvent::KeyboardInput { event, .. } => {
@@ -346,9 +383,16 @@ impl ApplicationHandler for App {
                     self.keys &= !bit;
                 }
             }
-            WindowEvent::MouseInput { button: MouseButton::Right | MouseButton::Left, state, .. } => {
+            WindowEvent::MouseInput { button: MouseButton::Left, state: ElementState::Pressed, .. }
+                if !self.captured =>
+            {
+                self.capture_mouse(true);
+            }
+            WindowEvent::MouseInput { button: MouseButton::Right, state, .. } if !self.captured => {
+                // Drag to look while the mouse is free.
                 self.looking = state == ElementState::Pressed;
             }
+            WindowEvent::Focused(false) => self.capture_mouse(false),
             WindowEvent::RedrawRequested => {
                 e.hud.note = self.note.clone();
                 let input = Input { keys: self.keys, look: std::mem::take(&mut self.look) };
@@ -378,7 +422,7 @@ impl ApplicationHandler for App {
 
     fn device_event(&mut self, _el: &ActiveEventLoop, _id: DeviceId, ev: DeviceEvent) {
         if let DeviceEvent::MouseMotion { delta } = ev
-            && self.looking
+            && (self.looking || self.captured)
         {
             self.look[0] += delta.0 * 0.0025;
             self.look[1] -= delta.1 * 0.0025;

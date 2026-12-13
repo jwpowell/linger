@@ -47,7 +47,7 @@ pub const SCENARIOS: [Scenario; 6] = [
 ];
 
 pub const HELP: &[&str] = &[
-    "WASD / arrows  walk        Shift  brisk walk      mouse drag  look",
+    "WASD / arrows  walk     Shift  brisk walk     click  capture mouse to look (Esc frees it)",
     "[ / ]  time -/+ 30 min (Shift: 5 min)     T  next time of day",
     "1-6  scenarios (below)     L  lamp     N  write a note     H  hide this help",
 ];
