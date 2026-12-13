@@ -2,8 +2,9 @@
 # scripts/verify.py) run on the reference machine instead.
 name: ci
 on:
+  # main only: work branches merge to main within the hour, so running them too only doubled the runs.
   push:
-    branches: [main, "claude/**"]
+    branches: [main]
   pull_request:
 
 jobs:
@@ -16,6 +17,8 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+      # cpal (sound, A1) links ALSA on Linux; the runner image lacks its headers.
+      - run: sudo apt-get update && sudo apt-get install -y libasound2-dev
       - run: scripts/check.sh
 
   determinism:

@@ -1,11 +1,11 @@
 # Status
 
-Updated 2026-12-12.
+Updated 2026-12-13.
 
 ## Now
 
 The tooling for PG1 (T1 to T4) is done and verified. F2 (verification harness), W1 (generator slice), the sky part of W5, R1 (eye model and lantern) and a first W2 (wash dressing) are done too. G4 (wind, sway, blowing sand) has a first slice, and A1 (sound) is done. R2 has its first slice: one bounce of indirect light, temporal accumulation with jitter, and 1 cm ground tiles around the player. Shimmer is now far under threshold and gated.
-Next: close the C1 look gaps below, biggest first, judging each against the reference photos; then the PG1 entry checks. Deferred with Jeremy's agreement: shadow grain at late dusk (0.047 at 19:18 against 0.02; noon 0.015 and 18:36 0.017 pass), to be closed with a wider shade filter pass.
+Next: the sky colour check against the photos (gap 5), then a blind test scored on near-field ground crops with the whole-frame score next to it, then the PG1 entry checks. Deferred with Jeremy's agreement: shadow grain at late dusk (0.031 to 0.047 at 19:18 against 0.02; noon passes), to be closed with a wider shade filter pass. Plant shape is not a PG1 priority (Jeremy).
 
 ## Look against real photos (C1), first score 2026-12-13
 
@@ -24,6 +24,19 @@ biggest first, and what each means:
 4. Plant density and size spread are too even; real flats have many small plants among few big ones. Generator tuning.
 5. Sky looks paler and hazier toward the horizon than the deep blue in the photos. Check aerosol and display mapping
    against a photo's measured colours. Small.
+
+Progress since (each checked side by side with the photos):
+
+- Ground (gap 3), 2026-12-13, decision 0010: the display shows the adapted level at middle grey, which restored the
+  photos' stone-to-silt contrast; per-stone colours sampled from the photos; angular stones in three sizes standing
+  up to 1.5 cm proud, with sharp outlines from an edge field; textured ground out to 40 m in three tile levels
+  (5 mm, 2 cm, 8 cm). Still off: stones a little light and soft, weak cast shadows and glints, the open ground too
+  evenly mixed (the photos have gravel bands and sand runs).
+- Distance (gap 2), 2026-12-13, decision 0011: far terrain from the same cascade out to 51 km, aerial perspective
+  from the sky's own medium, far colour from slope and distance matched to the photos, and slope-driven valleys in
+  the generator (v5). Still off: the ranges are rolling hills (steepest slopes about 26%) where real ranges are
+  steep, gullied and grey (50 to 70%). Mountain-building at 1 to 20 km is R4/W3 work, before PG3.
+- Plants (gaps 1, 4): left as stand-ins. o13 shows creosote about as dense as ours, so no thinning.
 
 Light, shadows, the eye, sound and the measurement tools are physics-checked and should stand.
 
@@ -56,11 +69,11 @@ Light, shadows, the eye, sound and the measurement tools are physics-checked and
 
 ## Known gaps
 
-- The wash is placed by process, but the ground mesh is 0.5 m, so banks look soft and gravel is only a colour. Rock and shrub shapes are stand-ins, and the ground ends at 128 m from the site (R4, W3).
+- Rock and shrub shapes are stand-ins. Far terrain is a static 51 km ring with no streaming, and the generated ranges are too gentle (R4, W3).
 - Player and materials are placeholders (player.rs, scene.rs). S8 and S2 replace them. The stars are uniform (no galactic band yet).
 - A bare lantern flame at hand height gives strong veiling glare that washes out the night sky. That is honest, and it is a PG1 question about the lamp.
 - At late dusk (sky light only) shade carries fine grain, 0.047 against 0.02; tracked, not gated, until a wider shade filter pass (deferred with Jeremy's agreement).
-- The 1 cm ground ends at 6 m; past it the coarse mesh has the same mean colour but less texture contrast (C2, R3).
+- Textured ground ends at 40 m; from there to 128 m the 0.5 m mesh has the tiles' mean colour but no texture (C2, R3).
 - Notes are text only. Voice needs audio input, which comes with A1.
 - Dev time jumps settle the eye at once (`env.time`, `settle: false` to keep the eye's state); real play never jumps.
 - No CI yet. GitHub runners have no RDNA GPU, so CI could only run `scripts/check.sh`.
