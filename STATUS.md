@@ -7,6 +7,22 @@ Updated 2026-12-13.
 The tooling for PG1 (T1 to T4) is done and verified. F2 (verification harness), W1 (generator slice), the sky part of W5, R1 (eye model and lantern) and a first W2 (wash dressing) are done too. G4 (wind, sway, blowing sand) has a first slice, and A1 (sound) is done. R2 has its first slice: one bounce of indirect light, temporal accumulation with jitter, and 1 cm ground tiles around the player. Shimmer is now far under threshold and gated.
 Next: a blind test scored on near-field ground crops with the whole-frame score next to it, then the PG1 entry checks. Deferred with Jeremy's agreement: shadow grain at late dusk (0.031 to 0.047 at 19:18 against 0.02; noon passes), to be closed with a wider shade filter pass. Plant shape is not a PG1 priority (Jeremy).
 
+PG1 played 2026-12-13. Jeremy's feedback is answered on `claude/process-rules` (awaiting his OK to merge):
+- Process: agent games on their own port (`sessions/agent.addr`), Jeremy plays a frozen copy via `scripts/playtest.sh`,
+  hooks for foreground waits, image size and the worklist; sccache + mold, `fast` profile (0.4 to 0.8 s rebuilds);
+  verify only as the gate for a merge to main.
+- Movement smear: history capped by camera motion, not jittered motion vectors. walk_smear.luau (ΔE mean against a
+  256-sample reference after a 2 s walk) at 0 / 0.25 / 1 / 3 s: 9.57 / 8.90 / 7.36 / 4.63 before, 2.82 / 1.47 / 0.83 /
+  0.54 now (still floor 0.44).
+- In-game controls: [ and ] step time (Shift: 5 min), T cycles named times, 1 to 6 scenarios, H help, on-screen HUD
+  with time, notes and toasts; click captures the mouse for first-person look, Esc frees it.
+- Stones placed by processes (generator 8): coppice mounds under shrubs, dead-shrub scars, relict bar-and-swale
+  bands and sheetflow threads on pavement; sand streaks, imbrication and sand shadows on bars. Tested: cover under a
+  shrub 1% against 40% away; coarse-cover correlation at 0.6 m four times longer down the fan than across. Tile build
+  175 ms (was 271). Gaps: mounds and scars stop at the 6 m tile edge (the coarse ground has no such pattern); the
+  sand-to-gravel boundary still follows the 0.5 m dressing grid in steps.
+- Not driven with real mouse input yet: no input tool is installed (ydotool would need a system package).
+
 PG1 called 2026-12-13 on 4d7a9c4. Full verify passes: GPU p99 14.1 ms, 0 darkness violations, shimmer p95 0.0145,
 ΔE mean ≤ 0.59, replay 6/6 captures and 45/45 states. C1 still fails, with the judge at 9/9. The playtest goes ahead
 anyway, as agreed. In progress on `claude/sparse-angular-stones`: rare large slabs, sparser angular stones, and
