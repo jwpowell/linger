@@ -225,8 +225,20 @@ fn clast_kind(surface: Surface, id: u64) -> (u32, [f32; 3]) {
         (0.20, MAT_BASALT, [0.20, 0.19, 0.18]),
         (0.15, MAT_VARNISHED, [0.08, 0.075, 0.07]),
     ];
+    // Young fan surface: unvarnished stones of every lithology the catchment sheds, tan, grey,
+    // white, rust and a few dark (f02, f03, f04 in docs/references/desert-floor.md).
+    const YOUNG: &[(f64, u32, [f32; 3])] = &[
+        (0.24, MAT_SANDSTONE, [0.36, 0.30, 0.24]),
+        (0.20, MAT_BASALT, [0.21, 0.20, 0.19]),
+        (0.14, MAT_CALICHE, [0.56, 0.53, 0.48]),
+        (0.12, MAT_SANDSTONE, [0.34, 0.22, 0.16]),
+        (0.12, MAT_BASALT, [0.10, 0.10, 0.10]),
+        (0.18, MAT_VARNISHED, [0.15, 0.13, 0.11]),
+    ];
     let table = if id & 2 != 0 {
         GRIT
+    } else if id & 4 != 0 && surface == Surface::Pavement {
+        YOUNG
     } else if surface == Surface::Pavement {
         PAVEMENT
     } else {
@@ -375,12 +387,21 @@ fn surface_at_by(seed: u64, x: f64, z: f64, base_height: &dyn Fn(f64, f64) -> f6
     // A lag of flat-lying stones can't stay on a face steeper than about 30°: there the bank's
     // silt shows (PG1 note 1: pavement wrapping over the bank edge). The dressing samples are
     // 0.5 m apart, so a crest sample's surface otherwise runs down the face below it.
-    if matches!(surface, Surface::Pavement | Surface::BarGravel) {
+    // The other way, strata show only where the face is steep enough to stay fresh: a gentle
+    // inner bank (a slip-off slope, metres wide) is mantled in gravel and sand from above and from
+    // the bed (post-PG2: a pale caliche band with sawtooth edges where the sample grid said
+    // "bank"). Deciding both by the slope of the drawn cut puts the boundary on a smooth contour,
+    // with a little noise for a ragged lip.
+    if matches!(surface, Surface::Pavement | Surface::BarGravel | Surface::Bank) {
         let gx = base_height(x + 0.25, z) - base_height(x - 0.25, z);
         let gz = base_height(x, z + 0.25) - base_height(x, z - 0.25);
         // Rise over 0.5 m: 0.3 m is a slope of 0.6, about 31°.
-        if gx * gx + gz * gz > 0.3 * 0.3 {
+        let lip = 0.3 + 0.04 * linger_planet::det::value3(seed, 0x4c49_5050, [x * 6.0, z * 6.0, 0.0]);
+        let steep = gx * gx + gz * gz > lip * lip;
+        if steep && surface != Surface::Bank {
             surface = Surface::Bank;
+        } else if !steep && surface == Surface::Bank {
+            surface = Surface::Pavement;
         }
     }
     (surface, si)
@@ -451,12 +472,23 @@ pub fn tile_vertices(seed: u64, key: Key, n_quads: usize, view: &GroundView) -> 
     tile_vertices_rect(seed, key, n_quads, view, [0, n_quads, 0, n_quads])
 }
 
+/// Samples a side for a vertex's box filter at `n_quads` a tile. The far level's 4 cm boxes take
+/// 3 x 3: with the young fan's pale pebbles among dark ones, 2 x 2 left an error of 0.63 of the
+/// filtered ground's spread (R3).
+fn box_samples(n_quads: usize) -> usize {
+    match n_quads {
+        400.. => 1,
+        100.. => 2,
+        _ => 3,
+    }
+}
+
 /// The vertices of a rectangle of tile `key`'s grid, columns r[0]..=r[1] and rows r[2]..=r[3],
 /// row by row: the same values tile_vertices gives there (every vertex depends only on the ground
 /// around it), so a small change can be patched into a drawn tile without rebuilding it.
 pub fn tile_vertices_rect(seed: u64, key: Key, n_quads: usize, view: &GroundView, r: [usize; 4]) -> Vec<Vertex> {
     let w = worldgen::world(seed);
-    let micro = Micro::new(seed, PREVAILING_TOWARD, &w.wash.flow, &w.wash.placements);
+    let micro = Micro::new(seed, PREVAILING_TOWARD, &w.wash);
     let (x0, z0) = (key.0 as f64 * TILE_M, key.1 as f64 * TILE_M);
     let step = TILE_M / n_quads as f64;
     let (ri, rj) = (r[0], r[2]);
@@ -469,7 +501,7 @@ pub fn tile_vertices_rect(seed: u64, key: Key, n_quads: usize, view: &GroundView
     // Coarser levels carry the fine surface averaged over each vertex's footprint (R3, B11): a box
     // of `sub` x `sub` samples. Point samples alias: 8 cm spacing on 8.5 cm ripples drew moiré, and
     // 2 cm spacing on 2 cm stones drew them flat and blotchy (PG1 notes 3 and 4).
-    let sub = if n_quads >= 400 { 1 } else { 2 };
+    let sub = box_samples(n_quads);
     // The rect and its ring of normal samples.
     let lo = |o: f64, r: usize| o + (r as f64 - 1.0) * step;
     let hi = |o: f64, r: usize| o + (r as f64 + 1.0) * step;
@@ -486,16 +518,19 @@ pub fn tile_vertices_rect(seed: u64, key: Key, n_quads: usize, view: &GroundView
         let c = if s.clast {
             stone_texture(seed, s.clast_id, clast_kind(surface, s.clast_id).1, x, z)
         } else {
-            let m = match surface {
-                // Between pavement stones lies the silt they sheltered; between bar clasts, sand.
-                // (aggregate_albedo uses the same choice.)
-                Surface::Pavement => worldgen::MAT_SILT,
-                Surface::BarGravel => worldgen::MAT_SAND,
-                Surface::Bank if w.wash.surface[si] != Surface::Bank => worldgen::MAT_SILT,
-                Surface::Bank => worldgen::stratum_material(seed, (w.patch.height(x, z) - base(x, z)).max(0.0)),
-                _ => worldgen::ground_material(seed, si),
-            };
-            grain_albedo(seed, m, x, z)
+            // Between pavement stones lies the silt they sheltered, between young fan stones and
+            // bar clasts, sand. (aggregate_albedo uses the same choice.)
+            let g = |m: u32| grain_albedo(seed, m, x, z);
+            match surface {
+                Surface::Pavement => {
+                    let (silt, sand, k) = (g(worldgen::MAT_SILT), g(worldgen::MAT_SAND), s.young as f32);
+                    [0, 1, 2].map(|q| silt[q] * (1.0 - k) + sand[q] * k)
+                }
+                Surface::BarGravel => g(worldgen::MAT_SAND),
+                Surface::Bank if w.wash.surface[si] != Surface::Bank => g(worldgen::MAT_SILT),
+                Surface::Bank => g(worldgen::stratum_material(seed, (w.patch.height(x, z) - base(x, z)).max(0.0))),
+                _ => g(worldgen::ground_material(seed, si)),
+            }
         };
         match ed {
             // At a disturbed patch's rim: its surface and colour over the dressed ground's.
@@ -567,17 +602,28 @@ pub fn tile_vertices_rect(seed: u64, key: Key, n_quads: usize, view: &GroundView
 /// over 2 m x 2 m of each surface.
 pub fn aggregate_albedo(seed: u64) -> [(u32, [f32; 3]); 2] {
     let w = worldgen::world(seed);
-    let micro = Micro::new(seed, PREVAILING_TOWARD, &w.wash.flow, &w.wash.placements);
+    let micro = Micro::new(seed, PREVAILING_TOWARD, &w.wash);
     let mean = |surface: Surface, matrix: u32| {
         let mut acc = [0.0f64; 3];
         let n = 200;
         for j in 0..n {
             for i in 0..n {
-                // A 10 m square, so the patchy stone cover averages out.
-                let (x, z) = (i as f64 * 0.05 + 1000.0, j as f64 * 0.05 + 1000.0);
+                // A 60 m square, so the patchy stone cover and the fan's lobes of different age
+                // average out.
+                let (x, z) = (i as f64 * 0.3 + 1000.0 + 0.013 * j as f64, j as f64 * 0.3 + 1000.0);
                 let s = micro.sample(surface, x, z);
-                let c =
-                    if s.clast { clast_kind(surface, s.clast_id).1 } else { worldgen::MATERIALS[matrix as usize].1 };
+                let c = if s.clast {
+                    clast_kind(surface, s.clast_id).1
+                } else if surface == Surface::Pavement {
+                    let (silt, sand, k) = (
+                        worldgen::MATERIALS[matrix as usize].1,
+                        worldgen::MATERIALS[worldgen::MAT_SAND as usize].1,
+                        s.young as f32,
+                    );
+                    [0, 1, 2].map(|q| silt[q] * (1.0 - k) + sand[q] * k)
+                } else {
+                    worldgen::MATERIALS[matrix as usize].1
+                };
                 for k in 0..3 {
                     acc[k] += c[k] as f64;
                 }
@@ -820,7 +866,7 @@ impl NearField {
             let lo = |v: f64, o: f64| (((v - o) / step).floor().max(0.0) as usize).min(n);
             let hi = |v: f64, o: f64| (((v - o) / step).ceil().max(0.0) as usize).min(n);
             let r = [lo(b[0], x0), hi(b[1], x0), lo(b[2], z0), hi(b[3], z0)];
-            let sub = if n >= 400 { 1 } else { 2 };
+            let sub = box_samples(n);
             cost += (r[1] - r[0] + 3) * (r[3] - r[2] + 3) * sub * sub;
             rects.push((k, slot, r));
         }

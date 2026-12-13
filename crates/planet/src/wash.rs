@@ -108,6 +108,89 @@ pub struct Flow {
     pub flood_stage_m: f64,
 }
 
+/// Signed distance to the edge of the wash's bed sand (m) on the patch grid: positive outside
+/// the sand, negative inside. Lets the near field thin gravel into sand over a metre instead of
+/// switching at a sample's edge (post-PG2: "the transitions between materials on the ground").
+#[derive(Clone, Debug)]
+pub struct SandEdge {
+    n: usize,
+    spacing: f64,
+    half: f64,
+    d: std::sync::Arc<Vec<f32>>,
+}
+
+impl SandEdge {
+    /// Chamfer distance (3-4 weights, within 8% of Euclidean) from each sample to the nearest
+    /// sample on the other side of the sand's edge, less half a spacing so the edge falls between.
+    fn new(surface: &[Surface], n: usize, spacing: f64) -> SandEdge {
+        let half = (n - 1) as f64 * spacing * 0.5;
+        let sand = |i: usize| surface[i] == Surface::BedSand;
+        let far = u32::MAX / 2;
+        let pass = |inside: bool| -> Vec<u32> {
+            let mut d: Vec<u32> = (0..n * n).map(|i| if sand(i) != inside { 0 } else { far }).collect();
+            for j in 0..n {
+                for i in 0..n {
+                    let k = j * n + i;
+                    let mut v = d[k];
+                    if i > 0 {
+                        v = v.min(d[k - 1] + 3);
+                    }
+                    if j > 0 {
+                        v = v.min(d[k - n] + 3);
+                        if i > 0 {
+                            v = v.min(d[k - n - 1] + 4);
+                        }
+                        if i + 1 < n {
+                            v = v.min(d[k - n + 1] + 4);
+                        }
+                    }
+                    d[k] = v;
+                }
+            }
+            for j in (0..n).rev() {
+                for i in (0..n).rev() {
+                    let k = j * n + i;
+                    let mut v = d[k];
+                    if i + 1 < n {
+                        v = v.min(d[k + 1] + 3);
+                    }
+                    if j + 1 < n {
+                        v = v.min(d[k + n] + 3);
+                        if i + 1 < n {
+                            v = v.min(d[k + n + 1] + 4);
+                        }
+                        if i > 0 {
+                            v = v.min(d[k + n - 1] + 4);
+                        }
+                    }
+                    d[k] = v;
+                }
+            }
+            d
+        };
+        let (out, inn) = (pass(false), pass(true));
+        let d = (0..n * n)
+            .map(|k| {
+                let m = |c: u32| (c.min(far) as f64 / 3.0 - 0.5) * spacing;
+                (if sand(k) { -m(inn[k]) } else { m(out[k]) }) as f32
+            })
+            .collect();
+        SandEdge { n, spacing, half, d: std::sync::Arc::new(d) }
+    }
+
+    /// The distance at (x, z), bilinear between samples.
+    pub fn at(&self, x: f64, z: f64) -> f64 {
+        let m = (self.n - 1) as f64;
+        let fx = ((x + self.half) / self.spacing).clamp(0.0, m - 1e-9);
+        let fz = ((z + self.half) / self.spacing).clamp(0.0, m - 1e-9);
+        let (i, j) = (fx.floor() as usize, fz.floor() as usize);
+        let (u, v) = (fx - i as f64, fz - j as f64);
+        let k = j * self.n + i;
+        let d = |k: usize| self.d[k] as f64;
+        (d(k) * (1.0 - u) + d(k + 1) * u) * (1.0 - v) + (d(k + self.n) * (1.0 - u) + d(k + self.n + 1) * u) * v
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Wash {
     pub flow: Flow,
@@ -122,6 +205,7 @@ pub struct Wash {
     pub centreline: Vec<[f64; 2]>,
     /// The channel's shape, to evaluate the cut between samples.
     pub carve: Carve,
+    pub sand_edge: SandEdge,
 }
 
 /// The channel cut as a function of position: the dressed heights are this, sampled. Banks are
@@ -592,6 +676,7 @@ impl Wash {
             });
         }
 
+        let sand_edge = SandEdge::new(&surface, n, spacing);
         Wash {
             flow: Flow {
                 catchment_km2,
@@ -610,6 +695,7 @@ impl Wash {
             placements,
             centreline,
             carve,
+            sand_edge,
         }
     }
 
