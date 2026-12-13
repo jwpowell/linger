@@ -21,7 +21,7 @@ connector to read them, not web fetch:
 cargo build --release                  # first build compiles shaderc and Luau from source (~1 min)
 scripts/check.sh                       # the gate: fmt, clippy -D warnings, unit tests. Must pass before every commit
 scripts/check-live.sh                  # GPU checks for the T1 to T4 done-when lines; report in captures/checks/
-scripts/verify.py [--quick]            # F2 suites (budget, darkness, appearance, determinism); run after every merge to main
+scripts/verify.py [--quick]            # F2 suites (budget, darkness, appearance, determinism); see cadence below
 cargo run --release -p linger          # windowed dev build; live link on 127.0.0.1:47800
 cargo run --release -p linger -- --headless --frames 600   # offscreen, no window
 cargo run --release -p linger -- --replay sessions/<dir>   # replay a session log and verify capture hashes
@@ -69,6 +69,9 @@ These come from the architecture spec. Cite the id in a code comment where a rul
 - Checkpoints are status, never a stop (Jeremy's rule). Post a checkpoint or answer a side question, then keep
   working in the same turn. Only stop for the playtest itself or for something only Jeremy can do. While a long
   check runs (verify), do work that doesn't touch the binary or shaders it is using.
+- Verify cadence (Jeremy, 2026-12-13): while iterating on a look, run only `scripts/check.sh` plus the probe being tuned.
+  Run `scripts/verify.py --quick` before a merge that touches frame cost (tiles, uploads, density); run the full
+  verify in the background, never as a blocking step: before calling a playtest and at milestone boundaries.
 - Check visual changes yourself through the live link (frames, probes, timings) before asking Jeremy to look.
   Jeremy wants a few large playtests, not many small checks.
 - Write the decision record in `docs/decisions/NNNN-title.md` when you choose between real alternatives.

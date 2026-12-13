@@ -152,7 +152,10 @@ fn clast_kind(surface: Surface, id: u64) -> (u32, [f32; 3]) {
 fn grain_albedo(seed: u64, m: u32, x: f64, z: f64) -> [f32; 3] {
     let h = linger_planet::det::hash(seed, 0x4752_4e53, (x * 400.0).round() as i64, (z * 400.0).round() as i64, 0, 0);
     let u = linger_planet::det::unit(h);
-    let l = if u < 0.04 { 0.45 } else { 0.86 + 0.3 * linger_planet::det::unit(linger_planet::det::mix(h ^ 1)) } as f32;
+    // Up close the matrix is sand and granules of mixed rock, not an even paste: o41's silt shows
+    // a fifth dark lithic grains and a wide spread of lightness between the rest.
+    let v = linger_planet::det::unit(linger_planet::det::mix(h ^ 1));
+    let l = if u < 0.2 { 0.3 + 0.3 * v } else { 0.75 + 0.5 * v } as f32;
     worldgen::MATERIALS[m as usize].1.map(|c| (c * l).min(0.9))
 }
 

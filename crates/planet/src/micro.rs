@@ -94,9 +94,9 @@ impl Micro {
                     x,
                     z,
                     &[
-                        Pack { cell: 0.08, fill: 0.5, flat: 0.5, empty: 0.3, tag: T_CLAST ^ 0x50 },
-                        Pack { cell: 0.035, fill: 0.5, flat: 0.6, empty: 0.05, tag: T_CLAST ^ 0x51 },
-                        Pack { cell: 0.015, fill: 0.5, flat: 0.6, empty: 0.15, tag: T_FINE ^ 0x50 },
+                        Pack { cell: 0.11, fill: 0.6, flat: 0.7, empty: 0.25, tag: T_CLAST ^ 0x50 },
+                        Pack { cell: 0.035, fill: 0.6, flat: 0.7, empty: 0.05, tag: T_CLAST ^ 0x51 },
+                        Pack { cell: 0.015, fill: 0.55, flat: 0.6, empty: 0.1, tag: T_FINE ^ 0x50 },
                     ],
                 )
             }
@@ -125,8 +125,8 @@ impl Micro {
     }
 
     /// Packed clasts from several populations, the highest surface winning. Each clast is an
-    /// angular outline (a hexagon turned, bent and stretched its own way) with a flattened dome on
-    /// it, set into the matrix by a quarter of its height, so its facets catch the light.
+    /// angular outline (a hexagon turned, bent and stretched its own way) whose faces rise steeply
+    /// to a tilted top, set into the matrix by a quarter of its height, so its facets catch the light.
     fn clasts(&self, x: f64, z: f64, packs: &[Pack]) -> MicroSample {
         let mut best = MicroSample { dh: 0.0, clast: false, clast_id: 0, edge: 1.0 };
         // Outside every clast: how far to the nearest one's outline.
@@ -168,8 +168,13 @@ impl Micro {
                         gap = gap.min(m - r);
                         continue;
                     }
+                    // Faceted, not domed: the outline's six planes rise steeply to a tilted top
+                    // face, so each stone has flat facets that catch or turn from the sun, and
+                    // edges high enough to throw a shadow (o41: angular stones standing proud).
                     let q = m / r;
-                    let top = r * p.flat * ((1.0 - q * q).sqrt() - 0.25);
+                    let (tx, tz) = (det::unit(det::mix(h ^ 8)) - 0.5, det::unit(det::mix(h ^ 9)) - 0.5);
+                    let tilt = 0.5 * (l1 * tx + l2 * tz) / r;
+                    let top = r * p.flat * ((((1.0 - q) * 3.0).min(1.0) + tilt).max(0.0) - 0.25);
                     if top > best.dh {
                         best = MicroSample { dh: top, clast: true, clast_id: h | 1, edge: m - r };
                     }
@@ -224,8 +229,9 @@ mod tests {
             pave_max = pave_max.max(g.sample(Surface::Pavement, x, z).dh);
         }
         assert!(on as f64 / n as f64 > 0.5, "clast cover {on}/{n}");
-        // Pavement stones lie flat but stand proud of the silt, up to about 1.5 cm (pavement photo).
-        assert!(pave_max < 0.016, "pavement relief {pave_max}");
+        // Pavement stones lie flat but stand proud of the silt: the largest, about 11 cm across,
+        // up to about 4 cm (pavement photo o41, docs/references).
+        assert!(pave_max < 0.04, "pavement relief {pave_max}");
     }
 
     #[test]
