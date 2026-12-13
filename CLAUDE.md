@@ -62,6 +62,10 @@ These come from the architecture spec. Cite the id in a code comment where a rul
 - Make small, focused commits with imperative subjects (`Add clip capture to the live link`). Say why in the body when it isn't obvious.
 - Prove a milestone with its done-when line from the plan. Turn that line into a test or a `scripts/` check,
   and record the measured numbers in STATUS.md. Never weaken or delete a test to make it pass.
+- Reference first (Jeremy's rule). Before building or polishing anything visible, gather real photographs of the
+  thing (licensed, listed in `docs/references/`), put the current frame next to them, and write down the gaps that
+  matter most. Keep doing that side-by-side as the work goes, so a look problem surfaces in days, not after a
+  milestone. Physics checks (lux, darkness, grain) do not replace looking at the real place.
 - Check visual changes yourself through the live link (frames, probes, timings) before asking Jeremy to look.
   Jeremy wants a few large playtests, not many small checks.
 - Write the decision record in `docs/decisions/NNNN-title.md` when you choose between real alternatives.

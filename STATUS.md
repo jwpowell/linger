@@ -5,7 +5,27 @@ Updated 2026-12-12.
 ## Now
 
 The tooling for PG1 (T1 to T4) is done and verified. F2 (verification harness), W1 (generator slice), the sky part of W5, R1 (eye model and lantern) and a first W2 (wash dressing) are done too. G4 (wind, sway, blowing sand) has a first slice, and A1 (sound) is done. R2 has its first slice: one bounce of indirect light, temporal accumulation with jitter, and 1 cm ground tiles around the player. Shimmer is now far under threshold and gated.
-Next: the first C1 blind A/B against photos of a real wash, then the PG1 entry checks. Deferred with Jeremy's agreement: shadow grain at late dusk (0.047 at 19:18 against 0.02; noon 0.015 and 18:36 0.017 pass), to be closed with a wider shade filter pass.
+Next: close the C1 look gaps below, biggest first, judging each against the reference photos; then the PG1 entry checks. Deferred with Jeremy's agreement: shadow grain at late dusk (0.047 at 19:18 against 0.02; noon 0.015 and 18:36 0.017 pass), to be closed with a wider shade filter pass.
+
+## Look against real photos (C1), first score 2026-12-13
+
+A blind judge (a separate model run, told nothing about the game) picked the real photo in 6 of 6 pairs at 99%
+confidence against Mojave wash and shrubland photos (docs/references/desert-wash.md). C1 wants 60% or less. The gaps,
+biggest first, and what each means:
+
+1. Plants. Stick-and-cube stand-ins against creosote and bursage: dense fine twigs, small leaves, grey-olive and
+   straw colours, dead litter. New work (procedural shrubs), not rework; the wind sway (G4) carries over.
+2. No distance. Real views have a mountain range on the horizon; ours ends in flat ground at 128 m under an empty
+   sky. Terrain extent and far-field (R4, W3), planned but not started; it also changes how the sky meets the ground.
+3. Ground material. Real ground is grey, dark-varnished and pink clasts packed in pale silt, each stone shaded and
+   varied; ours is a two-tone beige speckle from per-vertex material, too warm and too uniform, with bright white
+   sand patches. The micro-relief and tiles stay; clast colour, shape and shading need redoing (per-stone albedo,
+   a rougher BRDF). The coarse ground's palette needs retuning against the photos. Moderate rework.
+4. Plant density and size spread are too even; real flats have many small plants among few big ones. Generator tuning.
+5. Sky looks paler and hazier toward the horizon than the deep blue in the photos. Check aerosol and display mapping
+   against a photo's measured colours. Small.
+
+Light, shadows, the eye, sound and the measurement tools are physics-checked and should stand.
 
 ## Milestones
 
