@@ -1,0 +1,105 @@
+{
+ "name": "Granite horst between two valleys draining south (semi-arid)",
+ "size_m": 30720,
+ "base_level_m": 600,
+ "blocks": [
+  {
+   "fault": [
+    [
+     11000,
+     2000
+    ],
+    [
+     9000,
+     29000
+    ]
+   ],
+   "side": 1,
+   "rate_m_yr": 0.0004,
+   "width_m": 10000,
+   "hanging_rate_m_yr": -0.0001,
+   "hanging_width_m": 5000,
+   "taper_m": 5000
+  },
+  {
+   "fault": [
+    [
+     21000,
+     29000
+    ],
+    [
+     19500,
+     2000
+    ]
+   ],
+   "side": 1,
+   "rate_m_yr": 0.0004,
+   "width_m": 10000,
+   "hanging_rate_m_yr": -0.0001,
+   "hanging_width_m": 5000,
+   "taper_m": 5000
+  },
+  {
+   "fault": [
+    [
+     -2000,
+     0
+    ],
+    [
+     32720,
+     0
+    ]
+   ],
+   "side": -1,
+   "rate_m_yr": 0.0001,
+   "width_m": 31000,
+   "hanging_rate_m_yr": 0,
+   "hanging_width_m": 1,
+   "taper_m": 0
+  }
+ ],
+ "rock": {
+  "top_m": 610,
+  "dip_toward": [
+   1,
+   0
+  ],
+  "dip_slope": 0.05,
+  "layers": [],
+  "basement": {
+   "name": "granite",
+   "thickness_m": 0,
+   "erodibility": 3e-06,
+   "critical_slope": 1.0,
+   "joint_spacing_m": 2.0,
+   "tint": [
+    0.55,
+    0.52,
+    0.5
+   ]
+  }
+ },
+ "climate": {
+  "rain_mm_yr": 450,
+  "reference_rain_mm_yr": 300,
+  "wind_toward": [
+   0.6,
+   0.8
+  ],
+  "wind_m_s": 4,
+  "evaporation_mm_yr": 1100,
+  "runoff_ratio": 0.25
+ },
+ "duration_yr": 3000000,
+ "step_yr": 10000,
+ "sediment": {
+  "erodibility": 5e-06,
+  "deposition": 2.0,
+  "critical_slope": 0.7,
+  "fines": 0.25
+ },
+ "open_edges": [
+  "south"
+ ],
+ "diffusivity_m2_yr": 0.005
+}

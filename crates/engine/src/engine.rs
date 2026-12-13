@@ -631,7 +631,11 @@ impl Engine {
             scene: Scene::new(seed),
             spawn: camera.clone(),
             camera,
-            hud: crate::playtest::Hud::new(false),
+            hud: {
+                let mut h = crate::playtest::Hud::new(false);
+                h.scenarios = crate::playtest::scenarios(seed).iter().map(|s| s.name.to_string()).collect();
+                h
+            },
             seed,
             start_planet_s,
             orbit,

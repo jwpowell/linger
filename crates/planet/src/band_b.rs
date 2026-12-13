@@ -19,6 +19,9 @@ use std::collections::BinaryHeap;
 use crate::det::{self, Hasher};
 use crate::region::RegionInput;
 
+/// How far a neighbour's drop may fall short of the steepest and still take the water.
+const JITTER: f64 = 0.3;
+
 /// Passes of the erosion-deposition solve per step.
 const PASSES: usize = 6;
 
@@ -138,7 +141,8 @@ impl Region {
             let (i, j) = ((k % n) as i32, (k / n) as i32);
             N8.iter().filter_map(move |&(di, dj, w)| {
                 let (a, b) = (i + di, j + dj);
-                (a >= 0 && b >= 0 && a < n as i32 && b < n as i32).then_some((b as usize * n + a as usize, w * cell))
+                // Lazily: off the grid, the index would overflow (a debug build checks).
+                (a >= 0 && b >= 0 && a < n as i32 && b < n as i32).then(|| (b as usize * n + a as usize, w * cell))
             })
         };
         let outlet: Vec<bool> = (0..nn)
@@ -289,8 +293,9 @@ impl Region {
             sinks.extend(hollows.iter().filter(|h| h.arid).map(|h| h.low));
             flood(&z, &sinks, &mut fill, &mut receiver, &mut dist, &mut stack, &mut order, &mut seen);
             // Steepest descent over the filled surface among cells already in the stack; on a flat
-            // (a filled hollow) the flood's own path to the spill. Near-equal drops go to a hashed
-            // choice, so a smooth slope does not draw D8's straight lines.
+            // (a filled hollow) the flood's own path to the spill. Drops within JITTER of each other
+            // go to a hashed choice that changes each step, so a smooth slope does not draw D8's
+            // straight lines; an incised channel is steeper than that and keeps its course.
             for &k in stack.iter() {
                 let k = k as usize;
                 if receiver[k] as usize == k {
@@ -303,7 +308,7 @@ impl Region {
                         continue;
                     }
                     let s = (fill[k] - fill[m]) / d;
-                    let jitter = 1.0 + 0.05 * det::unit(det::hash(seed, 0x4438, k as i64, m as i64, step as i64, 0));
+                    let jitter = 1.0 + JITTER * det::unit(det::hash(seed, 0x4438, k as i64, m as i64, step as i64, 0));
                     if s * jitter > best {
                         best = s * jitter;
                         pick = Some((m, d));
@@ -314,13 +319,35 @@ impl Region {
                     dist[k] = d;
                 }
             }
-            // Contributing area, donors first.
+            // Contributing area, donors first. On loose ground water is unconfined and spreads to
+            // every lower neighbour by the square of its drop (so a fan carries sheets and
+            // shifting threads, not parallel D8 channels); on rock it follows the receiver.
             area.iter_mut().for_each(|a| *a = ca);
             for &k in stack.iter().rev() {
-                let r = receiver[k as usize] as usize;
-                if r != k as usize {
-                    area[r] += area[k as usize];
+                let k = k as usize;
+                let r = receiver[k] as usize;
+                if r == k {
+                    continue;
                 }
+                if loose[k] > 1.0 {
+                    let mut share = [(0usize, 0.0f64); 8];
+                    let (mut cnt, mut sum) = (0, 0.0);
+                    for (m, d) in neighbours(k) {
+                        let s = (fill[k] - fill[m]) / d;
+                        if order[m] < order[k] && s > 0.0 {
+                            share[cnt] = (m, s * s);
+                            sum += s * s;
+                            cnt += 1;
+                        }
+                    }
+                    if cnt > 1 {
+                        for &(m, w) in &share[..cnt] {
+                            area[m] += area[k] * (w / sum);
+                        }
+                        continue;
+                    }
+                }
+                area[r] += area[k];
             }
             // Erosion and deposition together, implicit for n = 1 (Yuan et al. 2019):
             //   dz/dt = U - K sqrt(A) S + (G / A) Qs,

@@ -14,6 +14,7 @@ pub const TIMES: [(&str, f64); 6] =
 
 /// A ready-made situation: where to stand (offset from the spawn point, x and z in metres),
 /// where to look, the time and the lamp.
+#[derive(Clone, Debug)]
 pub struct Scenario {
     pub name: &'static str,
     pub offset: [f64; 2],
@@ -25,6 +26,27 @@ pub struct Scenario {
     pub stream: bool,
     /// Set a storm front this far upwind on arrival (km; 0 for none) (W5).
     pub front_km: f64,
+}
+
+/// The scenarios on the number keys: in a generated region (W6) its suggested stops, found by
+/// rules on its fields (linger_planet::stops), in the morning; otherwise the fixed site's nine.
+pub fn scenarios(seed: u64) -> Vec<Scenario> {
+    let Some(rw) = crate::worldgen::region(seed) else {
+        return SCENARIOS.to_vec();
+    };
+    let mut out = vec![Scenario { name: "Where you started", ..SCENARIOS[0].clone() }];
+    out.extend(rw.stops.iter().map(|s| Scenario {
+        name: s.name,
+        offset: [s.x, s.z],
+        // Camera yaw 0 looks toward -z, 90 toward +x (player.rs forward()).
+        yaw_deg: s.look[0].atan2(-s.look[1]).to_degrees(),
+        pitch_deg: -4.0,
+        hour: 9.5,
+        lamp: false,
+        stream: false,
+        front_km: 0.0,
+    }));
+    out
 }
 
 pub const SCENARIOS: [Scenario; 9] = [
@@ -134,7 +156,7 @@ pub const HELP: &[&str] = &[
     "E  hands: lift a stone you look at (E again sets it down where you look); too heavy, and you shove it",
     "V  switches between the realistic view and the clay form view (T6)",
     "C  a storm front comes in from upwind (half an hour away; ] moves the clock on); C again clears it",
-    "1-9  scenarios (below)     L  lamp     N  write a note     H  hide this help",
+    "1-9  scenarios, or in a generated region its stops (below)     L  lamp     N  write a note     H  hide this help",
 ];
 
 impl Engine {
@@ -200,13 +222,16 @@ pub struct Hud {
     toast: Option<(String, Option<u64>)>,
     /// Lines the game keeps current under the clock (the spade's state).
     pub status: Vec<String>,
+    /// The scenarios' names, in key order (scenarios()).
+    pub scenarios: Vec<String>,
 }
 
 const TOAST_FRAMES: u64 = 240;
 
 impl Hud {
     pub fn new(visible: bool) -> Self {
-        Self { visible, help: true, note: None, toast: None, status: Vec::new() }
+        let scenarios = SCENARIOS.iter().map(|s| s.name.to_string()).collect();
+        Self { visible, help: true, note: None, toast: None, status: Vec::new(), scenarios }
     }
 
     pub fn toast(&mut self, text: impl Into<String>) {
@@ -236,8 +261,8 @@ impl Hud {
         if self.help {
             out.push(String::new());
             out.extend(HELP.iter().map(|s| s.to_string()));
-            for (i, s) in SCENARIOS.iter().enumerate() {
-                out.push(format!("  {}  {}", i + 1, s.name));
+            for (i, s) in self.scenarios.iter().enumerate() {
+                out.push(format!("  {}  {}", i + 1, s));
             }
         }
         out
@@ -368,10 +393,12 @@ impl Engine {
                 })?;
             }
             Control::Scenario(i) => {
-                let s = &SCENARIOS[i];
+                let Some(s) = crate::playtest::scenarios(self.seed).get(i).cloned() else {
+                    return Ok(());
+                };
                 self.hud.toast(format!("Scenario {}: {}", i + 1, s.name));
                 let spawn = self.spawn.clone();
-                self.scenario(s, &spawn)?;
+                self.scenario(&s, &spawn)?;
             }
         }
         Ok(())

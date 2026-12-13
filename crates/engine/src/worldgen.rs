@@ -139,6 +139,8 @@ pub struct RegionWorld {
     /// Region coordinates of the site frame's origin, and the ground's elevation there (m).
     pub origin: [f64; 2],
     pub y0: f64,
+    /// The playtest's suggested stops (linger_planet::stops), in the site frame.
+    pub stops: Vec<linger_planet::stops::Stop>,
 }
 
 impl RegionWorld {
@@ -146,8 +148,9 @@ impl RegionWorld {
         self.field.height(self.origin[0] + x, self.origin[1] + z) - self.y0
     }
 
-    pub fn fields(&self, x: f64, z: f64) -> linger_planet::band_c::Fields {
-        self.field.fields(self.origin[0] + x, self.origin[1] + z)
+    /// The form view's tint on ground at site height y.
+    pub fn tint(&self, x: f64, z: f64, y: f64) -> [f64; 3] {
+        self.field.tint_at(self.origin[0] + x, self.origin[1] + z, y + self.y0)
     }
 
     /// The region's extent in the site frame: (west, north, east, south) (m).
@@ -226,7 +229,11 @@ fn build_region(seed: u64) -> Option<&'static RegionWorld> {
         origin[1],
         y0
     );
-    Some(Box::leak(Box::new(RegionWorld { field, origin, y0 })))
+    let stops = linger_planet::stops::stops(&field)
+        .into_iter()
+        .map(|s| linger_planet::stops::Stop { x: s.x - origin[0], z: s.z - origin[1], ..s })
+        .collect();
+    Some(Box::leak(Box::new(RegionWorld { field, origin, y0, stops })))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

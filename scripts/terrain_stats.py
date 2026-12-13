@@ -4,6 +4,7 @@ and for a generated region, at the same grid spacing.
 
   terrain_stats.py DEM.tif --cell 60            # a GeoTIFF (3DEP 1 m), block-averaged to 60 m
   terrain_stats.py region.f32 --n 512 --cell 60  # raw little-endian f32 heights from region_solve
+  terrain_stats.py patch.ppm.f32 --n 1024 --raw-cell 2 --cell 4  # a band C patch, averaged to 4 m
 
 Prints JSON: slope percentiles (rise over run, steepest descent), the share of ground steeper than
 0.5 and 0.7, the slope-area relation along channels (log-binned medians and the fitted exponent,
@@ -25,7 +26,7 @@ def load(args):
         src = args.src_cell
     else:
         z = np.fromfile(args.path, dtype="<f4").astype(np.float64).reshape(args.n, args.n)
-        src = args.cell
+        src = args.raw_cell or args.cell
     k = max(1, int(round(args.cell / src)))
     if k > 1:
         h, w = (z.shape[0] // k) * k, (z.shape[1] // k) * k
@@ -72,6 +73,7 @@ def main():
     ap.add_argument("--cell", type=float, default=60.0, help="analysis grid spacing (m)")
     ap.add_argument("--src-cell", type=float, default=1.0, help="GeoTIFF pixel size (m)")
     ap.add_argument("--n", type=int, default=512, help="raw grid size")
+    ap.add_argument("--raw-cell", type=float, default=None, help="raw grid spacing (m), if not --cell")
     ap.add_argument("--head", type=float, default=2e4, help="channel-head contributing area (m²)")
     args = ap.parse_args()
     z, cell = load(args)

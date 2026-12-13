@@ -1,8 +1,26 @@
 # Status
 
-Updated 2026-12-13 (evening).
+Updated 2026-12-13 (late evening).
 
 ## Now
+
+Generator first proof (W6) on `claude/generator`, 2026-12-13 evening. The region is generated from a hand-set input
+file (`regions/mojave-block.json`; a second, `regions/granite-horst.json`, gives a different region with no code change).
+- T6 form view: V switches to clay under a white sun with shadows and strata tints (the bed actually cut at each point).
+- Band B: implicit stream power with erosion-deposition (Yuan 2019), arid closed basins filling to a playa, layered
+  rock rising with the blocks, multiple-flow water on loose ground. 512² at 60 m in 24 s, cached in `cache/`.
+- Band C: a pure function of the point (decision 0021): gullies as downslope stripes steered octave by octave, cliff
+  bands in hard beds, wash threads on alluvium. About 3 µs a sample. Bit-identical across tiles by construction.
+- Shape against 3DEP 1 m lidar (tile x52y402, Black Mountains) at 4 m, three 2 km range sites: drainage density 14.4 to
+  16.4 km/km² (lidar 16.2), channel spacing 31 to 35 m (31), slope p50 0.37 to 0.54 (0.46), p90 0.75 to 1.15 (0.92),
+  p99 1.51 to 2.14 (2.08). Concavity 0.09 to 0.21 is low (0.27).
+- Checks (`crates/planet/tests/region.rs`, at 128² and 256²): drainage connected in both regions; repeats bit for bit;
+  tiles agree on shared edges; second region differs (no playa on the horst); pins; one stone rule from fields: fan head
+  D50 0.72 m against toe 0.04 m, wash floors 0.16 m against 0.08 m between threads, no stones on the playa.
+- Stops found by rules on the fields (`stops.rs`): crest, canyon floor, fan head, mid-fan wash, playa edge; on keys 2 to 6
+  in a generated region.
+- Not yet: `place.why` provenance, field tints for water frequency and surface age, grain fractions as materials,
+  range-front slope check, band B at 30 m (1024² took over 5 min).
 
 2026-12-13, after PG2: direction changed. Near-field polish (desert floor, scrub, rain) stops. The next work is the
 generator: process-based, hydrology-first, handing state down from 10 km to 1 m with no site-specific code, judged in a

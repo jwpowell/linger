@@ -15,6 +15,7 @@ pub mod global;
 pub mod micro;
 pub mod region;
 pub mod site;
+pub mod stops;
 pub mod wash;
 
 use std::collections::BTreeMap;
@@ -28,7 +29,7 @@ pub use wash::Wash;
 
 /// Pinned for the life of a save. Bump it whenever generated content changes, and update the
 /// pinned hashes in the same commit.
-pub const GENERATOR_VERSION: u32 = 10;
+pub const GENERATOR_VERSION: u32 = 11;
 
 pub struct Planet {
     pub seed: u64,

@@ -197,8 +197,8 @@ fn region_grid(r: &worldgen::RegionWorld, step: f64, half: f64, hole: f64, drop:
             )
             .normalize();
             let v = m.push(Vec3::new(x as f32, h(i, j) as f32, z as f32), nrm);
-            let f = r.fields(x.clamp(b[0], b[2]), z.clamp(b[1], b[3]));
-            let c = r.field.tint(&f).map(|v| v as f32);
+            let (cx, cz) = (x.clamp(b[0], b[2]), z.clamp(b[1], b[3]));
+            let c = r.tint(cx, cz, r.height(cx, cz)).map(|v| v as f32);
             m.vertices[v as usize].pos[3] = crate::nearfield::pack_albedo(c);
         }
     }

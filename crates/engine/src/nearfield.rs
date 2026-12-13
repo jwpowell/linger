@@ -632,7 +632,7 @@ fn region_tile(
             let (x, z) = (x0 + ((ri + i) as f64 - 1.0) * step, z0 + ((rj + j) as f64 - 1.0) * step);
             let mut y = rw.height(x, z);
             let inner = (1..=nx).contains(&i) && (1..=nz).contains(&j);
-            let mut c = if inner { rw.field.tint(&rw.fields(x, z)).map(|v| v as f32) } else { [0.0; 3] };
+            let mut c = if inner { rw.tint(x, z, y).map(|v| v as f32) } else { [0.0; 3] };
             if let Some((offset, dc, w)) = edited(view, seed, x, z) {
                 y += offset;
                 let k = w as f32;

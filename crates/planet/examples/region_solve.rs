@@ -37,6 +37,38 @@ fn main() {
         let bytes: Vec<u8> = r.z.iter().flat_map(|&v| (v as f32).to_le_bytes()).collect();
         std::fs::write(raw, bytes).unwrap();
     }
+    if let Ok(spec) = std::env::var("PATCH") {
+        // PATCH="x,z,size,out.ppm": band C's ground at 2 m around region point (x, z), hillshaded.
+        let p: Vec<&str> = spec.split(',').collect();
+        let (cx, cz, size): (f64, f64, f64) = (p[0].parse().unwrap(), p[1].parse().unwrap(), p[2].parse().unwrap());
+        let field = linger_planet::band_c::RegionField::new(input.clone(), Region::from_bytes(&r.to_bytes()).unwrap());
+        let m = (size / 2.0) as usize;
+        let coarse = std::env::var("COARSE").is_ok();
+        let t = std::time::Instant::now();
+        let h: Vec<f64> = (0..m * m)
+            .map(|k| {
+                let (x, z) = (cx - size / 2.0 + (k % m) as f64 * 2.0, cz - size / 2.0 + (k / m) as f64 * 2.0);
+                if coarse { field.coarse_height(x, z) } else { field.height(x, z) }
+            })
+            .collect();
+        // Heights beside the picture, little-endian f32, for scripts/terrain_stats.py.
+        let raw: Vec<u8> = h.iter().flat_map(|v| (*v as f32).to_le_bytes()).collect();
+        std::fs::write(format!("{}.f32", p[3]), raw).unwrap();
+        eprintln!("patch {m}x{m} in {:.2} s", t.elapsed().as_secs_f64());
+        let mut f = std::io::BufWriter::new(std::fs::File::create(p[3]).unwrap());
+        writeln!(f, "P6 {m} {m} 255").unwrap();
+        for j in 0..m {
+            for i in 0..m {
+                let hh = |a: usize, b: usize| h[b.min(m - 1) * m + a.min(m - 1)];
+                let dx = (hh(i + 1, j) - hh(i.saturating_sub(1), j)) / 4.0;
+                let dz = (hh(i, j + 1) - hh(i, j.saturating_sub(1))) / 4.0;
+                let len = (dx * dx + dz * dz + 1.0).sqrt();
+                let sh = ((dx * 0.58 + 0.57 + dz * 0.58) / len).max(0.0);
+                let v = ((0.15 + 0.85 * sh).clamp(0.0, 1.0) * 255.0) as u8;
+                f.write_all(&[v, v, v]).unwrap();
+            }
+        }
+    }
     if std::env::var("PROFILE").is_ok() {
         let j = n / 2;
         let row: Vec<String> = (0..n).step_by((n / 32).max(1)).map(|i| format!("{:.0}", r.z[j * n + i])).collect();

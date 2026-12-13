@@ -1,10 +1,61 @@
-//! Band C (W6): the region from tens of metres down to about a metre, read from band B's solved
-//! fields. This first slice interpolates band B smoothly (Catmull-Rom on the grid) and carries its
-//! fields to any point; the hillslope processes (talus under cliffs, channel reaches from the
-//! spine, rills) refine it next. Everything is a pure function of the solved region and the point.
+//! Band C (W6): the region from tens of metres down to a couple of metres, made from band B's
+//! solved fields with no site of its own (I18).
+//!
+//! Band B's surface is a smooth cubic B-spline on its grid. On it, band C cuts the
+//! gullies and spurs that band B's 60 m cells cannot hold, as a pure function of the point: a few
+//! octaves of stripes running down the local slope (each blended from the jittered points of a
+//! lattice, so they wander, join and end), each octave steered by the slope the coarser ones left,
+//! so small gullies feed larger ones. A gully's side stands at most at the bed's critical slope:
+//! an octave of wavelength L cuts at most L Sc / pi, scaled by how steep the ground already is
+//! (flat ground is not dissected), less on loose cover and none on a playa. Neighbouring tiles agree
+//! bit for bit because nothing depends on where a query comes from.
+//!
+//! Plan (docs/plans/generator-first-proof.md) asks for a short stream-power solve per block; a
+//! first try with 2 m windows routed over the steady-state profile drew D8's straight parallel
+//! lines and window seams (decision 0013 records the change).
 
 use crate::band_b::Region;
+use crate::det;
 use crate::region::RegionInput;
+
+/// Gully octaves: wavelength (m) and share of the critical-slope cut it may take.
+const OCTAVES: [(f64, f64); 5] = [(128.0, 0.6), (64.0, 0.45), (32.0, 0.25), (16.0, 0.12), (8.0, 0.06)];
+
+/// Wash threads on loose ground: wavelength (m) and depth (m).
+const WASH: [(f64, f64); 3] = [(90.0, 1.2), (30.0, 0.5), (11.0, 0.2)];
+
+/// What band C knows at a point.
+#[derive(Clone, Copy, Debug)]
+pub struct Surface {
+    /// Height added to band B's surface (m).
+    pub detail: f64,
+    /// How much of the ground is alluvium (0 bare rock, 1 loose cover).
+    pub wash: f64,
+    /// On the floor of an active wash thread (1) or between threads (0).
+    pub thread: f64,
+    /// Slope after band C, and band B's own.
+    pub slope: f64,
+    pub coarse_slope: f64,
+    /// Critical slope of what is at the surface.
+    pub critical_slope: f64,
+}
+
+/// Loose grains at a point.
+#[derive(Clone, Copy, Debug)]
+pub struct Grain {
+    /// Median grain diameter (m).
+    pub d50_m: f64,
+    /// Share of the ground stones cover.
+    pub cover: f64,
+}
+
+/// A stone on the ground (region metres).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Stone {
+    pub x: f64,
+    pub z: f64,
+    pub radius: f64,
+}
 
 /// A point's handed-down state.
 #[derive(Clone, Copy, Debug)]
@@ -25,18 +76,267 @@ pub struct Fields {
 pub struct RegionField {
     pub input: RegionInput,
     pub region: Region,
+    /// Distance to the nearest bare rock per band B cell (m): how far a grain has travelled, and
+    /// so how much it has worn and sorted (downstream fining).
+    from_rock: Vec<f64>,
 }
 
-/// Catmull-Rom weights for a fraction t in [0, 1).
+/// Uniform cubic B-spline weights for a fraction t in [0, 1): C2 and approximating, so a channel
+/// one band B cell wide does not bead where it runs diagonally.
 fn cr(t: f64) -> [f64; 4] {
+    let s = 1.0 - t;
     let t2 = t * t;
     let t3 = t2 * t;
-    [0.5 * (-t3 + 2.0 * t2 - t), 0.5 * (3.0 * t3 - 5.0 * t2 + 2.0), 0.5 * (-3.0 * t3 + 4.0 * t2 + t), 0.5 * (t3 - t2)]
+    [s * s * s / 6.0, (3.0 * t3 - 6.0 * t2 + 4.0) / 6.0, (-3.0 * t3 + 3.0 * t2 + 3.0 * t + 1.0) / 6.0, t3 / 6.0]
+}
+
+/// B-spline weight derivatives (per unit t).
+fn dcr(t: f64) -> [f64; 4] {
+    let s = 1.0 - t;
+    let t2 = t * t;
+    [-0.5 * s * s, (9.0 * t2 - 12.0 * t) / 6.0, (-9.0 * t2 + 6.0 * t + 3.0) / 6.0, 0.5 * t2]
+}
+
+fn smoothstep(e0: f64, e1: f64, x: f64) -> f64 {
+    let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
 }
 
 impl RegionField {
     pub fn new(input: RegionInput, region: Region) -> Self {
-        RegionField { input, region }
+        // Distance to the nearest risen bare rock (a chamfer transform, two passes): the run a grain
+        // has had since it left the range, measured as fans are, from the rock's edge. Smooth
+        // between cells, unlike a distance along one flow path.
+        let n = region.n;
+        // Sources are bare rock that has risen (the ranges that shed the load), not the low
+        // bare patches a basin's floor or an open edge leaves.
+        let mut from_rock: Vec<f64> =
+            (0..n * n).map(|k| if region.loose[k] < 0.5 && region.risen[k] > 50.0 { 0.0 } else { 20_000.0 }).collect();
+        let (c, dg) = (region.cell, region.cell * std::f64::consts::SQRT_2);
+        for pass in 0..2 {
+            for t in 0..n * n {
+                let k = if pass == 0 { t } else { n * n - 1 - t };
+                let (i, j) = ((k % n) as i64, (k / n) as i64);
+                let s = if pass == 0 { -1 } else { 1 };
+                for (di, dj, d) in [(s, 0, c), (0, s, c), (s, s, dg), (-s, s, dg)] {
+                    let (p, q) = (i + di, j + dj);
+                    if p < 0 || q < 0 || p >= n as i64 || q >= n as i64 {
+                        continue;
+                    }
+                    let v = from_rock[q as usize * n + p as usize] + d;
+                    if v < from_rock[k] {
+                        from_rock[k] = v;
+                    }
+                }
+            }
+        }
+        RegionField { input, region, from_rock }
+    }
+
+    /// Band B's own surface at (x, z), without band C's detail.
+    pub fn coarse_height(&self, x: f64, z: f64) -> f64 {
+        self.height_b(x, z)
+    }
+
+    /// Surface elevation at region point (x, z) (m): band B's surface and band C's detail.
+    pub fn height(&self, x: f64, z: f64) -> f64 {
+        self.height_b(x, z) + self.detail(x, z)
+    }
+
+    /// Band C's detail at (x, z) (m, at most zero: gullies cut, spurs stay).
+    pub fn detail(&self, x: f64, z: f64) -> f64 {
+        self.surface(x, z).detail
+    }
+
+    /// Band C at (x, z): the detail and what it knows about the point.
+    pub fn surface(&self, x: f64, z: f64) -> Surface {
+        // Per-cell controls, blended by the B-spline so no cell edge or corner shows: the critical slope of what
+        // is at the surface, how much of the full cut it allows (loose cover takes shallow rills,
+        // bare rock the full gullies, a playa or a channel floor none).
+        let (i, j, u, v) = self.grid(x, z);
+        let r = &self.region;
+        let n = r.n as i64;
+        let cut = |a: i64, b: i64| -> (f64, f64, f64) {
+            let k = (b.clamp(0, n - 1) * n + a.clamp(0, n - 1)) as usize;
+            if r.playa[k] {
+                return (self.input.sediment.critical_slope, 0.0, 0.0);
+            }
+            let loose = r.loose[k];
+            let sc = if loose > 1.0 {
+                self.input.sediment.critical_slope
+            } else {
+                self.input.layer(r.layer[k] as usize).critical_slope
+            };
+            let cover = 1.0 - 0.7 * smoothstep(0.5, 3.0, loose);
+            // A floor where band B's own channel runs: from 30 cells of area, gone by 300.
+            let floor = 1.0 - smoothstep(30.0, 300.0, r.area[k] / (r.cell * r.cell));
+            (sc, cover * floor, smoothstep(0.5, 3.0, loose))
+        };
+        let [sc, cover, wash] = self.spline((i, j, u, v), |a, b| {
+            let c = cut(a, b);
+            [c.0, c.1, c.2]
+        });
+        let (mut gx, mut gz) = self.gradient_b(x, z);
+        let coarse_slope = (gx * gx + gz * gz).sqrt();
+        let mut out = Surface { detail: 0.0, wash, thread: 0.0, slope: coarse_slope, coarse_slope, critical_slope: sc };
+        if cover <= 0.0 && wash <= 0.0 {
+            return out;
+        }
+        let seed = self.input.hash();
+        let mut d = 0.0;
+        // Alluvium: shallow threads with flat floors and low steep banks, running down the fan or
+        // the valley floor and splitting and rejoining as the lattice points hand over. A floor
+        // takes the inner fifth of each stripe's width.
+        if wash > 0.0 {
+            let s = (gx * gx + gz * gz).sqrt();
+            if s > 0.002 {
+                for (o, &(len, depth)) in WASH.iter().enumerate() {
+                    let (h, _, _) = gullies(seed, 16 + o as u64, x, z, len, gx / s, gz / s);
+                    let floor = smoothstep(0.4, 0.8, 0.5 * (1.0 - h));
+                    d -= depth * wash * floor;
+                    out.thread = out.thread.max(floor * smoothstep(0.0, 0.5, wash));
+                }
+            }
+        }
+        for (o, &(len, share)) in OCTAVES.iter().enumerate() {
+            let s = (gx * gx + gz * gz).sqrt();
+            // Steeper ground is cut deeper; under a tenth of the critical slope, not at all.
+            let steep = smoothstep(0.1 * sc, 0.8 * sc, s);
+            if steep <= 0.0 {
+                continue;
+            }
+            let amp = len * sc / core::f64::consts::PI * share * steep * cover;
+            let (h, dhx, dhz) = gullies(seed, o as u64, x, z, len, gx / s, gz / s);
+            // h in [-1, 1]. The cut is the cube of (1 - h) / 2, so gully floors are narrow and the
+            // ground between stays broad and rounded, as on real dissected slopes: 0 on a spur,
+            // -amp on a floor.
+            let q = 0.5 * (1.0 - h);
+            d -= amp * q * q * q;
+            let k = amp * 1.5 * q * q;
+            gx += k * dhx;
+            gz += k * dhz;
+        }
+        out.slope = (gx * gx + gz * gz).sqrt();
+        out.detail = d + self.ledges(x, z, self.height_b(x, z) + d, out.slope, (i, j, u, v));
+        out
+    }
+
+    /// The loose grains at the surface at (x, z), from the fields alone (W6's sufficient-state
+    /// check: one rule, no sites).
+    /// - Alluvium: the source rock's blocks, worn and sorted as they travel (downstream fining,
+    ///   Sternberg's law in a rational form): D50 = D0 / (1 + x / 1.5 km)², with D0 half the
+    ///   source's joint spacing and x the run over loose ground since the rock, so a fan's head holds
+    ///   cobbles and boulders and its toe sand. Wash floors and bars carry the coarse load (1.4
+    ///   times that at most); the ground between threads keeps the finer (six tenths).
+    /// - Bare rock: blocks the size of its joints, sparse on outcrop, thick where the slope stands
+    ///   near the bed's critical slope (talus under a cliff).
+    /// - A playa: clay, no stones.
+    pub fn grain(&self, x: f64, z: f64) -> Grain {
+        let s = self.surface(x, z);
+        let r = &self.region;
+        let n = r.n as i64;
+        let k = |a: i64, b: i64| (b.clamp(0, n - 1) * n + a.clamp(0, n - 1)) as usize;
+        let g = self.grid(x, z);
+        let [risen, playa, loose] =
+            self.spline(g, |a, b| [r.risen[k(a, b)], if r.playa[k(a, b)] { 1.0 } else { 0.0 }, r.loose[k(a, b)]]);
+        // Alluvium by its depth (the playa's floor counts: it is the finest of it).
+        let alluvium = smoothstep(0.5, 3.0, loose);
+        let h = self.height_b(x, z) + s.detail;
+        let layer = self.input.layer(self.input.layer_at(x, z, h, risen));
+        let block = 0.5 * layer.joint_spacing_m;
+        let [x_run, _, _] = self.spline(g, |a, b| [self.from_rock[k(a, b)], 0.0, 0.0]);
+        let worn = 1.0 + x_run.max(0.0) / 1500.0;
+        let source = 0.5 * self.input.rock.basement.joint_spacing_m.max(layer.joint_spacing_m);
+        let fan = (source / (worn * worn)).max(0.0005) * (0.6 + 0.8 * s.thread);
+        let d50 = block + (fan - block) * alluvium;
+        let talus = smoothstep(0.5, 0.9, s.slope / s.critical_slope);
+        let cover = (0.12 + 0.35 * talus) * (1.0 - alluvium) + 0.35 * alluvium;
+        let dry_lake = smoothstep(0.3, 0.6, playa);
+        Grain { d50_m: d50, cover: cover * (1.0 - dry_lake) }
+    }
+
+    /// The stones of radius 3 cm and up in the box [x0, x1) x [z0, z1) (region metres), by the
+    /// grain rule: each half-metre lattice cell holds at most one, at a hashed spot, with the
+    /// chance that makes the stones cover `cover` of the ground, and a radius drawn around D50 / 2.
+    /// A pure function of the region and the cell, so overlapping queries agree.
+    pub fn stones(&self, x0: f64, z0: f64, x1: f64, z1: f64) -> Vec<Stone> {
+        const C: f64 = 0.5;
+        let seed = self.input.hash();
+        let mut out = Vec::new();
+        for j in (z0 / C).floor() as i64..(z1 / C).ceil() as i64 {
+            for i in (x0 / C).floor() as i64..(x1 / C).ceil() as i64 {
+                let hh = det::hash(seed, 0x5354_4e53, i, j, 0, 0);
+                let x = (i as f64 + det::unit(hh)) * C;
+                let z = (j as f64 + det::unit(det::mix(hh))) * C;
+                if x < x0 || x >= x1 || z < z0 || z >= z1 {
+                    continue;
+                }
+                let g = self.grain(x, z);
+                if g.cover <= 0.0 {
+                    continue;
+                }
+                let u = det::unit(det::mix(hh ^ 0x9e37));
+                let radius = 0.5 * g.d50_m * (0.35 + 1.3 * u * u);
+                if radius < 0.03 {
+                    continue;
+                }
+                let chance = (g.cover * C * C / (core::f64::consts::PI * radius * radius)).min(1.0);
+                if det::unit(det::mix(hh ^ 0x7f4a)) < chance {
+                    out.push(Stone { x, z, radius });
+                }
+            }
+        }
+        out
+    }
+
+    /// Bedded rock that stands steep breaks into benches and cliffs along its beds: in depth below
+    /// the dipping top of the column, bed packages about 15 joint spacings thick (uneven) are
+    /// remapped by the cube of their fraction, so a hard package's top is a bench and its base a
+    /// cliff up to three times steeper than the slope; soft packages stay as slopes. Only on bare rock, on slopes past a third of the bed's critical slope, and only
+    /// in beds strong enough to stand (critical slope over 0.7). Returns the change in height.
+    fn ledges(&self, x: f64, z: f64, h: f64, slope: f64, (i, j, u, v): (i64, i64, f64, f64)) -> f64 {
+        let r = &self.region;
+        let [loose, risen, _] =
+            self.spline((i, j, u, v), |a, b| [self.at(&r.loose, a, b), self.at(&r.risen, a, b), 0.0]);
+        let bare = 1.0 - smoothstep(0.3, 1.5, loose);
+        if bare <= 0.0 {
+            return 0.0;
+        }
+        let rock = &self.input.rock;
+        if self.input.layer_at(x, z, h, risen) >= rock.layers.len() {
+            return 0.0; // the basement is massive
+        }
+        let layer = self.input.layer(self.input.layer_at(x, z, h, risen));
+        let strength = bare
+            * smoothstep(0.7, 1.0, layer.critical_slope)
+            * smoothstep(0.3 * layer.critical_slope, 0.6 * layer.critical_slope, slope);
+        if strength <= 0.0 {
+            return 0.0;
+        }
+        let top = rock.top_m - rock.dip_slope * (x * rock.dip_toward[0] + z * rock.dip_toward[1]) + risen;
+        let depth = top - h;
+        let period = 15.0 * layer.joint_spacing_m;
+        // Bed packages of uneven thickness: a monotone warp of depth (its slope stays above 0.3).
+        let t0 = depth / period;
+        let t = t0 + 0.12 * det::sin_turn(0.37 * t0) + 0.08 * det::sin_turn(0.83 * t0 + 0.3);
+        let bed = t.floor();
+        // Three packages in five are hard enough to stand as a cliff, each to its own degree.
+        let hb = det::hash(self.input.hash(), 0x4c45_4447, bed as i64, 0, 0, 0);
+        let hard = det::unit(hb);
+        if hard < 0.4 {
+            return 0.0;
+        }
+        let f = t - bed;
+        // The remap in warped units, back to metres through the warp's local slope.
+        let dt = 1.0
+            + 0.12 * 0.37 * core::f64::consts::TAU * det::cos_turn(0.37 * t0)
+            + 0.08 * 0.83 * core::f64::consts::TAU * det::cos_turn(0.83 * t0 + 0.3);
+        let shift = (f * f * f - f) * period / dt;
+        // Deeper in the column is lower ground.
+        // A bed's ledge comes and goes along the slope (it thins, is buried by its own talus,
+        // or is cut out by a gully), on a pattern of its own a few hundred metres across.
+        let along = smoothstep(-0.15, 0.35, det::fbm3(hb, 0x4c41_5445, [x, 0.0, z], 1.0 / 260.0, 3));
+        -shift * strength * along * ((hard - 0.4) / 0.6).sqrt()
     }
 
     pub fn size_m(&self) -> f64 {
@@ -57,8 +357,8 @@ impl RegionField {
         v[(j.clamp(0, n - 1) * n + i.clamp(0, n - 1)) as usize]
     }
 
-    /// Surface elevation at region point (x, z) (m), smooth (C1) between cell centres.
-    pub fn height(&self, x: f64, z: f64) -> f64 {
+    /// Band B's surface at region point (x, z) (m), smooth (C2) through its cells.
+    fn height_b(&self, x: f64, z: f64) -> f64 {
         let (i, j, u, v) = self.grid(x, z);
         let (wu, wv) = (cr(u), cr(v));
         let mut h = 0.0;
@@ -72,8 +372,45 @@ impl RegionField {
         h
     }
 
+    /// Three per-cell values at a grid position, blended by the cubic B-spline over the 4 x 4
+    /// cells around it: smooth (C2) everywhere, so no cell's edge shows in what they control.
+    fn spline(&self, (i, j, u, v): (i64, i64, f64, f64), f: impl Fn(i64, i64) -> [f64; 3]) -> [f64; 3] {
+        let (wu, wv) = (cr(u), cr(v));
+        let mut o = [0.0; 3];
+        for (b, wb) in wv.iter().enumerate() {
+            for (a, wa) in wu.iter().enumerate() {
+                let c = f(i - 1 + a as i64, j - 1 + b as i64);
+                let w = wa * wb;
+                o[0] += w * c[0];
+                o[1] += w * c[1];
+                o[2] += w * c[2];
+            }
+        }
+        o
+    }
+
+    /// Band B's surface gradient at (x, z) (dh/dx, dh/dz), from the B-spline weights.
+    fn gradient_b(&self, x: f64, z: f64) -> (f64, f64) {
+        let (i, j, u, v) = self.grid(x, z);
+        let (wu, wv, du, dv) = (cr(u), cr(v), dcr(u), dcr(v));
+        let (mut hx, mut hz) = (0.0, 0.0);
+        for b in 0..4 {
+            for a in 0..4 {
+                let h = self.at(&self.region.z, i - 1 + a as i64, j - 1 + b as i64);
+                hx += du[a] * wv[b] * h;
+                hz += wu[a] * dv[b] * h;
+            }
+        }
+        (hx / self.region.cell, hz / self.region.cell)
+    }
+
     /// The handed-down state at region point (x, z).
     pub fn fields(&self, x: f64, z: f64) -> Fields {
+        Fields { height: self.height(x, z), ..self.fields_b(x, z) }
+    }
+
+    /// Band B's fields at (x, z), with its own surface height.
+    fn fields_b(&self, x: f64, z: f64) -> Fields {
         let (i, j, u, v) = self.grid(x, z);
         let bil = |f: &[f64]| {
             let a = self.at(f, i, j) + (self.at(f, i + 1, j) - self.at(f, i, j)) * u;
@@ -85,7 +422,7 @@ impl RegionField {
         let (ni, nj) = ((i + (u >= 0.5) as i64).clamp(0, n - 1), (j + (v >= 0.5) as i64).clamp(0, n - 1));
         let k = (nj * n + ni) as usize;
         Fields {
-            height: self.height(x, z),
+            height: self.height_b(x, z),
             loose: bil(&r.loose),
             layer: r.layer[k] as usize,
             area: r.area[k],
@@ -93,7 +430,27 @@ impl RegionField {
         }
     }
 
-    /// A plain tint for the form view: playa, loose cover, or the bed's own.
+    /// The form view's tint at (x, z), on ground at height h: the bed actually cut there (so
+    /// contacts follow the ground, as strata do), under loose cover as it thickens, and the playa,
+    /// each blended across band B's cells so no cell edge shows.
+    pub fn tint_at(&self, x: f64, z: f64, h: f64) -> [f64; 3] {
+        let r = &self.region;
+        let n = r.n as i64;
+        let k = |a: i64, b: i64| (b.clamp(0, n - 1) * n + a.clamp(0, n - 1)) as usize;
+        let [loose, risen, playa] = self.spline(self.grid(x, z), |a, b| {
+            [r.loose[k(a, b)], r.risen[k(a, b)], if r.playa[k(a, b)] { 1.0 } else { 0.0 }]
+        });
+        let rock = self.input.layer(self.input.layer_at(x, z, h, risen)).tint;
+        let alluvium = [0.72, 0.64, 0.5];
+        let t = smoothstep(0.5, 3.0, loose);
+        let lake = [0.78, 0.76, 0.7];
+        [0, 1, 2].map(|c| {
+            let g = rock[c] + (alluvium[c] - rock[c]) * t;
+            g + (lake[c] - g) * playa
+        })
+    }
+
+    /// A plain tint for the form view from one cell's fields: playa, loose cover, or the bed's own.
     pub fn tint(&self, f: &Fields) -> [f64; 3] {
         if f.playa {
             [0.78, 0.76, 0.7]
@@ -106,4 +463,46 @@ impl RegionField {
             self.input.layer(f.layer).tint
         }
     }
+}
+
+/// One octave of downslope stripes of wavelength `len` at (x, z), for the slope direction (ux, uz):
+/// cos of the cross-slope distance from each of the 6 x 6 jittered lattice points near the point,
+/// weighted by a bell on distance and normalised. Returns the value in [-1, 1] and its gradient
+/// (holding the direction fixed).
+fn gullies(seed: u64, octave: u64, x: f64, z: f64, len: f64, ux: f64, uz: f64) -> (f64, f64, f64) {
+    let (px, pz) = (x / len, z / len);
+    let (ci, cj) = (px.floor() as i64, pz.floor() as i64);
+    // Across the slope.
+    let (vx, vz) = (-uz, ux);
+    let (mut sw, mut sh, mut sx, mut sz) = (0.0, 0.0, 0.0, 0.0);
+    for j in cj - 2..=cj + 3 {
+        for i in ci - 2..=ci + 3 {
+            let hsh = det::hash(seed, 0x4743_0000 + octave, i, j, 0, 0);
+            let cx = i as f64 + 0.15 + 0.7 * det::unit(hsh);
+            let cz = j as f64 + 0.15 + 0.7 * det::unit(det::mix(hsh));
+            let (dx, dz) = (px - cx, pz - cz);
+            // Elongated down the slope, so a stripe runs on as a gully rather than a stroke.
+            let (along, across) = (dx * ux + dz * uz, dx * vx + dz * vz);
+            // Reach 1.5 across, 2.12 along: every point that can reach is in the 6 x 6 cells searched
+            // (jitter keeps a point 0.15 inside its cell).
+            let r2 = (0.5 * along * along + across * across) / 2.25;
+            if r2 >= 1.0 {
+                continue;
+            }
+            let b = (1.0 - r2) * (1.0 - r2) * (1.0 - r2);
+            let t = across;
+            let c = det::cos_turn(t);
+            let sn = det::sin_turn(t);
+            sw += b;
+            sh += b * c;
+            // d/dx cos(2 pi t) with t in lattice units: -2 pi sin * v / len.
+            let k = -core::f64::consts::TAU / len * sn * b;
+            sx += k * vx;
+            sz += k * vz;
+        }
+    }
+    if sw <= 0.0 {
+        return (1.0, 0.0, 0.0);
+    }
+    (sh / sw, sx / sw, sz / sw)
 }
