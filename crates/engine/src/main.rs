@@ -7,7 +7,6 @@ mod engine;
 mod env;
 mod gfx;
 mod ground;
-mod water;
 mod hash;
 mod nearfield;
 mod notes;
@@ -19,6 +18,7 @@ mod scene;
 mod script;
 mod session;
 mod telemetry;
+mod water;
 mod wind;
 mod worldgen;
 

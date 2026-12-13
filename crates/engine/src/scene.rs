@@ -140,7 +140,13 @@ impl Scene {
             objects: BTreeMap::new(),
             lights: BTreeMap::new(),
             time_offset_s: 0.0,
-            weather: Weather { cloud_cover: 0.0, wind_speed: 2.0, wind_dir_deg: 270.0, wind_set: false, rain_mm_h: 0.0 },
+            weather: Weather {
+                cloud_cover: 0.0,
+                wind_speed: 2.0,
+                wind_dir_deg: 270.0,
+                wind_set: false,
+                rain_mm_h: 0.0,
+            },
             overlay: Vec::new(),
             next_seq: 1,
             dirty: true,
@@ -170,7 +176,8 @@ impl Scene {
             .collect();
         self.lights.clear();
         self.time_offset_s = 0.0;
-        self.weather = Weather { cloud_cover: 0.0, wind_speed: 2.0, wind_dir_deg: 270.0, wind_set: false, rain_mm_h: 0.0 };
+        self.weather =
+            Weather { cloud_cover: 0.0, wind_speed: 2.0, wind_dir_deg: 270.0, wind_set: false, rain_mm_h: 0.0 };
     }
 
     fn rebuild(&mut self) {
@@ -410,7 +417,13 @@ mod tests {
     fn invalid_directives_are_rejected_without_changes() {
         let mut s = Scene::new(1);
         assert!(s.apply(DevOp::Remove { id: "nope".into() }, 0).is_err());
-        assert!(s.apply(DevOp::Weather { cloud_cover: Some(2.0), wind_speed: None, wind_dir_deg: None, rain_mm_h: None }, 0).is_err());
+        assert!(
+            s.apply(
+                DevOp::Weather { cloud_cover: Some(2.0), wind_speed: None, wind_dir_deg: None, rain_mm_h: None },
+                0
+            )
+            .is_err()
+        );
         assert!(s.overlay.is_empty());
     }
 }

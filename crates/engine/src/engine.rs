@@ -586,7 +586,11 @@ impl Engine {
                 let (ci, cj) = crate::water::Water::cell_at(spawn_xz.0, spawn_xz.1);
                 let half = (WATER_N / 2) as i32;
                 let w = crate::water::Water::new(WATER_N, (ci - half, cj - half), &WorldBed { ground: &g, seed });
-                log::info!("water window {} m around the spawn, bed read in {:.0} ms", WATER_N as f64 * crate::water::CELL, t.elapsed().as_secs_f64() * 1e3);
+                log::info!(
+                    "water window {} m around the spawn, bed read in {:.0} ms",
+                    WATER_N as f64 * crate::water::CELL,
+                    t.elapsed().as_secs_f64() * 1e3
+                );
                 w
             },
             ground: crate::ground::Ground::new(crate::ground::WashBase { seed }),
@@ -865,7 +869,7 @@ impl Engine {
         self.ground.settle(GROUND_SWEEPS);
         // Water steps at 30 Hz (I7 budget; the pipe model is stable at this step for any depth
         // under about 0.9 m).
-        if self.tick % 2 == 0 {
+        if self.tick.is_multiple_of(2) {
             self.surface_water.rain = (self.scene.weather.rain_mm_h / 3.6e6) as f32;
             self.surface_water.step(2.0 * TICK_DT);
             let w = &self.surface_water;
@@ -917,11 +921,16 @@ impl Engine {
         }
         // The water's bed follows the ground: re-read it over the changed cells' bounding box.
         if let (Some(lo), Some(hi)) = (dirty.iter().map(|c| c.0).min(), dirty.iter().map(|c| c.0).max()) {
-            let (j_lo, j_hi) = (dirty.iter().map(|c| c.1).min().unwrap_or(0), dirty.iter().map(|c| c.1).max().unwrap_or(0));
+            let (j_lo, j_hi) =
+                (dirty.iter().map(|c| c.1).min().unwrap_or(0), dirty.iter().map(|c| c.1).max().unwrap_or(0));
             let to_w = |gi: i32| ((gi as f64 * CELL) / crate::water::CELL).floor() as i32;
             let o = self.surface_water.origin;
             let bed = WorldBed { ground: &self.ground, seed: self.seed };
-            self.surface_water.refresh_bed(&bed, (to_w(lo) - o.0 - 1, to_w(j_lo) - o.1 - 1), (to_w(hi) - o.0 + 2, to_w(j_hi) - o.1 + 2));
+            self.surface_water.refresh_bed(
+                &bed,
+                (to_w(lo) - o.0 - 1, to_w(j_lo) - o.1 - 1),
+                (to_w(hi) - o.0 + 2, to_w(j_hi) - o.1 + 2),
+            );
         }
         let frame = self.frame_index();
         for nf in &mut self.nearfield {
