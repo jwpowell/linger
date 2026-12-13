@@ -950,12 +950,18 @@ impl Engine {
         // Wind and plants (G4).
         let t = self.planet_time();
         let w = &self.scene.weather;
-        let (speed, dir) = if w.wind_set {
+        let (mut speed, mut dir) = if w.wind_set {
             let a = w.wind_dir_deg.to_radians();
             (w.wind_speed, glam::DVec2::new(-a.sin(), a.cos()))
         } else {
             crate::wind::regional(self.seed, t, self.orbit.local_solar_hour(t))
         };
+        // A front brings its gust front and the wind behind it (W5 to G4).
+        if let Some(f) = w.front {
+            let (v, d) = f.wind(t, speed, (dir.x, dir.y));
+            speed = v;
+            dir = glam::DVec2::new(d.0, d.1);
+        }
         self.wind.update(t, speed, dir);
         crate::wind::step(&mut self.shrubs, &self.wind, TICK_DT);
         self.audio_tick(before, step);
@@ -1011,7 +1017,7 @@ impl Engine {
         // Water steps at 30 Hz (I7 budget; the pipe model is stable at this step for any depth
         // under about 0.9 m).
         if self.tick.is_multiple_of(2) {
-            self.surface_water.rain = (self.scene.weather.rain_mm_h / 3.6e6) as f32;
+            self.surface_water.rain = (self.weather_now().rain_mm_h / 3.6e6) as f32;
             self.update_stream();
             self.surface_water.step(2.0 * TICK_DT);
             // What the water cut and laid goes into the ground (I8) every two seconds; the
@@ -1069,6 +1075,49 @@ impl Engine {
             format!("holding a {kg:.0} kg {m} stone (E sets it down where you look)")
         });
         load.into_iter().chain(busy).chain(held).collect()
+    }
+
+    /// The weather at the site now: the live overrides combined with a front's (W5). A storm set by
+    /// hand and a front's rain do not add; the heavier wins.
+    pub fn weather_now(&self) -> crate::scene::Weather {
+        let mut w = self.scene.weather.clone();
+        if let Some(f) = w.front {
+            let l = f.at_site(self.planet_time());
+            w.rain_mm_h = w.rain_mm_h.max(l.rain_mm_h);
+            w.cloud_cover = w.cloud_cover.max(l.cover);
+        }
+        w
+    }
+
+    /// The deck's uniforms (shaders/clouds.glsl): the front's distance and direction, a hand-set
+    /// cover, the deck's drift with the front, and the rain at the site.
+    fn cloud_uniforms(&self) -> [[f32; 4]; 2] {
+        let t = self.planet_time();
+        let w = &self.scene.weather;
+        let (s, (ux, uz), drift) = match w.front {
+            Some(f) => {
+                let moved = f.speed_m_s * (t - f.start_s) / 1000.0;
+                // The texture rides with the front (wrapped far beyond any view).
+                let m = moved.rem_euclid(400.0);
+                (f.s_at(t), f.upwind(), (f.upwind().0 * m, f.upwind().1 * m))
+            }
+            None => (1e4, (0.0, 0.0), (0.0, 0.0)),
+        };
+        [
+            [s as f32, ux as f32, uz as f32, w.cloud_cover as f32],
+            [drift.0 as f32, drift.1 as f32, self.weather_now().rain_mm_h as f32, 0.0],
+        ]
+    }
+
+    /// Start a front toward the site from upwind (W5): `dist_km` out, coming from where the wind
+    /// blows from now.
+    pub fn bring_front(&mut self, dist_km: f64) -> Result<Value> {
+        let t = self.planet_time();
+        let d = self.wind.dir;
+        let from_deg = (-d.x).atan2(d.y).to_degrees().rem_euclid(360.0);
+        let front = crate::weather::Front { start_s: t, dist_km, from_deg, speed_m_s: 12.0 };
+        self.commit(Change::Dev { op: crate::scene::DevOp::Front { front: Some(front) } })?;
+        Ok(json!({"front": front, "arrives_in_min": (front.arrival_s() - t) / 60.0}))
     }
 
     /// Stones for this tick (G3): step the rigid bodies and write the poses of those that moved
@@ -1385,7 +1434,7 @@ impl Engine {
         let t_build = Instant::now();
         let f = self.frame_index();
         let pt = self.planet_time();
-        let sky = self.orbit.sky(pt, &self.scene.weather);
+        let sky = self.orbit.sky(pt, &self.weather_now());
         self.last_sky = Some(sky);
         let mut u = self.uniforms(&sky, ticks);
         let view = [
@@ -1461,7 +1510,7 @@ impl Engine {
                 (w.origin.1 as f64 * cell - c[2]) as f32,
                 cell as f32,
                 w.n as f32,
-                self.scene.weather.rain_mm_h as f32,
+                self.weather_now().rain_mm_h as f32,
                 (self.tick as f64 * TICK_DT % 3600.0) as f32,
                 c[1] as f32,
                 0.0,
@@ -1600,6 +1649,8 @@ impl Engine {
                 [self.wind.dir.x as f32, self.wind.dir.y as f32, c as f32, (self.planet_time() % 100_000.0) as f32]
             },
             sand: [(4.0 * self.wind.ustar_at(self.camera.pos[0], self.camera.pos[2])) as f32, 0.05, 0.0, 0.0],
+            cloud: self.cloud_uniforms()[0],
+            cloud2: self.cloud_uniforms()[1],
             // Motion and reference fields are filled in by render_and_finish.
             ..Default::default()
         }

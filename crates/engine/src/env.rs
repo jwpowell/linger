@@ -333,6 +333,7 @@ mod tests {
             wind_set: false,
             rain_mm_h: 0.0,
             stream_l_s: 0.0,
+            front: None,
         };
         let mut best: f64 = 0.0;
         for k in 0..(30 * 24) {

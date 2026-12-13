@@ -76,10 +76,36 @@ void main() {
         vec3 thr;
         vec3 air = aerial(dir, tv, thr);
         L = L * thr + air;
+        // Rain between the eye and the surface (W5): it dims what is behind it toward the grey of
+        // the light under the deck, lit like the sky low on the horizon.
+        float sr = rain_sigma(vec3(0.0, 0.01, 0.0));
+        if (sr > 0.0) {
+            float tr = exp(-sr * tv * 1e-3);
+            L = L * tr + sky_radiance(normalize(vec3(dir.x, 0.08, dir.z))) * (1.0 - tr);
+        }
         depth = tv;
     } else {
         prev = previous_pixel(dir, true);
-        L = sky_radiance(dir) + discs_radiance(dir) + stars_radiance(dir, F.stars_info.y);
+        if (clouds_on() && dir.y > 0.0) {
+            // The deck drawn per pixel over the clear sky (W5); the discs and the stars are
+            // hidden behind it as their light is.
+            float jit = fract(dot(vec2(px), vec2(0.7548777, 0.5698403)) + float(F.ints.x) * 0.618034);
+            vec3 clear = lut_sv_clear(sv_uv(dir)).rgb;
+            float T;
+            vec3 c = cloud_view(dir, jit, clear, T);
+            L = c + T * (clear + airglow(dir) + discs_radiance(dir) + stars_radiance(dir, F.stars_info.y));
+            // Rain between the eye and the deck (W5): the same haze as over the ground, through
+            // the rain under the base, which reaches at most 15 km.
+            float sr = rain_sigma(vec3(0.0, 0.01, 0.0));
+            if (sr > 0.0) {
+                float cover, base, top;
+                front_profile(front_s(vec2(0.0)), cover, base, top);
+                float tr = exp(-sr * min(base / max(dir.y, 1e-3), 15.0));
+                L = L * tr + sky_radiance(normalize(vec3(dir.x, 0.08, dir.z))) * (1.0 - tr);
+            }
+        } else {
+            L = sky_radiance(dir) + discs_radiance(dir) + stars_radiance(dir, F.stars_info.y);
+        }
     }
     imageStore(img_radiance, px, vec4(L, 1.0));
     imageStore(img_depth, px, vec4(depth));

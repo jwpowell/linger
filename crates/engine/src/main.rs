@@ -20,6 +20,7 @@ mod session;
 mod stones;
 mod telemetry;
 mod water;
+mod weather;
 mod wind;
 mod worldgen;
 

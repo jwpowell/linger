@@ -7,8 +7,11 @@
 layout(local_size_x = 8, local_size_y = 8) in;
 
 void main() {
-    ivec2 px = ivec2(gl_GlobalInvocationID.xy);
-    if (any(greaterThanEqual(px, SV_SIZE))) return;
+    ivec2 px0 = ivec2(gl_GlobalInvocationID.xy);
+    // Rows SV_SIZE.y and up hold the same view without the deck, for the gaps between clouds.
+    bool clear = px0.y >= SV_SIZE.y;
+    ivec2 px = ivec2(px0.x, px0.y % SV_SIZE.y);
+    if (px0.x >= SV_SIZE.x || px0.y >= 2 * SV_SIZE.y) return;
     vec3 d = sv_dir((vec2(px) + 0.5) / vec2(SV_SIZE));
     float r = cam_r();
     vec3 o = vec3(0.0, r, 0.0);
@@ -17,28 +20,53 @@ void main() {
 
     float tg = to_ground(r, d.y);
     float len = tg >= 0.0 ? tg : max(to_sphere_far(r, d.y, R_TOP), 0.0);
-    const int N = 32;
+    // With a deck overhead the march takes more steps (the slab sits a few km up) and adds the
+    // cloud's and the rain's extinction and scattering to the air's (W5, clouds.glsl).
+    bool cl = clouds_on() && !clear;
+    int N = cl ? 96 : 32;
     vec3 thr = vec3(1.0), L = vec3(0);
     float t0 = 0.0;
     for (int i = 0; i < N; i++) {
         // Denser near the camera, where the air is thickest.
         float t1 = len * pow((float(i) + 1.0) / float(N), 2.0);
         float dt = t1 - t0;
-        vec3 p = o + d * (t0 + 0.5 * dt);
+        float tm = t0 + 0.5 * dt;
+        vec3 p = o + d * tm;
         t0 = t1;
         float rs = length(p);
         Medium m = medium(rs);
         vec3 S = scatter_light(p, rs, m, d, F.sun_dir.xyz, es) + scatter_light(p, rs, m, d, F.moon_dir.xyz, em);
-        vec3 st = exp(-m.ext * dt);
-        L += thr * (S - S * st) / max(m.ext, vec3(1e-9));
+        vec3 ext = m.ext;
+        if (cl && tm < 150.0) {
+            vec3 pc = vec3(p.x, rs - cam_r(), p.z);
+            float sc = cloud_sigma(pc, 4);
+            if (sc > 1e-3) {
+                vec3 E = cloud_inscatter(pc, p, rs, d, F.sun_dir.xyz, es);
+                if (max3(em) > 1e-4 * max3(es)) E += cloud_inscatter(pc, p, rs, d, F.moon_dir.xyz, em);
+                S += sc * E;
+                ext += vec3(sc);
+            }
+            float sr = rain_sigma(pc);
+            if (sr > 0.0) {
+                // Drops scatter what comes through the deck above them, much of it already
+                // scattered, so the shadow is softened (multiple scattering in the cloud).
+                float tau = cloud_tau(pc, F.sun_dir.xyz, 4, 2);
+                vec3 E = es * transmittance(rs, dot(p / rs, F.sun_dir.xyz)) * (0.6 * exp(-0.15 * tau) + 0.4 * exp(-tau));
+                S += sr * E / (4.0 * PI);
+                ext += vec3(sr);
+            }
+        }
+        vec3 st = exp(-ext * dt);
+        L += thr * (S - S * st) / max(ext, vec3(1e-9));
         thr *= st;
     }
     if (tg >= 0.0) {
         vec3 up = normalize(o + d * tg);
         float ms = dot(up, F.sun_dir.xyz), mm = dot(up, F.moon_dir.xyz);
         vec3 e = es * transmittance(R_GROUND + 1e-3, ms) * max(ms, 0.0) + em * transmittance(R_GROUND + 1e-3, mm) * max(mm, 0.0);
+        if (cl) { vec3 g = o + d * tg; e *= cloud_shadow(vec3(g.x, 0.0, g.z) * 1e3, F.sun_dir.xyz); }
         L += thr * e * GROUND_ALBEDO / PI;
     }
-    imageStore(img_skyview, px, vec4(L, 1.0));
-    atomicMax(eye.skymax, floatBitsToUint(max3(L)));
+    imageStore(img_skyview, px0, vec4(L, 1.0));
+    if (!clear) atomicMax(eye.skymax, floatBitsToUint(max3(L)));
 }

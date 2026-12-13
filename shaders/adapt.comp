@@ -20,11 +20,13 @@ void main() {
             vec3 t = transmittance(r, d.y);
             e = F.sun_dir.w * dot(t, LUMA * c);
             if (e > 0.0 && !visible(vec3(0), d, 1e5)) e = 0.0;
+            if (e > 0.0 && clouds_on()) e *= exp(-cloud_tau(vec3(0.0), d, 24, 4));  // behind the deck (W5)
         } else if (i == 1u && F.moon_dir.w > 0.0) {
             d = F.moon_dir.xyz; c = F.moon_color.rgb;
             vec3 t = transmittance(r, d.y);
             e = F.moon_dir.w * dot(t, LUMA * c);
             if (e > 0.0 && !visible(vec3(0), d, 1e5)) e = 0.0;
+            if (e > 0.0 && clouds_on()) e *= exp(-cloud_tau(vec3(0.0), d, 24, 4));  // behind the deck (W5)
         } else if (i >= 2u && i - 2u < F.ints.z) {
             Light l = lights[i - 2u];
             vec3 to = l.pos_radius.xyz;

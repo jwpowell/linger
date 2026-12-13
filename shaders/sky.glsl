@@ -91,6 +91,18 @@ void tr_rmu(vec2 uv, out float r, out float mu) {
 LUT_BILINEAR(lut_tr, img_transmittance, TR_SIZE)
 LUT_BILINEAR(lut_ms, img_multiscatter, MS_SIZE)
 LUT_BILINEAR(lut_sv, img_skyview, SV_SIZE)
+// The clear air alone, without the cloud deck, in the rows below (W5): what shows through gaps.
+vec4 lut_sv_clear(vec2 uv) {
+    vec2 p = clamp(uv, 0.0, 1.0) * vec2(SV_SIZE) - 0.5;
+    ivec2 i = ivec2(floor(p));
+    vec2 t = p - vec2(i);
+    ivec2 hi = SV_SIZE - 1, o = ivec2(0, SV_SIZE.y);
+    vec4 a = imageLoad(img_skyview, o + clamp(i, ivec2(0), hi));
+    vec4 b = imageLoad(img_skyview, o + clamp(i + ivec2(1, 0), ivec2(0), hi));
+    vec4 c = imageLoad(img_skyview, o + clamp(i + ivec2(0, 1), ivec2(0), hi));
+    vec4 d = imageLoad(img_skyview, o + clamp(i + ivec2(1, 1), ivec2(0), hi));
+    return mix(mix(a, b, t.x), mix(c, d, t.x), t.y);
+}
 
 // Transmittance from radius r to space along cosine mu; zero if the ground is in the way.
 vec3 transmittance(float r, float mu) {

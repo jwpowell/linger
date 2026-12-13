@@ -72,6 +72,17 @@ softens a dry print to repose and leaves a damp one sharp. Test: dry print 1.5 t
 walk along bed sand, prints 30 cm long, 13 to 18 mm deep, 6 mm rims, 0.72 m stride alternating; they read as
 footprints at 17:30; 60 fps, no frame over 50 ms. Not yet: flattened plants, turned pebbles on pavement.
 
+W5 front 2026-12-13 on `claude/water`: weather arrives from upwind (docs/decisions/0017). A front is set at a
+distance and bearing and moves at 12 m/s; one profile of its distance gives cover, cloud base and top, rain, gust and
+the wind's shift, mirrored in the shader so the line on the horizon is the one that arrives. The deck is drawn per
+sky pixel (40 jittered steps over the clear-air LUT) and in the sky-view LUT that lights the ground; sun and moon
+discs, stars and their glare go behind it; direct light takes its shadow; rain haze (0.25 R^0.63 /km) dims terrain
+and sky. Key C brings a front 20 km out; scenario 9 faces one 9 km out at 15:00. Tests: profile order (seen, gust,
+rain, clearing), wind from the front behind the line. In game, scenario 9: broken deck at 9 km (sun 85.8 klx), rain
+core 31.6 mm/h with horizon lost in haze and the ground grey and shadowless; 59.3 to 59.8 fps at 1080p, no frame
+over 50 ms. Gaps: deck base reads flat and smooth from below, no towers visible from under the deck, no rain streaks
+near the eye, CPU sun_lux uses a rough cover factor.
+
 PG1 called 2026-12-13 on 4d7a9c4. Full verify passes: GPU p99 14.1 ms, 0 darkness violations, shimmer p95 0.0145,
 ΔE mean ≤ 0.59, replay 6/6 captures and 45/45 states. C1 still fails, with the judge at 9/9. The playtest goes ahead
 anyway, as agreed. In progress on `claude/sparse-angular-stones`: rare large slabs, sparser angular stones, and

@@ -23,9 +23,11 @@ pub struct Scenario {
     pub lamp: bool,
     /// Send a flood's tail down the wash on arrival (G2).
     pub stream: bool,
+    /// Set a storm front this far upwind on arrival (km; 0 for none) (W5).
+    pub front_km: f64,
 }
 
-pub const SCENARIOS: [Scenario; 8] = [
+pub const SCENARIOS: [Scenario; 9] = [
     Scenario {
         name: "Spawn at noon",
         offset: [0.0, 0.0],
@@ -34,6 +36,7 @@ pub const SCENARIOS: [Scenario; 8] = [
         hour: 12.0,
         lamp: false,
         stream: false,
+        front_km: 0.0,
     },
     Scenario {
         name: "Pavement close-up, mid-morning",
@@ -43,6 +46,7 @@ pub const SCENARIOS: [Scenario; 8] = [
         hour: 10.0,
         lamp: false,
         stream: false,
+        front_km: 0.0,
     },
     Scenario {
         name: "Across the wash, late afternoon",
@@ -52,6 +56,7 @@ pub const SCENARIOS: [Scenario; 8] = [
         hour: 16.5,
         lamp: false,
         stream: false,
+        front_km: 0.0,
     },
     Scenario {
         name: "Shrubs at dusk",
@@ -61,6 +66,7 @@ pub const SCENARIOS: [Scenario; 8] = [
         hour: 19.25,
         lamp: false,
         stream: false,
+        front_km: 0.0,
     },
     Scenario {
         name: "Lamp at night",
@@ -70,6 +76,7 @@ pub const SCENARIOS: [Scenario; 8] = [
         hour: 22.0,
         lamp: true,
         stream: false,
+        front_km: 0.0,
     },
     Scenario {
         name: "Dawn over the wash",
@@ -79,6 +86,7 @@ pub const SCENARIOS: [Scenario; 8] = [
         hour: 6.0,
         lamp: false,
         stream: false,
+        front_km: 0.0,
     },
     // Bed sand in the wash, morning sun low enough to model a hole (G1).
     Scenario {
@@ -89,6 +97,7 @@ pub const SCENARIOS: [Scenario; 8] = [
         hour: 9.5,
         lamp: false,
         stream: false,
+        front_km: 0.0,
     },
     // On the bank above the wash where a flood's tail comes down it (G2): watch it, dig in its
     // path, dam it with thrown spoil.
@@ -100,6 +109,20 @@ pub const SCENARIOS: [Scenario; 8] = [
         hour: 15.0,
         lamp: false,
         stream: true,
+        front_km: 0.0,
+    },
+    // On the open bed of the wash looking upwind as a storm's line comes in (W5): the deck is
+    // already overhead, the line's towers on the horizon; its gust front reaches the site in
+    // about ten minutes and the rain soon after (or press ] to move the clock on).
+    Scenario {
+        name: "A storm front coming in",
+        offset: [-8.0, -2.0],
+        yaw_deg: 250.0, // replaced by the front's bearing once it is brought
+        pitch_deg: 8.0,
+        hour: 15.0,
+        lamp: false,
+        stream: false,
+        front_km: 9.0,
     },
 ];
 
@@ -109,7 +132,8 @@ pub const HELP: &[&str] = &[
     "F (or click while looking)  spade: dig where you look, F again throws the load     R  rain on/off",
     "G  a flood's tail comes down the wash (it dwindles over the next hour); G again stops it",
     "E  hands: lift a stone you look at (E again sets it down where you look); too heavy, and you shove it",
-    "1-8  scenarios (below)     L  lamp     N  write a note     H  hide this help",
+    "C  a storm front comes in from upwind (half an hour away; ] moves the clock on); C again clears it",
+    "1-9  scenarios (below)     L  lamp     N  write a note     H  hide this help",
 ];
 
 impl Engine {
@@ -149,7 +173,17 @@ impl Engine {
                 },
             })?;
         }
-        self.set_hour(s.hour)
+        self.set_hour(s.hour)?;
+        if s.front_km > 0.0 {
+            self.bring_front(s.front_km)?;
+            // Face the front, whichever way the wind blows in this world.
+            if let Some(f) = self.scene.weather.front {
+                let mut c = self.camera.clone();
+                c.yaw = f.from_deg.to_radians().rem_euclid(std::f64::consts::TAU);
+                self.commit(Change::Camera { camera: c })?;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -226,6 +260,8 @@ pub enum Control {
     Stream,
     /// The hands: lift, set down or shove the stone where the player looks (G3).
     Hand,
+    /// Bring a storm front in from upwind, or clear it (W5).
+    Front,
 }
 
 impl Control {
@@ -241,6 +277,7 @@ impl Control {
             "KeyR" => Control::Rain,
             "KeyG" => Control::Stream,
             "KeyE" => Control::Hand,
+            "KeyC" => Control::Front,
             d if d.len() == 6 && d.starts_with("Digit") => {
                 let n: usize = d[5..].parse().ok()?;
                 if !(1..=SCENARIOS.len()).contains(&n) {
@@ -272,6 +309,16 @@ impl Engine {
             }
             Control::Hand => {
                 self.hand_use()?;
+            }
+            Control::Front => {
+                if self.scene.weather.front.is_some() {
+                    self.hud.toast("The weather clears");
+                    self.commit(Change::Dev { op: DevOp::Front { front: None } })?;
+                } else {
+                    let v = self.bring_front(20.0)?;
+                    let min = v["arrives_in_min"].as_f64().unwrap_or(0.0);
+                    self.hud.toast(format!("A storm front is coming in from upwind: about {min:.0} minutes away"));
+                }
             }
             Control::Rain => {
                 // A summer thunderstorm cell over a desert wash rains 25 to 75 mm/h for a short while.
@@ -344,7 +391,7 @@ mod tests {
     fn keys_map_to_controls() {
         assert_eq!(Control::from_key("BracketRight", false), Some(Control::Time(0.5)));
         assert_eq!(Control::from_key("Digit3", false), Some(Control::Scenario(2)));
-        assert_eq!(Control::from_key("Digit9", false), None);
+        assert_eq!(Control::from_key("Digit0", false), None);
         assert_eq!(Control::from_key("KeyW", false), None);
     }
 }

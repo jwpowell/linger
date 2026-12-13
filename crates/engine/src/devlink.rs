@@ -70,10 +70,11 @@ pub const METHODS: &[(&str, &str)] = &[
     ("hud.show", "{on?} Show or hide the playtest HUD (headless it is drawn into captures, to check it)"),
     (
         "hud.key",
-        "{key, shift?} Press a playtest key as the player would: BracketLeft/Right, KeyT, KeyH, KeyF (spade), KeyE (hands), KeyR (rain), KeyG (stream), Digit1-8",
+        "{key, shift?} Press a playtest key as the player would: BracketLeft/Right, KeyT, KeyH, KeyF (spade), KeyE (hands), KeyC (front), KeyR (rain), KeyG (stream), Digit1-9",
     ),
     ("water.state", "{pos?: [x, z]} Surface water: depth at pos (default the last bite), volumes, wet cells"),
     ("spade.use", "Work the spade where the player looks, as the F key does; replies with the effort or why not"),
+    ("env.front", "{dist_km?: 20, clear?} A storm front from upwind (W5), as the C key does; replies with its arrival"),
     ("hand.use", "The hands where the player looks, as the E key does: lift, set down or shove a stone"),
     ("stones.state", "Rigid bodies (G3): how many are simulated and awake, what is held, promotions and demotions"),
     (
@@ -604,6 +605,13 @@ impl Engine {
             "ping" => json!({"frame": self.r.frame_index(), "tick": self.tick}),
             "spade.use" => self.spade_use()?,
             "hand.use" => self.hand_use()?,
+            "env.front" => {
+                if p.get("clear").and_then(Value::as_bool).unwrap_or(false) {
+                    self.commit(Change::Dev { op: DevOp::Front { front: None } })?
+                } else {
+                    self.bring_front(f64_at(p, "dist_km").unwrap_or(20.0))?
+                }
+            }
             "stones.state" => {
                 let held = self.stones.held().map(|(id, kg)| json!({"id": id, "kg": kg}));
                 json!({"simulated": self.stones.active(), "awake": self.stones.awake(), "held": held,
@@ -693,6 +701,9 @@ impl Engine {
                 let pt = self.planet_time();
                 let (day, hour) = self.clock(pt);
                 let sky = self.last_sky;
+                let wn = self.weather_now();
+                let weather = json!({"rain_mm_h": round2(wn.rain_mm_h), "cloud_cover": round2(wn.cloud_cover),
+                                     "front_km": wn.front.map(|f| round2(f.s_at(pt)))});
                 let w = crate::worldgen::world(self.seed);
                 let site = json!({"why": w.planet.site.why, "biome": w.planet.site.biome,
                        "latitude_deg": round2(w.planet.site.sin_latitude.asin().to_degrees()),
@@ -709,6 +720,7 @@ impl Engine {
                     "extent": [self.r.extent.width, self.r.extent.height],
                     "eye": self.eye_json(),
                     "lamp": self.camera.lamp,
+                    "weather": weather,
                     "near_field_tiles": self.nearfield.iter().map(|nf| json!({"ready": nf.counts().0, "pending": nf.counts().1})).collect::<Vec<_>>(),
                     "wind": {"speed10_m_s": round2(self.wind.speed10), "toward": [round2(self.wind.dir.x), round2(self.wind.dir.y)],
                              "here_10m_m_s": round2(self.wind.speed10_at(self.camera.pos[0], self.camera.pos[2])),

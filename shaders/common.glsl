@@ -44,6 +44,8 @@ layout(std140, set = 0, binding = 9) uniform Frame {
     vec4 cam_world;   // camera position in the site frame (m), for world-anchored noise
     vec4 wind;        // toward x, toward z, near-ground sand concentration (kg/m³), time (s)
     vec4 sand;        // grain speed (m/s), saltation scale height (m)
+    vec4 cloud;       // W5 front: s at the site (km, 1e4 none), unit vector toward the front x, z, hand-set cover
+    vec4 cloud2;      // deck drift x, z (km), rain at the site (mm/h), 0
 } F;
 
 struct Light { vec4 pos_radius; vec4 intensity; }; // intensity in candela per channel
@@ -108,6 +110,7 @@ uint pcg(inout uint s) {
 float rnd(inout uint s) { return float(pcg(s) >> 8) * (1.0 / 16777216.0); }
 
 #include "sky.glsl"
+#include "clouds.glsl"
 #include "sand.glsl"
 
 // Detail-level cross-fade (R3): where a near-field tile is in its level's fade band, the next
@@ -152,11 +155,11 @@ void illuminance(vec3 p, vec3 n, inout uint s, uint sky_samples, out vec3 e_sun,
     e_sun = vec3(0);
     float ndl = dot(n, F.sun_dir.xyz);
     if (ndl > 0.0 && F.sun_dir.w > 0.0 && visible(o, F.sun_dir.xyz, 1e5))
-        e_sun = sun_toa() * transmittance(r, F.sun_dir.y) * ndl;
+        e_sun = sun_toa() * transmittance(r, F.sun_dir.y) * ndl * cloud_shadow(p, F.sun_dir.xyz);
     e_moon = vec3(0);
     float ndm = dot(n, F.moon_dir.xyz);
     if (ndm > 0.0 && F.moon_dir.w > 0.0 && visible(o, F.moon_dir.xyz, 1e5))
-        e_moon = moon_toa() * transmittance(r, F.moon_dir.y) * ndm;
+        e_moon = moon_toa() * transmittance(r, F.moon_dir.y) * ndm * cloud_shadow(p, F.moon_dir.xyz);
     e_sky = vec3(0);
     for (uint i = 0u; i < sky_samples; i++) {
         vec3 d = cosine_dir(n, s);
@@ -237,10 +240,10 @@ vec3 direct_illuminance(vec3 p, vec3 n) {
     vec3 e = vec3(F.stars_info.x * 0.5 * (1.0 + n.y)) * transmittance(r, 0.5);
     float ndl = dot(n, F.sun_dir.xyz);
     if (ndl > 0.0 && F.sun_dir.w > 0.0 && visible(o, F.sun_dir.xyz, 1e5))
-        e += sun_toa() * transmittance(r, F.sun_dir.y) * ndl;
+        e += sun_toa() * transmittance(r, F.sun_dir.y) * ndl * cloud_shadow(p, F.sun_dir.xyz);
     float ndm = dot(n, F.moon_dir.xyz);
     if (ndm > 0.0 && F.moon_dir.w > 0.0 && visible(o, F.moon_dir.xyz, 1e5))
-        e += moon_toa() * transmittance(r, F.moon_dir.y) * ndm;
+        e += moon_toa() * transmittance(r, F.moon_dir.y) * ndm * cloud_shadow(p, F.moon_dir.xyz);
     for (uint i = 0u; i < F.ints.z; i++) {
         vec3 to = lights[i].pos_radius.xyz - p;
         float d2 = dot(to, to);

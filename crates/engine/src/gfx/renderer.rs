@@ -136,6 +136,10 @@ pub struct FrameUniforms {
     pub wind: [f32; 4],
     /// Grain speed (m/s), saltation scale height (m).
     pub sand: [f32; 4],
+    /// W5 front: s at the site (km, 1e4 none), unit vector toward it (x, z), hand-set cover.
+    pub cloud: [f32; 4],
+    /// Deck drift (x, z km), rain at the site (mm/h), 0.
+    pub cloud2: [f32; 4],
 }
 
 /// The dev measurements to take on a frame: captures, a light probe, a kernel, and whether to keep
@@ -474,7 +478,7 @@ impl Renderer {
                 name,
             )
         };
-        let luts = [lut(256, 64, "sky transmittance")?, lut(32, 32, "sky multiscatter")?, lut(256, 128, "sky view")?];
+        let luts = [lut(256, 64, "sky transmittance")?, lut(32, 32, "sky multiscatter")?, lut(256, 256, "sky view")?];
         let lut_images: Vec<vk::Image> = luts.iter().map(|i| i.image).collect();
         let dev = ctx.device.clone();
         ctx.one_shot(|cmd| {
@@ -1304,7 +1308,7 @@ impl Renderer {
         barrier(&d, cmd, P::COMPUTE_SHADER, rw, P::COMPUTE_SHADER, rw);
         dispatch("sky_multiscatter", 32, 32, &[0; 8])?;
         barrier(&d, cmd, P::COMPUTE_SHADER, rw, P::COMPUTE_SHADER, rw);
-        dispatch("sky_view", 256 / 8, 128 / 8, &[0; 8])?;
+        dispatch("sky_view", 256 / 8, 256 / 8, &[0; 8])?;
         barrier(&d, cmd, P::COMPUTE_SHADER, rw, P::COMPUTE_SHADER, rw);
         dispatch("render", w.div_ceil(8), h.div_ceil(8), &[0; 8])?;
         barrier(&d, cmd, P::COMPUTE_SHADER, rw, P::COMPUTE_SHADER, rw);

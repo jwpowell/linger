@@ -99,6 +99,11 @@ pub enum DevOp {
         #[serde(default)]
         stream_l_s: Option<f64>,
     },
+    /// Set a weather front moving toward the site (W5), or clear it (None).
+    Front {
+        #[serde(default)]
+        front: Option<crate::weather::Front>,
+    },
 }
 
 fn one() -> f64 {
@@ -133,6 +138,8 @@ pub struct Weather {
     pub rain_mm_h: f64,
     /// Peak of the stream coming down the wash (L/s) as last set (G2).
     pub stream_l_s: f64,
+    /// A front on its way, or passed (W5).
+    pub front: Option<crate::weather::Front>,
 }
 
 pub struct Scene {
@@ -164,6 +171,7 @@ impl Scene {
                 wind_set: false,
                 rain_mm_h: 0.0,
                 stream_l_s: 0.0,
+                front: None,
             },
             overlay: Vec::new(),
             moved: BTreeMap::new(),
@@ -203,6 +211,7 @@ impl Scene {
             wind_set: false,
             rain_mm_h: 0.0,
             stream_l_s: 0.0,
+            front: None,
         };
     }
 
@@ -257,6 +266,13 @@ impl Scene {
                 }
             }
             DevOp::Time { .. } => {}
+            DevOp::Front { front } => {
+                if let Some(f) = front
+                    && (!(0.0..=500.0).contains(&f.dist_km) || !(0.5..=40.0).contains(&f.speed_m_s))
+                {
+                    bail!("front: dist_km must be 0..500 and speed_m_s 0.5..40");
+                }
+            }
             DevOp::Weather { cloud_cover, rain_mm_h, stream_l_s, .. } => {
                 // A wash this size carries metres a second in flood; the tail of one is litres.
                 if let Some(q) = stream_l_s
@@ -327,6 +343,7 @@ impl Scene {
                 self.lights.insert(id, Light { pos: DVec3::from(pos), lumens, kelvin, radius });
             }
             DevOp::Time { offset_s } => self.time_offset_s = offset_s,
+            DevOp::Front { front } => self.weather.front = front,
             DevOp::Weather { cloud_cover, wind_speed, wind_dir_deg, rain_mm_h, stream_l_s } => {
                 if let Some(q) = stream_l_s {
                     self.weather.stream_l_s = q;
@@ -402,7 +419,8 @@ impl Scene {
             .collect();
         json!({"objects": objects, "lights": lights,
                "weather": {"cloud_cover": self.weather.cloud_cover, "wind_speed": self.weather.wind_speed,
-                           "wind_dir_deg": self.weather.wind_dir_deg, "rain_mm_h": self.weather.rain_mm_h, "stream_l_s": self.weather.stream_l_s},
+                           "wind_dir_deg": self.weather.wind_dir_deg, "rain_mm_h": self.weather.rain_mm_h, "stream_l_s": self.weather.stream_l_s,
+                           "front": self.weather.front},
                "time_offset_s": self.time_offset_s})
     }
 
@@ -436,6 +454,9 @@ impl Scene {
         h.f64(self.weather.wind_dir_deg);
         h.f64(self.weather.rain_mm_h);
         h.f64(self.weather.stream_l_s);
+        if let Some(f) = self.weather.front {
+            [f.start_s, f.dist_km, f.from_deg, f.speed_m_s].iter().for_each(|v| h.f64(*v));
+        }
     }
 }
 
