@@ -690,7 +690,7 @@ impl Engine {
                 let mut v = json!({"load": load, "busy": self.spade.busy.map(|b| json!({"dig": b.0, "done_tick": b.3})),
                        "tick": self.tick, "settled": self.ground.is_settled(), "cells_disturbed": disturbed,
                        "pos": [x, z], "surface_m": self.surface_height(x, z), "layers_here": layers,
-                       "generated_m": crate::nearfield::coarse_plane(self.seed, x, z)});
+                       "generated_m": crate::nearfield::base_height(self.seed, x, z)});
                 // Leave out what is absent rather than sending null, which scripts read as true.
                 if let Value::Object(m) = &mut v {
                     m.retain(|_, x| !x.is_null());

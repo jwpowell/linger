@@ -327,6 +327,8 @@ pub struct Engine {
     pub ground: crate::ground::Ground<crate::ground::WashBase>,
     /// Ground cells changed since the tiles and coarse mesh last caught up.
     ground_dirty: std::collections::BTreeSet<crate::ground::Cell>,
+    /// Coarse mesh vertices lowered under dug ground, as last sent to the renderer.
+    coarse_sent: BTreeMap<u32, f32>,
     pub spade: Spade,
     /// Stones as rigid bodies (G3).
     pub stones: crate::stones::Stones,
@@ -412,7 +414,7 @@ impl crate::water::Bed for WorldBed<'_> {
             Surface::Pavement => Mat::Pavement,
             Surface::Bank => Mat::Silt,
         };
-        (crate::nearfield::coarse_plane(self.seed, x, z) as f32, m, false)
+        (crate::nearfield::base_height(self.seed, x, z) as f32, m, false)
     }
 }
 
@@ -702,6 +704,7 @@ impl Engine {
             stream: (0.0, 0),
             ground: crate::ground::Ground::new(crate::ground::WashBase { seed }),
             ground_dirty: Default::default(),
+            coarse_sent: Default::default(),
             spade: Spade::default(),
             stones: crate::stones::Stones::new(seed),
         })
@@ -1190,7 +1193,8 @@ impl Engine {
         }
         // Coarse mesh: every quad must lie under the fine surface, so each vertex drops by the
         // most any cell in its four quads needs (bilinear weights sum to one).
-        let g = &crate::worldgen::world(self.seed).ground;
+        let wd = crate::worldgen::world(self.seed);
+        let g = &wd.ground;
         let (n, half, sp) = (g.n as i64, g.half_extent(), g.spacing);
         let quad = |x: f64, z: f64| (((x + half) / sp).floor() as i64, ((z + half) / sp).floor() as i64);
         let mut verts = std::collections::BTreeSet::new();
@@ -1230,10 +1234,16 @@ impl Engine {
             .into_iter()
             .filter(|&(i, j)| (0..n).contains(&i) && (0..n).contains(&j))
             .map(|(i, j)| {
-                let y = g.heights[(j * n + i) as usize] - drop.get(&(i, j)).copied().unwrap_or(0.0);
+                let y = wd.coarse[(j * n + i) as usize] - drop.get(&(i, j)).copied().unwrap_or(0.0);
                 ((j * n + i) as u32, y as f32)
             })
+            // Only vertices that move: each send rebuilds the whole mesh's BLAS and waits for the
+            // GPU, 60 to 120 ms, which every footprint used to cost (B1).
+            .filter(|&(k, y)| y != self.coarse_sent.get(&k).copied().unwrap_or(wd.coarse[k as usize] as f32))
             .collect();
+        for &(k, y) in &heights {
+            self.coarse_sent.insert(k, y);
+        }
         if let Err(e) = self.r.set_ground_heights(&heights) {
             log::error!("ground mesh: {e:#}");
         }
@@ -1245,7 +1255,7 @@ impl Engine {
         self.ground
             .disturbed_height(x, z)
             .map(f64::from)
-            .unwrap_or_else(|| crate::nearfield::coarse_plane(self.seed, x, z))
+            .unwrap_or_else(|| crate::nearfield::base_height(self.seed, x, z))
     }
 
     /// Work the spade where the player looks, within reach: logged as a change (S8).

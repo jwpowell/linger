@@ -47,7 +47,9 @@ pub fn ground(seed: u64) -> Mesh {
     let n = p.n as i64;
     let half = p.half_extent();
     let step = p.spacing;
-    let h = |i: i64, j: i64| p.heights[(j.clamp(0, n - 1) * n + i.clamp(0, n - 1)) as usize];
+    // Vertex heights lowered under the cut the near field draws (nearfield::coarse_heights).
+    let coarse = &worldgen::world(seed).coarse;
+    let h = |i: i64, j: i64| coarse[(j.clamp(0, n - 1) * n + i.clamp(0, n - 1)) as usize];
     let mut m = Mesh::default();
     for j in 0..n {
         for i in 0..n {
@@ -67,7 +69,13 @@ pub fn ground(seed: u64) -> Mesh {
         for i in 0..n - 1 {
             let a = j * n + i;
             let (b, c, d) = (a + 1, a + n, a + n + 1);
-            m.indices.extend_from_slice(&[a, c, b, b, c, d]);
+            let hh = |v: u32| p.heights[v as usize];
+            // The diagonal coarse_plane uses, along the contour.
+            if crate::nearfield::split_ad(hh(a), hh(b), hh(c), hh(d)) {
+                m.indices.extend_from_slice(&[a, c, d, a, d, b]);
+            } else {
+                m.indices.extend_from_slice(&[a, c, b, b, c, d]);
+            }
         }
     }
     m

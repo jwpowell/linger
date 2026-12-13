@@ -100,17 +100,90 @@ pub struct NearField {
 
 /// Height of the coarse ground mesh (the planar triangles mesh::ground builds) at a point.
 pub(crate) fn coarse_plane(seed: u64, x: f64, z: f64) -> f64 {
-    let g = &worldgen::world(seed).ground;
+    let w = worldgen::world(seed);
+    tri(w, &w.coarse, x, z)
+}
+
+/// Height of the generated ground the near field draws at (x, z): the fan between samples as
+/// the coarse mesh's triangles, and in the channel the cut itself, evaluated here (W2's carve),
+/// so a bank steeper than the 0.5 m samples can hold keeps its straight edge instead of a
+/// sawtooth of facets. The coarse mesh lies under it (coarse_heights).
+pub(crate) fn base_height(seed: u64, x: f64, z: f64) -> f64 {
+    let w = worldgen::world(seed);
+    let fan = tri(w, &w.patch.heights, x, z);
+    let g = &w.ground;
+    let m = g.n - 1;
+    let half = g.half_extent();
+    let qi = (((x + half) / g.spacing).floor().max(0.0) as usize).min(m - 1);
+    let qj = (((z + half) / g.spacing).floor().max(0.0) as usize).min(m - 1);
+    if !w.cut_quads[qj * m + qi] {
+        return fan;
+    }
+    fan.min(w.wash.carve.at(x, z, fan).h)
+}
+
+/// The coarse mesh's vertex heights: the dressed samples, each lowered under the cut the near
+/// field draws in the quads around it (sampled 5 x 5 a quad, 2 cm spare for what the samples
+/// miss), so the mesh never shows through the fine ground (the planar triangle under three low
+/// corners lies under the surface above them).
+pub(crate) fn coarse_heights(w: &worldgen::World) -> Vec<f64> {
+    let g = &w.ground;
+    let (n, m) = (g.n, g.n - 1);
+    let half = g.half_extent();
+    // The whole mesh sits 5 cm under the samples, so a footprint (3 cm at most, G5) never needs
+    // it lowered: lowering rebuilds its BLAS. Past 40 m, where it shows, 5 cm is under 2 pixels.
+    let mut out: Vec<f64> = g.heights.iter().map(|h| h - 0.05).collect();
+    for qj in 0..m {
+        for qi in 0..m {
+            if !w.cut_quads[qj * m + qi] {
+                continue;
+            }
+            let mut lo = f64::INFINITY;
+            for b in 0..=4 {
+                for a in 0..=4 {
+                    let x = -half + (qi as f64 + a as f64 / 4.0) * g.spacing;
+                    let z = -half + (qj as f64 + b as f64 / 4.0) * g.spacing;
+                    let fan = tri(w, &w.patch.heights, x, z);
+                    lo = lo.min(fan.min(w.wash.carve.at(x, z, fan).h));
+                }
+            }
+            for (a, b) in [(qi, qj), (qi + 1, qj), (qi, qj + 1), (qi + 1, qj + 1)] {
+                let v = &mut out[b * n + a];
+                *v = v.min(lo - 0.02);
+            }
+        }
+    }
+    out
+}
+
+/// Planar-triangle interpolation of heights `hs` on the ground grid, split as the coarse mesh is.
+fn tri(w: &worldgen::World, hs: &[f64], x: f64, z: f64) -> f64 {
+    let g = &w.ground;
     let n = g.n as i64;
     let half = g.half_extent();
     let fx = ((x + half) / g.spacing).clamp(0.0, (n - 1) as f64 - 1e-9);
     let fz = ((z + half) / g.spacing).clamp(0.0, (n - 1) as f64 - 1e-9);
     let (i, j) = (fx.floor() as i64, fz.floor() as i64);
     let (u, v) = (fx - i as f64, fz - j as f64);
-    let h = |a: i64, b: i64| g.heights[(b.clamp(0, n - 1) * n + a.clamp(0, n - 1)) as usize];
+    let at = |a: i64, b: i64| (b.clamp(0, n - 1) * n + a.clamp(0, n - 1)) as usize;
+    let d = |a, b| g.heights[at(a, b)];
+    let split = split_ad(d(i, j), d(i + 1, j), d(i, j + 1), d(i + 1, j + 1));
+    let h = |a, b| hs[at(a, b)];
     let (ha, hb, hc, hd) = (h(i, j), h(i + 1, j), h(i, j + 1), h(i + 1, j + 1));
-    // The mesh splits each quad along the b-c diagonal.
-    if u + v <= 1.0 { ha + (hb - ha) * u + (hc - ha) * v } else { hd + (hc - hd) * (1.0 - u) + (hb - hd) * (1.0 - v) }
+    if split {
+        if u >= v { ha + (hb - ha) * u + (hd - hb) * v } else { ha + (hc - ha) * v + (hd - hc) * u }
+    } else if u + v <= 1.0 {
+        ha + (hb - ha) * u + (hc - ha) * v
+    } else {
+        hd + (hc - hd) * (1.0 - u) + (hb - hd) * (1.0 - v)
+    }
+}
+
+/// Which diagonal the coarse mesh splits a quad along (corners a, b = a + x, c = a + z, d): the
+/// one whose ends are nearer in height, so the edge lies along the slope's contour. A fixed
+/// diagonal cut a bank running across it into a sawtooth of facets.
+pub(crate) fn split_ad(ha: f64, hb: f64, hc: f64, hd: f64) -> bool {
+    (ha - hd).abs() < (hb - hc).abs()
 }
 
 /// Clast lithology for a clast on a surface: pavement stones are varnished; bar clasts mix the
@@ -203,6 +276,69 @@ fn stone_texture(seed: u64, id: u64, c: [f32; 3], x: f64, z: f64) -> [f32; 3] {
     c.map(|v| (v * l).clamp(0.0, 0.9))
 }
 
+/// Depth (m) of a bank face below the fan surface at (x, z), interpolated: it picks the stratum
+/// a cut exposes. The nearest dressing sample's depth stepped every 0.5 m, so the strata drew a
+/// sawtooth down the face instead of level bands.
+pub fn bank_depth(seed: u64, x: f64, z: f64) -> f64 {
+    (worldgen::world(seed).patch.height(x, z) - base_height(seed, x, z)).max(0.0)
+}
+
+/// `base_height` over one tile and a margin. Where the cut runs, it is sampled on a 5 cm lattice
+/// aligned to the origin (so neighbouring tiles agree) and interpolated: the cut is smooth at that
+/// scale (under 4 mm off at a bank's lip), and evaluating it at each of a fine tile's 160 000
+/// vertices, several times over, stalled frames by hundreds of milliseconds while walking (B1).
+/// Elsewhere it is the triangles, exactly.
+struct BaseGrid {
+    seed: u64,
+    i0: i64,
+    j0: i64,
+    n: usize,
+    h: Vec<f64>,
+}
+
+impl BaseGrid {
+    const STEP: f64 = 0.05;
+
+    fn new(seed: u64, x0: f64, z0: f64, size: f64) -> BaseGrid {
+        let w = worldgen::world(seed);
+        let g = &w.ground;
+        let (m, half) = (g.n - 1, g.half_extent());
+        let pad = 0.6;
+        let q = |v: f64| (((v + half) / g.spacing).floor().max(0.0) as usize).min(m - 1);
+        let cut = (q(z0 - pad)..=q(z0 + size + pad))
+            .any(|j| (q(x0 - pad)..=q(x0 + size + pad)).any(|i| w.cut_quads[j * m + i]));
+        let i0 = ((x0 - pad) / Self::STEP).floor() as i64;
+        let j0 = ((z0 - pad) / Self::STEP).floor() as i64;
+        if !cut {
+            return BaseGrid { seed, i0, j0, n: 0, h: Vec::new() };
+        }
+        let n = ((size + 2.0 * pad) / Self::STEP).ceil() as usize + 2;
+        let mut h = Vec::with_capacity(n * n);
+        for j in 0..n {
+            for i in 0..n {
+                h.push(base_height(seed, (i0 + i as i64) as f64 * Self::STEP, (j0 + j as i64) as f64 * Self::STEP));
+            }
+        }
+        BaseGrid { seed, i0, j0, n, h }
+    }
+
+    fn at(&self, x: f64, z: f64) -> f64 {
+        if self.n == 0 {
+            return base_height(self.seed, x, z);
+        }
+        let fx = x / Self::STEP - self.i0 as f64;
+        let fz = z / Self::STEP - self.j0 as f64;
+        let (i, j) = (fx.floor(), fz.floor());
+        if i < 0.0 || j < 0.0 || i as usize + 1 >= self.n || j as usize + 1 >= self.n {
+            return base_height(self.seed, x, z);
+        }
+        let (u, v) = (fx - i, fz - j);
+        let k = j as usize * self.n + i as usize;
+        let (a, b, c, d) = (self.h[k], self.h[k + 1], self.h[k + self.n], self.h[k + self.n + 1]);
+        (a + (b - a) * u) * (1.0 - v) + (c + (d - c) * u) * v
+    }
+}
+
 /// A linear albedo packed into a vertex's otherwise unused w (negative marks it; the shader's
 /// vertex_albedo decodes it). Square-root coded, 8 bits a channel, for precision in the darks.
 pub(crate) fn pack_albedo(c: [f32; 3]) -> f32 {
@@ -214,6 +350,10 @@ pub(crate) fn pack_albedo(c: [f32; 3]) -> f32 {
 /// slightly wandering point so the boundaries between sand, gravel and pavement don't follow the
 /// 0.5 m grid. The tiles and the layered ground (G1) both use it.
 pub fn surface_at(seed: u64, x: f64, z: f64) -> (Surface, usize) {
+    surface_at_by(seed, x, z, &|x, z| base_height(seed, x, z))
+}
+
+fn surface_at_by(seed: u64, x: f64, z: f64, base_height: &dyn Fn(f64, f64) -> f64) -> (Surface, usize) {
     let w = worldgen::world(seed);
     let wx = linger_planet::det::value3(seed, 0x4e46_5758, [x * 1.7, z * 1.7, 0.0]) * 0.3;
     let wz = linger_planet::det::value3(seed, 0x4e46_575a, [x * 1.7, z * 1.7, 0.0]) * 0.3;
@@ -223,8 +363,8 @@ pub fn surface_at(seed: u64, x: f64, z: f64) -> (Surface, usize) {
     // silt shows (PG1 note 1: pavement wrapping over the bank edge). The dressing samples are
     // 0.5 m apart, so a crest sample's surface otherwise runs down the face below it.
     if matches!(surface, Surface::Pavement | Surface::BarGravel) {
-        let gx = coarse_plane(seed, x + 0.25, z) - coarse_plane(seed, x - 0.25, z);
-        let gz = coarse_plane(seed, x, z + 0.25) - coarse_plane(seed, x, z - 0.25);
+        let gx = base_height(x + 0.25, z) - base_height(x - 0.25, z);
+        let gz = base_height(x, z + 0.25) - base_height(x, z - 0.25);
         // Rise over 0.5 m: 0.3 m is a slope of 0.6, about 31°.
         if gx * gx + gz * gz > 0.3 * 0.3 {
             surface = Surface::Bank;
@@ -278,7 +418,7 @@ fn edited(view: &GroundView, seed: u64, x: f64, z: f64) -> Option<(f64, [f32; 3]
     let (mut offset, mut cover, mut c) = (0.0, 0.0, [0.0f32; 3]);
     for (k, cell) in corners.iter().enumerate() {
         if let Some(g) = view.get(cell) {
-            let base = coarse_plane(seed, (cell.0 as f64 + 0.5) * CELL, (cell.1 as f64 + 0.5) * CELL);
+            let base = base_height(seed, (cell.0 as f64 + 0.5) * CELL, (cell.1 as f64 + 0.5) * CELL);
             offset += wts[k] * (g.top as f64 - base);
             cover += wts[k];
             let a = disturbed_albedo(seed, g, x, z);
@@ -309,8 +449,10 @@ pub fn tile_vertices(seed: u64, key: Key, n_quads: usize, view: &GroundView) -> 
     // of `sub` x `sub` samples. Point samples alias: 8 cm spacing on 8.5 cm ripples drew moiré, and
     // 2 cm spacing on 2 cm stones drew them flat and blotchy (PG1 notes 3 and 4).
     let sub = if n_quads >= 400 { 1 } else { 2 };
+    let grid = BaseGrid::new(seed, x0, z0, TILE_M);
+    let base = |x: f64, z: f64| grid.at(x, z);
     let at = |x: f64, z: f64| -> (f64, [f32; 3], f32) {
-        let (surface, si) = surface_at(seed, x, z);
+        let (surface, si) = surface_at_by(seed, x, z, &base);
         let ed = edited(view, seed, x, z);
         if let Some((offset, c, 1.0)) = ed {
             return (offset, c, 0.05);
@@ -326,6 +468,7 @@ pub fn tile_vertices(seed: u64, key: Key, n_quads: usize, view: &GroundView) -> 
                 Surface::Pavement => worldgen::MAT_SILT,
                 Surface::BarGravel => worldgen::MAT_SAND,
                 Surface::Bank if w.wash.surface[si] != Surface::Bank => worldgen::MAT_SILT,
+                Surface::Bank => worldgen::stratum_material(seed, (w.patch.height(x, z) - base(x, z)).max(0.0)),
                 _ => worldgen::ground_material(seed, si),
             };
             grain_albedo(seed, m, x, z)
@@ -370,7 +513,7 @@ pub fn tile_vertices(seed: u64, key: Key, n_quads: usize, view: &GroundView) -> 
                 // No outlines below the vertex spacing: the edge field stays outside every clast.
                 (dh / q, c.map(|v| v / q as f32 * shade), 0.05)
             };
-            h[j * m + i] = coarse_plane(seed, x, z) + LIFT_M + dh;
+            h[j * m + i] = base(x, z) + LIFT_M + dh;
             if inner {
                 edge[(j - 1) * n + (i - 1)] = e;
                 col[(j - 1) * n + (i - 1)] = pack_albedo(c);
@@ -669,6 +812,60 @@ impl NearField {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_bank_runs_straight_and_the_coarse_mesh_stays_under_it() {
+        let w = worldgen::world(1);
+        let g = &w.ground;
+        let half = g.half_extent();
+        let [dx, dz] = w.wash.flow.downslope;
+        // The near field draws the samples where they are, within the 2 cm the generator ignores.
+        let mut worst: f64 = 0.0;
+        for k in (0..g.n * g.n).step_by(7) {
+            let (x, z) = (-half + (k % g.n) as f64 * g.spacing, -half + (k / g.n) as f64 * g.spacing);
+            worst = worst.max((base_height(1, x, z) - g.heights[k]).abs());
+        }
+        assert!(worst < 0.021, "base differs from the samples by {worst} m");
+        // Along the steepest bank faces near the site: where the face crosses half its height,
+        // traced down the channel. The samples' triangles zigzag it every half metre; the drawn
+        // surface keeps it smooth.
+        let (px, pz) = (dz, -dx);
+        let contour = |f: &dyn Fn(f64, f64) -> f64, x0: f64, z0: f64| -> f64 {
+            let at = |s: f64, t: f64| f(x0 + dx * s + px * t, z0 + dz * s + pz * t);
+            let mid = 0.5 * (at(0.0, -1.5) + at(0.0, 1.5));
+            let up = at(0.0, 1.5) > at(0.0, -1.5);
+            let cross =
+                |s: f64| (0..300).map(|k| -1.5 + k as f64 * 0.01).find(|&t| (at(s, t) > mid) == up).unwrap_or(1.5);
+            let c: Vec<f64> = (-8..=8).map(|i| cross(i as f64 * 0.25)).collect();
+            c.windows(3).map(|w| (w[0] - 2.0 * w[1] + w[2]).abs()).fold(0.0, f64::max)
+        };
+        let (mut zig_base, mut zig_tri, mut lines) = (0.0f64, 0.0f64, 0);
+        for k in (0..g.n * g.n).step_by(3) {
+            let (x, z) = (-half + (k % g.n) as f64 * g.spacing, -half + (k / g.n) as f64 * g.spacing);
+            if x.abs() > 40.0 || z.abs() > 40.0 || w.wash.surface[k] != linger_planet::wash::Surface::Bank {
+                continue;
+            }
+            // Outer banks only: a drop of half a metre within a metre across.
+            let f = |x: f64, z: f64| base_height(1, x, z);
+            if (f(x + px * 0.5, z + pz * 0.5) - f(x - px * 0.5, z - pz * 0.5)).abs() < 0.5 || lines >= 12 {
+                continue;
+            }
+            zig_base = zig_base.max(contour(&f, x, z));
+            zig_tri = zig_tri.max(contour(&|x, z| tri(w, &g.heights, x, z), x, z));
+            lines += 1;
+        }
+        assert!(lines > 5, "found {lines} steep bank samples");
+        assert!(zig_base < 0.3 * zig_tri, "drawn bank edge zigzags {zig_base} m, the samples' triangles {zig_tri} m");
+        // The coarse mesh under the drawn ground everywhere in the cut.
+        let m = g.n - 1;
+        for q in (0..m * m).filter(|&q| w.cut_quads[q]).step_by(13) {
+            for (a, b) in [(0.13, 0.71), (0.5, 0.5), (0.87, 0.21)] {
+                let x = -half + ((q % m) as f64 + a) * g.spacing;
+                let z = -half + ((q / m) as f64 + b) * g.spacing;
+                assert!(coarse_plane(1, x, z) <= base_height(1, x, z), "coarse mesh above the cut at ({x}, {z})");
+            }
+        }
+    }
 
     #[test]
     fn the_fine_ground_never_dips_under_the_coarse_mesh() {

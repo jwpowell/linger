@@ -226,14 +226,14 @@ pub struct WashBase {
 impl Base for WashBase {
     fn top(&self, c: Cell) -> f32 {
         // column() lays DEPTH of strata over a datum DEPTH below this, so its top is this.
-        crate::nearfield::coarse_plane(self.seed, (c.0 as f64 + 0.5) * CELL, (c.1 as f64 + 0.5) * CELL) as f32
+        crate::nearfield::base_height(self.seed, (c.0 as f64 + 0.5) * CELL, (c.1 as f64 + 0.5) * CELL) as f32
     }
 
     fn column(&self, c: Cell) -> Column {
         use linger_planet::wash::{Deposit, Surface};
         let (x, z) = ((c.0 as f64 + 0.5) * CELL, (c.1 as f64 + 0.5) * CELL);
-        let top = crate::nearfield::coarse_plane(self.seed, x, z) as f32;
-        let (surface, si) = crate::nearfield::surface_at(self.seed, x, z);
+        let top = crate::nearfield::base_height(self.seed, x, z) as f32;
+        let (surface, _) = crate::nearfield::surface_at(self.seed, x, z);
         let w = &crate::worldgen::world(self.seed).wash;
         // Layers from the top down as (material, thickness, moisture).
         let mut down: Vec<(Mat, f32, f32)> = Vec::new();
@@ -270,7 +270,7 @@ impl Base for WashBase {
                 down.push((Mat::Pavement, 0.03, 0.01));
                 strata(0.03, &mut down);
             }
-            Surface::Bank => strata(w.depth[si].max(0.0), &mut down),
+            Surface::Bank => strata(crate::nearfield::bank_depth(self.seed, x, z), &mut down),
         }
         // Clip to DEPTH and turn bottom-up.
         let mut left = DEPTH;
@@ -671,11 +671,16 @@ impl<B: Base> Ground<B> {
             let mut out: Vec<(Cell, f32)> = Vec::new();
             let mut sum = 0.0;
             let mut most: f32 = 0.0;
+            let base_c = self.base.top(c);
             for (di, dj, w) in N {
                 let n = (c.0 + di, c.1 + dj);
                 let dh = h - self.height(n);
                 let run = CELL as f32 * w;
-                let allowed = tan * run;
+                // A step the generated ground already has has stood for centuries (a cut bank
+                // is cemented and rooted): only what a change adds to it is unstable. Without
+                // this one footprint beside a bank woke the whole bank, cell by cell, until the
+                // game ran out of memory (49 GB, 2026-12-13).
+                let allowed = (tan * run).max(base_c - self.base.top(n));
                 // A tenth of a millimetre is settled: below that, rounding keeps cells awake.
                 if dh <= allowed + 1e-4 {
                     continue;
@@ -784,6 +789,30 @@ mod tests {
             let (a, t) = (b.top(c), b.column(c).top());
             assert!((a - t).abs() < 1e-5, "cell {c:?}: top {a}, column {t}");
         }
+    }
+
+    /// Sand with a generated vertical step 1 m high along x = 0 (higher for x < 0).
+    struct Step;
+    impl Base for Step {
+        fn column(&self, c: Cell) -> Column {
+            let lift = if c.0 < 0 { 1.0 } else { 0.0 };
+            Column {
+                datum: -DEPTH + lift,
+                segs: vec![Seg { mat: Mat::Sand, thick: DEPTH, moisture: 0.0, loose: false }],
+                disturbed: false,
+            }
+        }
+    }
+
+    #[test]
+    fn a_footprint_beside_a_generated_bank_stays_local() {
+        // The generated step stands; a print at its foot settles in its own few cells.
+        let mut g = Ground::new(Step);
+        g.press(0.15, 0.0, 0.0, 0.27, 0.10);
+        let sweeps = g.settle(2_000);
+        assert!(g.is_settled(), "still moving after {sweeps} sweeps");
+        let n = g.touched().count();
+        assert!(n < 400, "{n} cells touched");
     }
 
     #[test]

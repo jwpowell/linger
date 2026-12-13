@@ -83,6 +83,15 @@ core 31.6 mm/h with horizon lost in haze and the ground grey and shadowless; 59.
 over 50 ms. Gaps: deck base reads flat and smooth from below, no towers visible from under the deck, no rain streaks
 near the eye, CPU sun_lux uses a rough cover factor.
 
+Banks and walking 2026-12-13 on `claude/water` (docs/decisions/0018): the near field draws the channel cut itself
+(`wash::Carve`, sampled on a 5 cm lattice per tile) instead of the 0.5 m samples' triangles, so cut banks run straight
+and their strata lie in level bands; the coarse mesh sits 5 cm under the samples and lower in the cut. Test: the
+half-height line of the steepest banks zigzags 2 cm against the triangles' 8 cm, and the coarse mesh stays under the
+cut. Found on the way: a footprint beside a bank woke the generated bank to slump cell by cell (the game reached
+49 GB and the kernel killed it); generated steps now stand and only what a change adds can slump (test: a print at
+the foot of a 1 m sand step stays in its own cells). Each footprint also rebuilt the coarse mesh BLAS (60 to 120 ms);
+now only moved vertices are sent. Bank walk, 20 s headless 1080p: 59.8 fps, no frame over 50 ms, 434 MB.
+
 PG1 called 2026-12-13 on 4d7a9c4. Full verify passes: GPU p99 14.1 ms, 0 darkness violations, shimmer p95 0.0145,
 ΔE mean ≤ 0.59, replay 6/6 captures and 45/45 states. C1 still fails, with the judge at 9/9. The playtest goes ahead
 anyway, as agreed. In progress on `claude/sparse-angular-stones`: rare large slabs, sparser angular stones, and

@@ -22,6 +22,12 @@ pub struct World {
     /// The dressed ground the player walks on.
     pub ground: Patch,
     pub wash: Wash,
+    /// Quads (row-major, (n - 1)²) where the channel cut runs: there the near field draws the cut
+    /// itself (nearfield::base_height) instead of the samples' triangles.
+    pub cut_quads: Vec<bool>,
+    /// Heights of the coarse ground mesh: the dressed heights, lowered in cut quads so the mesh
+    /// lies under the cut the near field draws.
+    pub coarse: Vec<f64>,
 }
 
 /// The generated world for a seed, built once per process and shared.
@@ -60,8 +66,38 @@ fn world_locked(seed: u64) -> &'static World {
             wash.flow.catchment_km2,
             t.elapsed().as_secs_f64() * 1e3
         );
-        Box::leak(Box::new(World { planet, patch, ground, wash }))
+        let cut_quads = cut_quads(&patch, &wash);
+        let mut w = World { planet, patch, ground, wash, cut_quads, coarse: Vec::new() };
+        w.coarse = crate::nearfield::coarse_heights(&w);
+        Box::leak(Box::new(w))
     })
+}
+
+/// Quads with a carved corner, grown by one quad: between samples the cut can dip a little where
+/// no sample was carved.
+fn cut_quads(patch: &Patch, wash: &Wash) -> Vec<bool> {
+    let n = patch.n;
+    let m = n - 1;
+    let carved = |i: usize, j: usize| wash.heights[j * n + i] != patch.heights[j * n + i];
+    let mut hit = vec![false; m * m];
+    for j in 0..m {
+        for i in 0..m {
+            hit[j * m + i] = carved(i, j) || carved(i + 1, j) || carved(i, j + 1) || carved(i + 1, j + 1);
+        }
+    }
+    let mut out = vec![false; m * m];
+    for j in 0..m {
+        for i in 0..m {
+            if hit[j * m + i] {
+                for b in j.saturating_sub(1)..(j + 2).min(m) {
+                    for a in i.saturating_sub(1)..(i + 2).min(m) {
+                        out[b * m + a] = true;
+                    }
+                }
+            }
+        }
+    }
+    out
 }
 
 /// Integer hash of a seed and lattice coordinates. Bit-identical everywhere.
@@ -137,7 +173,7 @@ pub fn base_objects(seed: u64) -> Vec<BaseObject> {
             // 2 m off the drawn ground and buried a quarter of the stones out of sight (seen in G3).
             pos: DVec3::new(
                 p.pos[0],
-                crate::nearfield::coarse_plane(seed, p.pos[0], p.pos[2]) - p.size * sink,
+                crate::nearfield::base_height(seed, p.pos[0], p.pos[2]) - p.size * sink,
                 p.pos[2],
             ),
             yaw: p.turn * std::f64::consts::TAU,
@@ -163,12 +199,17 @@ pub fn ground_material(seed: u64, i: usize) -> u32 {
         Surface::Pavement => MAT_PAVEMENT,
         Surface::BedSand => MAT_SAND,
         Surface::BarGravel => MAT_GRAVEL,
-        Surface::Bank => match w.layer_at(w.depth[i]).deposit {
-            Deposit::AvHorizon => MAT_SILT,
-            Deposit::Caliche => MAT_CALICHE,
-            Deposit::DebrisFlow => MAT_DEBRIS_FLOW,
-            Deposit::Sheetflood => MAT_SAND,
-        },
+        Surface::Bank => stratum_material(seed, w.depth[i]),
+    }
+}
+
+/// Material of the stratum at a depth below the fan surface.
+pub fn stratum_material(seed: u64, depth: f64) -> u32 {
+    match world(seed).wash.layer_at(depth).deposit {
+        Deposit::AvHorizon => MAT_SILT,
+        Deposit::Caliche => MAT_CALICHE,
+        Deposit::DebrisFlow => MAT_DEBRIS_FLOW,
+        Deposit::Sheetflood => MAT_SAND,
     }
 }
 
@@ -248,6 +289,6 @@ mod tests {
                 h.f64(ground_height(1, i as f64 * 3.7, j as f64 * 2.9));
             }
         }
-        assert_eq!(crate::hash::hex(h.finish()), "a2d810776c508450");
+        assert_eq!(crate::hash::hex(h.finish()), "fcff57de5a6f1746");
     }
 }

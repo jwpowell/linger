@@ -120,6 +120,69 @@ pub struct Wash {
     pub placements: Vec<Placement>,
     /// Centreline samples (x, z), every `spacing` metres down the fan.
     pub centreline: Vec<[f64; 2]>,
+    /// The channel's shape, to evaluate the cut between samples.
+    pub carve: Carve,
+}
+
+/// The channel cut as a function of position: the dressed heights are this, sampled. Banks are
+/// steeper than the 0.5 m grid can hold, so the near field evaluates it where it draws.
+#[derive(Clone, Debug)]
+pub struct Carve {
+    seed: u64,
+    plane: [f64; 3],
+    down: [f64; 2],
+    across: [f64; 2],
+    offset: f64,
+    amp: f64,
+    wavelength: f64,
+    width: f64,
+    depth: f64,
+    /// The bend noise at the origin, which anchors the centreline beside the site.
+    bend0: f64,
+}
+
+/// Where a point lies in the cut: height, bank fraction (0 on the bed, 1 on the fan) and bar relief.
+pub struct Cut {
+    pub h: f64,
+    pub t: f64,
+    pub relief: f64,
+}
+
+impl Carve {
+    fn lat(&self, s: f64) -> f64 {
+        self.offset + self.amp * (noise1(self.seed, T_BEND, s / self.wavelength, 3) - self.bend0)
+    }
+
+    /// Curvature sign (positive bends toward +across) from the second difference of the offset.
+    fn curvature(&self, s: f64) -> f64 {
+        self.curvature_at(s, self.lat(s))
+    }
+
+    fn curvature_at(&self, s: f64, lat: f64) -> f64 {
+        let e = self.width;
+        (self.lat(s + e) - 2.0 * lat + self.lat(s - e)) / (e * e)
+    }
+
+    /// The cut at (x, z) on a fan surface of height `fan` there.
+    pub fn at(&self, x: f64, z: f64, fan: f64) -> Cut {
+        let s = x * self.down[0] + z * self.down[1];
+        let a = x * self.across[0] + z * self.across[1];
+        let lat = self.lat(s);
+        let nrm = a - lat; // signed distance across the channel (approximate)
+        let curv = self.curvature_at(s, lat);
+        // Outer bank is on the side the channel bends away from.
+        let outer = nrm * curv < 0.0;
+        let depth = self.depth;
+        let bank_w = if outer { 0.4 * depth + 0.3 } else { 3.0 * depth + 1.0 };
+        let edge = self.width * 0.5;
+        let bed_ref = self.plane[0] + self.plane[1] * x + self.plane[2] * z - depth;
+        // Bars: braided relief on the bed, elongated down-flow.
+        let bars = det::fbm3(self.seed, T_BAR, [s / (2.5 * self.width), nrm / (0.6 * self.width), 0.0], 1.0, 3);
+        let relief = (bars * 0.5 + 0.5) * 0.45 * depth;
+        let bed = bed_ref + relief;
+        let t = smoothstep(edge, edge + bank_w, nrm.abs());
+        Cut { h: bed + (fan - bed) * t, t, relief }
+    }
 }
 
 fn unit(seed: u64, tag: u64, a: i64, b: i64) -> f64 {
@@ -283,12 +346,20 @@ impl Wash {
             let lat = offset + bend - amp * noise1(seed, T_BEND, 0.0, 3);
             centreline.push([dx * s + px * lat, dz * s + pz * lat]);
         }
-        let cl_lat = |s: f64| offset + amp * (noise1(seed, T_BEND, s / wavelength, 3) - noise1(seed, T_BEND, 0.0, 3));
-        // Curvature sign (positive bends toward +across) from the second difference of the offset.
-        let curvature = |s: f64| {
-            let e = width;
-            (cl_lat(s + e) - 2.0 * cl_lat(s) + cl_lat(s - e)) / (e * e)
+        let carve = Carve {
+            seed,
+            plane: [h0, gx, gz],
+            down: [dx, dz],
+            across: [px, pz],
+            offset,
+            amp,
+            wavelength,
+            width,
+            depth,
+            bend0: noise1(seed, T_BEND, 0.0, 3),
         };
+        let cl_lat = |s: f64| carve.lat(s);
+        let curvature = |s: f64| carve.curvature(s);
 
         // Strata exposed in the banks.
         let mut strata = Vec::new();
@@ -338,23 +409,8 @@ impl Wash {
         for iz in 0..n {
             for ix in 0..n {
                 let (x, z) = (pos(ix), pos(iz));
-                let s = x * dx + z * dz;
-                let a = x * px + z * pz;
-                let nrm = a - cl_lat(s); // signed distance across the channel (approximate)
-                let curv = curvature(s);
-                // Outer bank is on the side the channel bends away from.
-                let outer = nrm * curv < 0.0;
-                let bank_w = if outer { 0.4 * depth + 0.3 } else { 3.0 * depth + 1.0 };
-                let edge = width * 0.5;
-                let across = nrm.abs();
                 let fan = at(ix, iz);
-                let bed_ref = plane(x, z) - depth;
-                // Bars: braided relief on the bed, elongated down-flow.
-                let bars = det::fbm3(seed, T_BAR, [s / (2.5 * width), nrm / (0.6 * width), 0.0], 1.0, 3);
-                let relief = (bars * 0.5 + 0.5) * 0.45 * depth;
-                let bed = bed_ref + relief;
-                let t = smoothstep(edge, edge + bank_w, across);
-                let h = bed + (fan - bed) * t;
+                let Cut { h, t, relief } = carve.at(x, z, fan);
                 let i = iz * n + ix;
                 if h < fan - 0.02 {
                     out[i] = h;
@@ -553,6 +609,7 @@ impl Wash {
             strata,
             placements,
             centreline,
+            carve,
         }
     }
 
