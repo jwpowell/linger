@@ -1,7 +1,7 @@
 #version 460
 // Temporal accumulation (R2): each pixel's radiance is blended with where that surface was last
 // frame, found by reprojection and kept only when the surface lies within the distances that pixel has seen.
-// A still view converges toward the many-sample answer; a moving one keeps a short history. The
+// A still view converges toward the many-sample answer; a moving one keeps 4 to 12 frames. The
 // history is clamped to the neighbourhood so light that changes (a lamp carried past) can't linger.
 // A second dispatch copies the result over this frame's radiance, so the eye model, probes and
 // captures see it.
@@ -143,15 +143,27 @@ void main() {
             // by more than their spread, so it still pulls the history along.
             float hm = msum / wsum;
             float st = sqrt(max(hm - hy * hy, 0.0));
-            float lo = m1 - 4.0 * sd - 0.05 * m1 - 2.0 * st, hi = m1 + 4.0 * sd + 0.05 * m1 + 2.0 * st;
+            // Any motion makes the history a resample of itself every frame: each bilinear fetch
+            // blurs it a little, and with up to 256 frames kept the blur and stale samples linger
+            // for seconds (PG1 playtest; walk_smear probe: ΔE 8.9 a quarter second after stopping,
+            // 0.45 still). Even sub-pixel motion counts, since distant ground moves less than a pixel
+            // a frame at walking pace. Under motion keep the history short and clamp it harder;
+            // a still camera (motion exactly zero) still converges to 256 samples.
+            float speed = length(mv.xy);
+            float moving = clamp(speed / 0.02, 0.0, 1.0);
+            float cap = mix(MAX_SAMPLES, mix(12.0, 4.0, clamp(speed / 6.0, 0.0, 1.0)), moving);
+            float k = mix(4.0, 2.0, moving);
+            float lo = m1 - k * sd - 0.05 * m1 - 2.0 * st, hi = m1 + k * sd + 0.05 * m1 + 2.0 * st;
             vec3 hist = h.rgb;
             if (hy > hi && hy > 0.0) hist *= hi / hy;
             else if (hy < lo && hy > 0.0) hist *= lo / hy;
-            count = min(h.a * min(wsum, 1.0) + 1.0, MAX_SAMPLES);
+            count = min(h.a * min(wsum, 1.0) + 1.0, cap);
             outL = mix(hist, L, 1.0 / count);
             moment = mix(hm, moment, 1.0 / count);
             alb = mix(asum / wsum, alb, 1.0 / count);
-            range = vec2(min(best.x, depth), max(best.y, depth));
+            // The distance range relaxes toward this frame's hit, or it only ever grows and in the
+            // end accepts any history at all (stale surfaces after a disocclusion).
+            range = vec2(min(mix(best.x, depth, 0.1), depth), max(mix(best.y, depth, 0.1), depth));
         }
     }
     store_accum(cur, px, vec4(outL, count));
