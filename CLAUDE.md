@@ -43,7 +43,7 @@ Cite the id in a code comment where a rule shapes the code.
 - Branches `claude/<topic>`, small commits with imperative subjects, push freely. Nothing merges to `main` without
   Jeremy's explicit OK (usually at the end of his session); the full verify is the gate for that merge, never run
   while iterating.
-- Every playtest build is a pushed tag `playtest-N`. Jeremy runs exactly `git fetch --tags && scripts/playtest.sh`
+- Every playtest build is a pushed tag `playtest-N`. Jeremy runs exactly `git pull --tags && scripts/playtest.sh`
   from his checkout of main (it plays the newest tag); give him that command in each playtest call, never a path into
   a worktree.
 - Jeremy plays only through `scripts/playtest.sh`, never from the repo folder. Agent games are headless on their own
