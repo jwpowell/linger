@@ -45,7 +45,7 @@ impl Mesh {
 /// The generated ground patch around the site, one vertex per sample.
 pub fn ground(seed: u64) -> Mesh {
     if let Some(r) = worldgen::region(seed) {
-        return region_grid(r, REGION_NEAR_STEP, REGION_NEAR_HALF, 0.0, 0.15);
+        return region_ring(r, (0.0, 0.0)).0;
     }
     // The dressed ground (W2), the same heights the player walks on.
     let p = &worldgen::world(seed).ground;
@@ -99,7 +99,9 @@ pub fn far(seed: u64) -> Mesh {
         let step = r.field.region.cell;
         let b = r.bounds();
         let half = (-b[0]).max(-b[1]).max(b[2]).max(b[3]);
-        return region_grid(r, step, (half / step).ceil() * step, REGION_NEAR_HALF - step, 4.0);
+        // No hole: the near ring follows the player (region_ring), so it does not stay over one
+        // square; the far mesh lies under it everywhere.
+        return region_grid(r, (0.0, 0.0), step, (half / step).ceil() * step, 0.0, -4.0).0;
     }
     let w = worldgen::world(seed);
     let a = w.planet.patch(241, 50.0);
@@ -171,10 +173,26 @@ pub fn far(seed: u64) -> Mesh {
     m
 }
 
-/// The region's near ground ring (W6): 2 m spacing out to a kilometre square around the start,
+/// The region's near ground ring (W6): 2 m spacing out to a kilometre square around the player,
 /// under the near-field tiles.
-const REGION_NEAR_STEP: f64 = 2.0;
-const REGION_NEAR_HALF: f64 = 512.0;
+pub const REGION_NEAR_STEP: f64 = 2.0;
+pub const REGION_NEAR_HALF: f64 = 512.0;
+/// How far the near ring sits under the ground (m).
+pub const REGION_NEAR_DROP: f64 = 0.15;
+/// The near ring is centred on a lattice this far apart (m), a multiple of its step so every
+/// centre puts its vertices on the same 2 m lattice.
+pub const REGION_NEAR_SNAP: f64 = 64.0;
+
+/// The region's near ring around `centre` (site metres, on the REGION_NEAR_SNAP lattice), and its
+/// vertex heights in mesh order. Field tints other than the plain one are left to the caller.
+pub fn region_ring(r: &worldgen::RegionWorld, centre: (f64, f64)) -> (Mesh, Vec<f32>) {
+    region_grid(r, centre, REGION_NEAR_STEP, REGION_NEAR_HALF, 0.0, REGION_NEAR_DROP)
+}
+
+/// Where the near ring should be centred for a viewer at (x, z): the snap lattice point nearest.
+pub fn ring_centre(x: f64, z: f64) -> (f64, f64) {
+    ((x / REGION_NEAR_SNAP).round() * REGION_NEAR_SNAP, (z / REGION_NEAR_SNAP).round() * REGION_NEAR_SNAP)
+}
 
 /// The region's near ring and far mesh vertex albedos for each field tint, in mesh order, worked
 /// out once on background threads (prepare_tints) so a key press retints at once (T6). Display
@@ -193,8 +211,8 @@ pub fn prepare_tints(seed: u64) {
         let half = (-b[0]).max(-b[1]).max(b[2]).max(b[3]);
         let far_half = (half / step).ceil() * step;
         for (f, slot) in TINTS.iter().enumerate() {
-            let near = region_albedo(r, f as u32, REGION_NEAR_STEP, REGION_NEAR_HALF);
-            let far = region_albedo(r, f as u32, step, far_half);
+            let near = region_albedo(r, f as u32, (0.0, 0.0), REGION_NEAR_STEP, REGION_NEAR_HALF);
+            let far = region_albedo(r, f as u32, (0.0, 0.0), step, far_half);
             let _ = slot.set((near, far));
         }
     });
@@ -207,7 +225,7 @@ pub fn ground_albedo(field: u32) -> Option<&'static (Vec<f32>, Vec<f32>)> {
 
 /// The packed albedos of region_grid(r, step, half, ..)'s vertices under one field tint, rows
 /// shared out over threads.
-fn region_albedo(r: &worldgen::RegionWorld, field: u32, step: f64, half: f64) -> Vec<f32> {
+pub fn region_albedo(r: &worldgen::RegionWorld, field: u32, centre: (f64, f64), step: f64, half: f64) -> Vec<f32> {
     let n = (2.0 * half / step).round() as usize + 1;
     let b = r.bounds();
     let pos = |i: usize| -half + i as f64 * step;
@@ -218,7 +236,8 @@ fn region_albedo(r: &worldgen::RegionWorld, field: u32, step: f64, half: f64) ->
             s.spawn(move || {
                 for (q, a) in chunk.iter_mut().enumerate() {
                     let k = t * n * n.div_ceil(threads) + q;
-                    let (cx, cz) = (pos(k % n).clamp(b[0], b[2]), pos(k / n).clamp(b[1], b[3]));
+                    let (cx, cz) =
+                        ((centre.0 + pos(k % n)).clamp(b[0], b[2]), (centre.1 + pos(k / n)).clamp(b[1], b[3]));
                     let c = r.tint_with(field, cx, cz, r.height(cx, cz)).map(|v| v as f32);
                     *a = crate::nearfield::pack_albedo(c);
                 }
@@ -228,32 +247,88 @@ fn region_albedo(r: &worldgen::RegionWorld, field: u32, step: f64, half: f64) ->
     out
 }
 
-/// A square grid of the region's ground around the site origin, `step` apart out to `half`, lowered
-/// by `drop` (so a finer surface is the one a ray meets) and by the planet's curvature, leaving out
-/// quads inside `hole`, tinted by the handed-down fields (the form view's flat tints).
-fn region_grid(r: &worldgen::RegionWorld, step: f64, half: f64, hole: f64, drop: f64) -> Mesh {
+/// A square grid of the region's ground around `centre` (site metres), `step` apart out to `half`,
+/// lowered by `drop` (so a finer surface is the one a ray meets) and by the planet's curvature,
+/// A negative `drop` lowers each vertex under the lowest of nine band C samples a third of a step
+/// apart around it, and then by -drop: band C cuts gullies and ledges tens of metres deep between
+/// a coarse mesh's vertices, and a mesh at the vertices' heights floated over them; from a gully
+/// floor its underside showed as a black band (PG-G note 1).
+/// leaving out quads inside `hole`, tinted by the handed-down fields (the form view's flat tints).
+/// Returns the mesh and its vertex heights in mesh order. Heights and tints are worked out on
+/// threads, a row band each: display only, and each value is a pure function of its point (P4).
+fn region_grid(
+    r: &worldgen::RegionWorld,
+    centre: (f64, f64),
+    step: f64,
+    half: f64,
+    hole: f64,
+    drop: f64,
+) -> (Mesh, Vec<f32>) {
     const R_EARTH: f64 = 6.371e6;
     let n = (2.0 * half / step).round() as i64 + 1;
     let b = r.bounds();
     let pos = |i: i64| -half + i as f64 * step;
-    let h = |i: i64, j: i64| {
-        let (x, z) = (pos(i).clamp(b[0], b[2]), pos(j).clamp(b[1], b[3]));
-        r.height(x, z) - drop - (x * x + z * z) / (2.0 * R_EARTH)
-    };
+    // Heights with a border of one for the normals, and albedos.
+    let m2 = (n + 2) as usize;
+    let mut hb = vec![0f64; m2 * m2];
+    let mut alb = vec![0f32; (n * n) as usize];
+    let threads = std::thread::available_parallelism().map_or(4, |c| c.get()).clamp(1, 16);
+    std::thread::scope(|sc| {
+        let rows = m2.div_ceil(threads);
+        for (t, chunk) in hb.chunks_mut(rows * m2).enumerate() {
+            sc.spawn(move || {
+                for (q, v) in chunk.iter_mut().enumerate() {
+                    let k = t * rows * m2 + q;
+                    let (i, j) = ((k % m2) as i64 - 1, (k / m2) as i64 - 1);
+                    let (x, z) = (centre.0 + pos(i), centre.1 + pos(j));
+                    let (cx, cz) = (x.clamp(b[0], b[2]), z.clamp(b[1], b[3]));
+                    let ground = if drop >= 0.0 {
+                        r.height(cx, cz) - drop
+                    } else {
+                        let o = step / 3.0;
+                        let mut lo = f64::INFINITY;
+                        for dj in -1..=1 {
+                            for di in -1..=1 {
+                                let (sx, sz) =
+                                    ((cx + di as f64 * o).clamp(b[0], b[2]), (cz + dj as f64 * o).clamp(b[1], b[3]));
+                                lo = lo.min(r.height(sx, sz));
+                            }
+                        }
+                        lo + drop
+                    };
+                    *v = ground - (x * x + z * z) / (2.0 * R_EARTH);
+                }
+            });
+        }
+        let rows = (n as usize).div_ceil(threads);
+        for (t, chunk) in alb.chunks_mut(rows * n as usize).enumerate() {
+            sc.spawn(move || {
+                for (q, a) in chunk.iter_mut().enumerate() {
+                    let k = t * rows * n as usize + q;
+                    let (x, z) = (centre.0 + pos(k as i64 % n), centre.1 + pos(k as i64 / n));
+                    let (cx, cz) = (x.clamp(b[0], b[2]), z.clamp(b[1], b[3]));
+                    let c = r.tint(cx, cz, r.height(cx, cz)).map(|v| v as f32);
+                    *a = crate::nearfield::pack_albedo(c);
+                }
+            });
+        }
+    });
+    let h = |i: i64, j: i64| hb[(j + 1) as usize * m2 + (i + 1) as usize];
     let mut m = Mesh::default();
+    let mut heights = Vec::with_capacity((n * n) as usize);
     for j in 0..n {
         for i in 0..n {
-            let (x, z) = (pos(i), pos(j));
+            let (x, z) = (centre.0 + pos(i), centre.1 + pos(j));
             let nrm = Vec3::new(
                 ((h(i - 1, j) - h(i + 1, j)) / (2.0 * step)) as f32,
                 1.0,
                 ((h(i, j - 1) - h(i, j + 1)) / (2.0 * step)) as f32,
             )
             .normalize();
-            let v = m.push(Vec3::new(x as f32, h(i, j) as f32, z as f32), nrm);
-            let (cx, cz) = (x.clamp(b[0], b[2]), z.clamp(b[1], b[3]));
-            let c = r.tint(cx, cz, r.height(cx, cz)).map(|v| v as f32);
-            m.vertices[v as usize].pos[3] = crate::nearfield::pack_albedo(c);
+            let y = h(i, j) as f32;
+            heights.push(y);
+            let v = m.push(Vec3::new(x as f32, y, z as f32), nrm);
+            m.vertices[v as usize].pos[3] = alb[(j * n + i) as usize];
         }
     }
     let n = n as u32;
@@ -268,7 +343,7 @@ fn region_grid(r: &worldgen::RegionWorld, step: f64, half: f64, hole: f64, drop:
             m.indices.extend_from_slice(&[a, c, bb, bb, c, d]);
         }
     }
-    m
+    (m, heights)
 }
 
 fn icosphere(subdiv: u32) -> Mesh {

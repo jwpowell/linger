@@ -60,6 +60,21 @@ pub fn cos_turn(t: f64) -> f64 {
     sign * c
 }
 
+/// e^x from exactly rounded operations, for x in [-40, 40] (clamped): 2^k times a Taylor
+/// polynomial to the 12th power on the remainder in [-ln 2 / 2, ln 2 / 2] (relative error under
+/// 1e-12). The same bits on every machine, unlike libm (P4).
+pub fn exp(x: f64) -> f64 {
+    let x = x.clamp(-40.0, 40.0);
+    let k = (x * core::f64::consts::LOG2_E + 0.5).floor();
+    let r = x - k * core::f64::consts::LN_2;
+    let mut p = 1.0 / 479_001_600.0;
+    for d in [39_916_800.0, 3_628_800.0, 362_880.0, 40_320.0, 5_040.0, 720.0, 120.0, 24.0, 6.0, 2.0, 1.0, 1.0] {
+        p = p * r + 1.0 / d;
+    }
+    // 2^k by the exponent bits (k is within the normal range).
+    p * f64::from_bits(((k as i64 + 1023) as u64) << 52)
+}
+
 /// sin(2π·t), as cos_turn a quarter turn back.
 pub fn sin_turn(t: f64) -> f64 {
     cos_turn(t - 0.25)
@@ -163,6 +178,16 @@ impl Hasher {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[allow(clippy::disallowed_methods)] // the libm reference, in a test only
+    fn exp_matches_libm() {
+        for k in -4000..=4000 {
+            let x = k as f64 * 0.01;
+            let (a, b) = (exp(x), x.exp());
+            assert!(((a - b) / b).abs() < 1e-12, "exp({x}) = {a}, libm {b}");
+        }
+    }
 
     #[test]
     fn gauss_has_unit_variance() {

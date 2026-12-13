@@ -131,11 +131,21 @@ float tile_fade(uint f, vec3 p) {
     return ramp * clamp((radius - length(p.xz)) / max(band, 1e-3), 0.0, 1.0);
 }
 
-bool visible(vec3 o, vec3 d, float tmax) {
+bool visible_masked(vec3 o, vec3 d, float tmin, float tmax, uint mask) {
     rayQueryEXT q;
-    rayQueryInitializeEXT(q, tlas, gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsOpaqueEXT, g_mask, o, 1e-3, d, tmax);
+    rayQueryInitializeEXT(q, tlas, gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsOpaqueEXT, mask, o, tmin, d, tmax);
     while (rayQueryProceedEXT(q)) {}
     return rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT;
+}
+
+// Whether anything lies between o and o + d * tmax. From a near-field tile (the last hit's flag
+// bit 1) the coarse ground ring (mask 0x04) counts only past 3 m: it lies flat between vertices 2 m
+// apart, 15 cm under the ground, and where the ground bulges between them it pokes through, which
+// shadowed the tile in blotches (PG-G "occlusion artifacts").
+bool visible(vec3 o, vec3 d, float tmax) {
+    if ((g_hit_flags & 2u) == 0u) return visible_masked(o, d, 1e-3, tmax, g_mask);
+    if (!visible_masked(o, d, 1e-3, tmax, g_mask & ~0x04u)) return false;
+    return tmax <= 3.0 || visible_masked(o, d, 3.0, tmax, g_mask & 0x04u);
 }
 
 vec3 cosine_dir(vec3 n, inout uint s) {

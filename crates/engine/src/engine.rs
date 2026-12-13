@@ -340,6 +340,9 @@ pub struct Engine {
     open_wet: f32,
     /// Coarse mesh vertices lowered under dug ground, as last sent to the renderer.
     coarse_sent: BTreeMap<u32, f32>,
+    /// The region's near ring (display only): where it is centred and its vertex heights before
+    /// any drop under dug ground, and a rebuild under way around a new centre.
+    ring: Ring,
     pub spade: Spade,
     /// Stones as rigid bodies (G3).
     pub stones: crate::stones::Stones,
@@ -427,6 +430,19 @@ impl crate::water::Bed for WorldBed<'_> {
         };
         (crate::nearfield::base_height(self.seed, x, z) as f32, m, false)
     }
+}
+
+/// A near ring built around a new centre: its mesh and vertex heights.
+type RingBuild = (crate::gfx::mesh::Mesh, Vec<f32>);
+
+/// The region's near ring (mesh::region_ring) as the engine follows the player with it.
+#[derive(Default)]
+struct Ring {
+    centre: (f64, f64),
+    heights: Vec<f32>,
+    /// Vertex index to how far it is lowered under dug ground (m).
+    drop: BTreeMap<u32, f32>,
+    job: Option<((f64, f64), std::sync::mpsc::Receiver<RingBuild>)>,
 }
 
 /// The spade (G1): what it holds, and the work under way.
@@ -722,6 +738,12 @@ impl Engine {
             ground_dirty: Default::default(),
             open_wet: 0.0,
             coarse_sent: Default::default(),
+            ring: Ring {
+                heights: crate::worldgen::region(seed)
+                    .map(|r| crate::gfx::mesh::region_ring(r, (0.0, 0.0)).1)
+                    .unwrap_or_default(),
+                ..Default::default()
+            },
             spade: Spade::default(),
             stones: crate::stones::Stones::new(seed),
         })
@@ -1073,6 +1095,7 @@ impl Engine {
             self.push_ground();
         }
         self.apply_field_tint();
+        self.follow_ring();
         let t_all = t0.elapsed();
         if t_all.as_secs_f64() > 0.02 {
             log::info!(
@@ -1202,6 +1225,99 @@ impl Engine {
         Ok(v)
     }
 
+    /// The region's near ring follows the player (display only, no content depends on it): when
+    /// the camera is more than 160 m from its centre, rebuild it on a thread around the nearest
+    /// snap point, and swap it in when ready. PG-G note 1: past the ring the far mesh, 4 m under
+    /// the ground, showed as a black band where the near tiles shaded it.
+    fn follow_ring(&mut self) {
+        use crate::gfx::mesh;
+        let Some(r) = crate::worldgen::region(self.seed) else { return };
+        if let Some((centre, rx)) = &self.ring.job {
+            match rx.try_recv() {
+                Ok((mut m, heights)) => {
+                    let centre = *centre;
+                    self.ring.job = None;
+                    self.ring.centre = centre;
+                    self.ring.heights = heights;
+                    self.ring.drop.clear();
+                    let cells: Vec<_> = self.ground.touched().filter(|(_, c)| c.disturbed).map(|(k, _)| *k).collect();
+                    self.lower_ring_cells(cells.into_iter());
+                    for (&k, &d) in &self.ring.drop {
+                        m.vertices[k as usize].pos[1] = self.ring.heights[k as usize] - d;
+                    }
+                    if let Err(e) = self.r.set_ground_vertices(&m.vertices) {
+                        log::error!("near ring: {e:#}");
+                    }
+                    log::info!("near ring centred at ({:.0}, {:.0})", centre.0, centre.1);
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => self.ring.job = None,
+            }
+            return;
+        }
+        let (x, z) = (self.camera.pos[0], self.camera.pos[2]);
+        let c = self.ring.centre;
+        if (x - c.0).abs() < 160.0 && (z - c.1).abs() < 160.0 {
+            return;
+        }
+        let want = mesh::ring_centre(x, z);
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(mesh::region_ring(r, want));
+        });
+        self.ring.job = Some((want, rx));
+    }
+
+    /// Lower the near ring's vertices under changed ground cells and send the ones that moved.
+    fn lower_ring(&mut self, cells: impl Iterator<Item = crate::ground::Cell>) {
+        let moved = self.lower_ring_cells(cells);
+        let heights: Vec<(u32, f32)> =
+            moved.into_iter().map(|k| (k, self.ring.heights[k as usize] - self.ring.drop[&k])).collect();
+        if let Err(e) = self.r.set_ground_heights(&heights) {
+            log::error!("near ring: {e:#}");
+        }
+    }
+
+    /// Record how far each near ring vertex must drop so the quad it bounds lies under every dug
+    /// cell in it (bilinear weights sum to one, so dropping all four corners by a cell's need is
+    /// enough); returns the vertices whose drop grew.
+    fn lower_ring_cells(&mut self, cells: impl Iterator<Item = crate::ground::Cell>) -> Vec<u32> {
+        use crate::gfx::mesh::{REGION_NEAR_HALF, REGION_NEAR_STEP};
+        use crate::ground::CELL;
+        let n = (2.0 * REGION_NEAR_HALF / REGION_NEAR_STEP).round() as i64 + 1;
+        if self.ring.heights.len() != (n * n) as usize {
+            return Vec::new();
+        }
+        let c = self.ring.centre;
+        let mut moved = std::collections::BTreeSet::new();
+        for cell in cells {
+            let (x, z) = ((cell.0 as f64 + 0.5) * CELL, (cell.1 as f64 + 0.5) * CELL);
+            let (gx, gz) =
+                ((x - c.0 + REGION_NEAR_HALF) / REGION_NEAR_STEP, (z - c.1 + REGION_NEAR_HALF) / REGION_NEAR_STEP);
+            let (qi, qj) = (gx.floor() as i64, gz.floor() as i64);
+            if qi < 0 || qj < 0 || qi >= n - 1 || qj >= n - 1 {
+                continue;
+            }
+            let (u, v) = ((gx - qi as f64) as f32, (gz - qj as f64) as f32);
+            let k = |i: i64, j: i64| (j * n + i) as u32;
+            let hv = |i: i64, j: i64| self.ring.heights[k(i, j) as usize];
+            let ring_y = (hv(qi, qj) * (1.0 - u) + hv(qi + 1, qj) * u) * (1.0 - v)
+                + (hv(qi, qj + 1) * (1.0 - u) + hv(qi + 1, qj + 1) * u) * v;
+            let need = ring_y - self.ground.height(cell) + 0.02;
+            if need <= 0.0 {
+                continue;
+            }
+            for vk in [k(qi, qj), k(qi + 1, qj), k(qi, qj + 1), k(qi + 1, qj + 1)] {
+                let d = self.ring.drop.entry(vk).or_insert(0.0);
+                if need > *d {
+                    *d = need;
+                    moved.insert(vk);
+                }
+            }
+        }
+        moved.into_iter().collect()
+    }
+
     /// When render.field_tint changes (a logged param, so replays follow), retint the region's
     /// near ring and rebuild the near tiles with the new field (T6).
     fn apply_field_tint(&mut self) {
@@ -1214,7 +1330,21 @@ impl Engine {
         let Some(albedo) = crate::gfx::mesh::ground_albedo(want) else { return };
         crate::worldgen::set_field_tint(want);
         log::info!("form view tint: {}", crate::worldgen::FIELD_TINTS[want as usize]);
-        if let Err(e) = self.r.set_ground_albedo(&albedo.0, &albedo.1) {
+        // The prepared near albedos are for the ring at the start; a ring that has moved is
+        // retinted here (a dev key, so the wait is acceptable).
+        let near = if self.ring.centre == (0.0, 0.0) {
+            std::borrow::Cow::Borrowed(&albedo.0)
+        } else {
+            let r = crate::worldgen::region(self.seed).expect("region");
+            std::borrow::Cow::Owned(crate::gfx::mesh::region_albedo(
+                r,
+                want,
+                self.ring.centre,
+                crate::gfx::mesh::REGION_NEAR_STEP,
+                crate::gfx::mesh::REGION_NEAR_HALF,
+            ))
+        };
+        if let Err(e) = self.r.set_ground_albedo(&near, &albedo.1) {
             log::warn!("field tint: {e}");
         }
         let frame = self.frame_index();
@@ -1264,9 +1394,8 @@ impl Engine {
             let rest = nf.patch(self.seed, &view, &dirty, &keys);
             nf.ground_changed(frame, &view, &rest);
         }
-        // The region's near ring is not the site patch's grid; digs deeper than its 15 cm drop show
-        // it until R4 streams the ground (W6 may regress G1 meanwhile).
         if crate::worldgen::region(self.seed).is_some() {
+            self.lower_ring(dirty.iter().copied());
             return;
         }
         // Coarse mesh: every quad must lie under the fine surface, so each vertex drops by the
@@ -1350,6 +1479,13 @@ impl Engine {
                 let v = self.commit(Change::Spade { dig, x: p.x, z: p.z })?;
                 if let Some(err) = v.get("error").and_then(Value::as_str) {
                     self.hud.toast(err.to_string());
+                } else if v.get("busy").is_some() {
+                    self.hud.toast("still working: wait for this spadeful");
+                } else if let Some(e) = v.get("effort_s").and_then(Value::as_f64)
+                    && e > 20.0
+                {
+                    // PG-G note 2: a long bite with nothing said read as a spade that does not work.
+                    self.hud.toast(format!("hard ground: this bite takes {e:.0} s"));
                 }
                 return Ok(v);
             }
@@ -1765,10 +1901,13 @@ impl Engine {
             scale: 1.0,
             lean: glam::DVec2::ZERO,
             rot: None,
-            mask: 0xff,
+            // Its own mask bit, so rays from the near-field tiles can pass its nearby triangles
+            // (common.glsl visible: the ring lies flat between its vertices and pokes through
+            // ground that bulges between them).
+            mask: 0x04,
             fade: 0,
         }];
-        inst.push(DrawInstance { mesh: MeshKey::Far, ..inst[0] });
+        inst.push(DrawInstance { mesh: MeshKey::Far, mask: 0xff, ..inst[0] });
         // A key's finest ready tile is drawn, fading into the next coarser one in its band (R3).
         for (level, slot, corner, mask, fade) in
             crate::nearfield::draw_tiles(&self.nearfield, frame, cam, self.params.i32(self.rp.tile_skip) as u32)

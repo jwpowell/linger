@@ -47,8 +47,12 @@ void main() {
         float e = 0.0;
         float ndl = dot(n, sd);
         if (ndl > 0.0 && visible(o, sd, 1e5)) e = ndl;
+        // Sky light from four cosine-weighted rays a frame, not one: with one, the binary
+        // visibility made a noise so strong that the history clamp had to open wide, and stale
+        // history slipped through it as ghosts while walking (PG-G).
         uint s = uint(px.x) * 1973u + uint(px.y) * 9277u + F.ints.x * 26699u;
-        float sky = visible(o, cosine_dir(n, s), 200.0) ? 0.18 : 0.0;
+        float sky = 0.0;
+        for (uint k = 0u; k < 4u; k++) sky += visible(o, cosine_dir(n, s), 200.0) ? 0.045 : 0.0;
         L = clay * (e + sky);
         amax = max(clay.r, max(clay.g, clay.b));
         depth = t;

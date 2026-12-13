@@ -154,8 +154,9 @@ pub const HELP: &[&str] = &[
     "F (or click while looking)  spade: dig where you look, F again throws the load     R  rain on/off",
     "G  a flood's tail comes down the wash (it dwindles over the next hour); G again stops it",
     "E  hands: lift a stone you look at (E again sets it down where you look); too heavy, and you shove it",
-    "V  switches between the realistic view and the clay form view (T6)     B  tints the form view with the next field",
-    "I  why is this here: what made the ground you look at",
+    // B (field tints) and I (why is this here) still work as dev keys but are off the help: the
+    // playtest is about how the place feels, not its reasons (PG-G).
+    "V  switches between the realistic view and the clay form view (T6)",
     "C  a storm front comes in from upwind (half an hour away; ] moves the clock on); C again clears it",
     "1-9  scenarios, or in a generated region its stops (below)     L  lamp     N  write a note     H  hide this help",
 ];

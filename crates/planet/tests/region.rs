@@ -207,3 +207,121 @@ fn why_reads_the_fields_at_the_stops() {
         }
     }
 }
+
+/// PG-G (playtest-5): stones on a steep slope were one size spread evenly. On the steepest bare
+/// slopes of the region the rule must give what the slope photos (docs/references/desert-slope.md)
+/// agree on: a spread of sizes falling off as a fragmentation law does; a continuous blanket of
+/// smaller stones with pockets of fine soil tens of centimetres across but rarely a bare metre;
+/// the large stones clustered (4 m quadrat counts over-dispersed); coarser stones on gully and
+/// rill floors than between them; and the same stones from overlapping queries.
+#[test]
+fn stones_on_steep_slopes_are_mixed_and_patchy() {
+    let (input, r) = solve(MOJAVE);
+    let f = RegionField::new(input, r);
+    let r = &f.region;
+    let n = r.n;
+    // The three steepest bare cells away from the edge, far enough apart to be separate slopes.
+    let mut cells: Vec<usize> = (0..n * n)
+        .filter(|&k| {
+            let (i, j) = (k % n, k / n);
+            i > 4 && j > 4 && i < n - 5 && j < n - 5 && r.loose[k] < 0.3 && !r.playa[k]
+        })
+        .collect();
+    let slope = |k: usize| {
+        let (i, j) = (k % n, k / n);
+        let dx = (r.z[k + 1] - r.z[k - 1]) / (2.0 * r.cell);
+        let dz = (r.z[(j + 1) * n + i] - r.z[(j - 1) * n + i]) / (2.0 * r.cell);
+        (dx * dx + dz * dz).sqrt()
+    };
+    cells.sort_by(|a, b| slope(*b).total_cmp(&slope(*a)));
+    let mut sites: Vec<usize> = Vec::new();
+    for k in cells {
+        let far = |s: &usize| {
+            let (di, dj) = ((k % n) as i64 - (s % n) as i64, (k / n) as i64 - (s / n) as i64);
+            di * di + dj * dj > 100
+        };
+        if sites.iter().all(far) {
+            sites.push(k);
+        }
+        if sites.len() == 3 {
+            break;
+        }
+    }
+    for k in sites {
+        let (cx, cz) = (((k % n) as f64 + 0.5) * r.cell, ((k / n) as f64 + 0.5) * r.cell);
+        let half = 15.0;
+        let st = f.stones(cx - half, cz - half, cx + half, cz + half);
+        let sf = f.surface(cx, cz);
+        eprintln!(
+            "centre: loose {:.2} wash {:.2} hollow {:.2} slope {:.2} grain {:?}",
+            f.fields(cx, cz).loose,
+            sf.wash,
+            sf.hollow,
+            sf.slope,
+            f.grain(cx, cz)
+        );
+        let small = st.iter().filter(|s| s.radius < 0.06).count();
+        let large = st.iter().filter(|s| s.radius >= 0.24).count();
+        let biggest = st.iter().map(|s| s.radius).fold(0.0, f64::max);
+        // Quadrat counts: variance over mean is 1 for a random scatter and under 1 for the old
+        // lattice's even spread; the share of quadrats with no stone at all.
+        let quadrats = |q: f64, min_r: f64| {
+            let m = (2.0 * half / q) as usize;
+            let mut counts = vec![0.0f64; m * m];
+            for s in st.iter().filter(|s| s.radius >= min_r) {
+                let (i, j) = (((s.x - cx + half) / q) as usize, ((s.z - cz + half) / q) as usize);
+                counts[j.min(m - 1) * m + i.min(m - 1)] += 1.0;
+            }
+            let mean = counts.iter().sum::<f64>() / counts.len() as f64;
+            let var = counts.iter().map(|c| (c - mean) * (c - mean)).sum::<f64>() / counts.len() as f64;
+            let bare = counts.iter().filter(|&&c| c == 0.0).count() as f64 / counts.len() as f64;
+            (var / mean.max(1e-9), bare)
+        };
+        let (_, pockets) = quadrats(0.5, 0.0);
+        let (_, bare_m) = quadrats(1.0, 0.0);
+        let (big_disp, _) = quadrats(4.0, 0.24);
+        // Mean radius of the stones over 6 cm on hollow floors against the open slope.
+        let (mut hol, mut open) = ((0.0, 0), (0.0, 0));
+        for s in st.iter().filter(|s| s.radius >= 0.06) {
+            let h = f.surface(s.x, s.z).hollow;
+            if h > 0.5 {
+                hol = (hol.0 + s.radius, hol.1 + 1);
+            } else if h < 0.1 {
+                open = (open.0 + s.radius, open.1 + 1);
+            }
+        }
+        eprintln!(
+            "slope {:.2} at ({cx:.0}, {cz:.0}): {} stones, {small} under 6 cm, {large} over 24 cm, largest {biggest:.2} m; \
+             empty 0.5 m {:.0}%, 1 m {:.0}%; large stones' 4 m var/mean {big_disp:.2}; mean r hollow {:.3} m ({}) open {:.3} m ({})",
+            slope(k),
+            st.len(),
+            100.0 * pockets,
+            100.0 * bare_m,
+            hol.0 / hol.1.max(1) as f64,
+            hol.1,
+            open.0 / open.1.max(1) as f64,
+            open.1,
+        );
+        assert!(small > 5 * large.max(1), "sizes: {small} small against {large} large");
+        assert!(biggest > 4.0 * 0.03, "largest stone {biggest} m");
+        assert!(pockets > 0.05, "no pockets of fine soil: {:.0}% of 0.5 m quadrats empty", 100.0 * pockets);
+        assert!(bare_m < 0.1, "bare metres: {:.0}% of 1 m quadrats empty", 100.0 * bare_m);
+        assert!(big_disp > 1.5, "large stones not clustered: var/mean {big_disp}");
+        if hol.1 >= 10 && open.1 >= 10 {
+            assert!(hol.0 / hol.1 as f64 > open.0 / open.1 as f64, "hollows not coarser");
+        }
+        // Overlapping queries agree on the stones they share.
+        let a: Vec<_> = f.stones(cx - 5.0, cz - 5.0, cx + 5.0, cz + 5.0);
+        let b: Vec<_> = st
+            .iter()
+            .filter(|s| (s.x - cx).abs() < 5.0 && (s.z - cz).abs() < 5.0 && s.x < cx + 5.0 && s.z < cz + 5.0)
+            .copied()
+            .collect();
+        let key = |v: &[linger_planet::band_c::Stone]| {
+            let mut k: Vec<_> = v.iter().map(|s| (s.x.to_bits(), s.z.to_bits(), s.radius.to_bits())).collect();
+            k.sort();
+            k
+        };
+        assert_eq!(key(&a), key(&b), "overlapping queries disagree");
+    }
+}

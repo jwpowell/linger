@@ -596,6 +596,21 @@ impl Renderer {
         Ok(())
     }
 
+    /// Replace the whole coarse ground mesh's vertices (the region's near ring moved to follow the
+    /// player; same vertex count and indices) and rebuild its BLAS. Waits for the GPU.
+    pub fn set_ground_vertices(&mut self, vertices: &[Vertex]) -> Result<()> {
+        let (vo, io, nv, nt) = self.ground_geo;
+        anyhow::ensure!(vertices.len() == nv as usize, "ground mesh has {nv} vertices, got {}", vertices.len());
+        unsafe { self.ctx.device.device_wait_idle()? };
+        self.vertices.write(vo as usize * size_of::<Vertex>(), vertices);
+        let b = self.build_blas(vo, io, nv, nt)?;
+        if let Some(mut old) = self.blas.insert(MeshKey::Ground, b) {
+            unsafe { self.ctx.accel.destroy_acceleration_structure(old.accel, None) };
+            self.ctx.destroy_buffer(&mut old.buf);
+        }
+        Ok(())
+    }
+
     /// Set the heights of coarse ground vertices, (index in the mesh, height), and rebuild its BLAS:
     /// dug ground lowers the coarse surface so it never lids a hole (G1). Waits for the GPU.
     pub fn set_ground_heights(&mut self, heights: &[(u32, f32)]) -> Result<()> {

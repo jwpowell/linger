@@ -41,6 +41,11 @@ pub struct Surface {
     pub coarse_slope: f64,
     /// Critical slope of what is at the surface.
     pub critical_slope: f64,
+    /// On the floor of a small gully or rill (1) or on the ground between (0): where overland flow
+    /// gathers on a slope and carries the fines away.
+    pub hollow: f64,
+    /// Unit vector down the slope (x, z), after band C's gullies.
+    pub down: [f64; 2],
 }
 
 /// Loose grains at a point.
@@ -58,6 +63,59 @@ pub struct Stone {
     pub x: f64,
     pub z: f64,
     pub radius: f64,
+    /// The bed it broke from (index into the rock column; `layers.len()` is the basement).
+    pub layer: u16,
+}
+
+/// Spacing of the lattice the stone rule reads the ground on (m).
+const NODE: f64 = 1.0;
+
+/// Stone size classes, radius from and to (m): doublings from 3 cm.
+const CLASSES: [(f64, f64); 7] =
+    [(0.03, 0.06), (0.06, 0.12), (0.12, 0.24), (0.24, 0.48), (0.48, 0.96), (0.96, 1.92), (1.92, 3.84)];
+
+/// Each class's share of the stone cover before the largest piece cuts it: 2^(-0.3 c), the cover
+/// per doubling of a fragmentation law with N(>D) going as D^-2.3.
+const CLASS_SHARE: [f64; 7] = [1.0, 0.812252, 0.659754, 0.535887, 0.435275, 0.353553, 0.287175];
+
+/// What lies loose at a point, with the parts of the point the stones need.
+struct Ground {
+    grain: Grain,
+    surface: Surface,
+    alluvium: f64,
+    talus: f64,
+    layer: usize,
+}
+
+/// The clast fields at a lattice node, blended bilinearly between nodes.
+#[derive(Clone, Copy)]
+struct ClastNode {
+    r_max: f64,
+    cover: f64,
+    hollow: f64,
+    talus: f64,
+    down: [f64; 2],
+    alluvium: f64,
+    layer: f64,
+}
+
+impl ClastNode {
+    fn bilerp(n: [&ClastNode; 4], u: f64, v: f64) -> ClastNode {
+        let w = [(1.0 - u) * (1.0 - v), u * (1.0 - v), (1.0 - u) * v, u * v];
+        let f = |g: fn(&ClastNode) -> f64| (0..4).map(|k| w[k] * g(n[k])).sum::<f64>();
+        let (dx, dz) = (f(|c| c.down[0]), f(|c| c.down[1]));
+        let dl = (dx * dx + dz * dz).sqrt();
+        ClastNode {
+            r_max: f(|c| c.r_max),
+            cover: f(|c| c.cover),
+            hollow: f(|c| c.hollow),
+            talus: f(|c| c.talus),
+            down: if dl > 1e-9 { [dx / dl, dz / dl] } else { [1.0, 0.0] },
+            alluvium: f(|c| c.alluvium),
+            // The nearest node's bed: a bed index does not blend.
+            layer: n[[0, 1, 2, 3][(u >= 0.5) as usize + 2 * (v >= 0.5) as usize]].layer,
+        }
+    }
 }
 
 /// A point's handed-down state.
@@ -270,7 +328,16 @@ impl RegionField {
         });
         let (mut gx, mut gz) = self.gradient_b(x, z);
         let coarse_slope = (gx * gx + gz * gz).sqrt();
-        let mut out = Surface { detail: 0.0, wash, thread: 0.0, slope: coarse_slope, coarse_slope, critical_slope: sc };
+        let mut out = Surface {
+            detail: 0.0,
+            wash,
+            thread: 0.0,
+            slope: coarse_slope,
+            coarse_slope,
+            critical_slope: sc,
+            hollow: 0.0,
+            down: if coarse_slope > 1e-9 { [-gx / coarse_slope, -gz / coarse_slope] } else { [1.0, 0.0] },
+        };
         if cover <= 0.0 && wash <= 0.0 {
             return out;
         }
@@ -304,11 +371,17 @@ impl RegionField {
             // -amp on a floor.
             let q = 0.5 * (1.0 - h);
             d -= amp * q * q * q;
+            if len <= 32.0 {
+                out.hollow = out.hollow.max(smoothstep(0.6, 0.95, q) * steep * cover);
+            }
             let k = amp * 1.5 * q * q;
             gx += k * dhx;
             gz += k * dhz;
         }
         out.slope = (gx * gx + gz * gz).sqrt();
+        if out.slope > 1e-9 {
+            out.down = [-gx / out.slope, -gz / out.slope];
+        }
         out.detail = d + self.ledges(x, z, self.height_b(x, z) + d, out.slope, (i, j, u, v));
         out
     }
@@ -320,10 +393,15 @@ impl RegionField {
     ///   source's joint spacing and x the run over loose ground since the rock, so a fan's head holds
     ///   cobbles and boulders and its toe sand. Wash floors and bars carry the coarse load (1.4
     ///   times that at most); the ground between threads keeps the finer (six tenths).
-    /// - Bare rock: blocks the size of its joints, sparse on outcrop, thick where the slope stands
-    ///   near the bed's critical slope (talus under a cliff).
+    /// - Bare rock: blocks the size of its joints and their fragments, a blanket of them on any
+    ///   slope, thickest where the slope stands near the bed's critical slope (talus).
     /// - A playa: clay, no stones.
     pub fn grain(&self, x: f64, z: f64) -> Grain {
+        self.ground(x, z).grain
+    }
+
+    /// What lies loose at (x, z), with the parts of the point the stones need.
+    fn ground(&self, x: f64, z: f64) -> Ground {
         let s = self.surface(x, z);
         let r = &self.region;
         let n = r.n as i64;
@@ -331,54 +409,217 @@ impl RegionField {
         let g = self.grid(x, z);
         let [risen, playa, loose] =
             self.spline(g, |a, b| [r.risen[k(a, b)], if r.playa[k(a, b)] { 1.0 } else { 0.0 }, r.loose[k(a, b)]]);
-        // Alluvium by its depth (the playa's floor counts: it is the finest of it).
-        let alluvium = smoothstep(0.5, 3.0, loose);
+        // Alluvium by its depth (the playa's floor counts: it is the finest of it), each cell's
+        // share blended as band C's surface blends it: the spline of the depth itself carries a
+        // valley's tens of metres of fill up the slopes beside it.
+        let _ = loose;
+        let alluvium = s.wash;
         let h = self.height_b(x, z) + s.detail;
-        let layer = self.input.layer(self.input.layer_at(x, z, h, risen));
-        let block = 0.5 * layer.joint_spacing_m;
+        let layer = self.input.layer_at(x, z, h, risen);
+        let block = 0.5 * self.input.layer(layer).joint_spacing_m;
         let [x_run, _, _] = self.spline(g, |a, b| [self.from_rock[k(a, b)], 0.0, 0.0]);
         let worn = 1.0 + x_run.max(0.0) / 1500.0;
-        let source = 0.5 * self.input.rock.basement.joint_spacing_m.max(layer.joint_spacing_m);
+        let source = 0.5 * self.input.rock.basement.joint_spacing_m.max(self.input.layer(layer).joint_spacing_m);
         let fan = (source / (worn * worn)).max(0.0005) * (0.6 + 0.8 * s.thread);
         let d50 = block + (fan - block) * alluvium;
         let talus = smoothstep(0.5, 0.9, s.slope / s.critical_slope);
-        let cover = (0.12 + 0.35 * talus) * (1.0 - alluvium) + 0.35 * alluvium;
+        // Weathered rock keeps a blanket of its own pieces: a third of the ground on gentle rock,
+        // two thirds near the critical slope (desert-slope.md: a continuous cover of 2 to 30 cm
+        // fragments on slopes, thinner on crests).
+        let cover = (0.35 + 0.3 * talus) * (1.0 - alluvium) + 0.35 * alluvium;
         let dry_lake = smoothstep(0.3, 0.6, playa);
-        Grain { d50_m: d50, cover: cover * (1.0 - dry_lake) }
+        Ground { grain: Grain { d50_m: d50, cover: cover * (1.0 - dry_lake) }, surface: s, alluvium, talus, layer }
     }
 
-    /// The stones of radius 3 cm and up in the box [x0, x1) x [z0, z1) (region metres), by the
-    /// grain rule: each half-metre lattice cell holds at most one, at a hashed spot, with the
-    /// chance that makes the stones cover `cover` of the ground, and a radius drawn around D50 / 2.
-    /// A pure function of the region and the cell, so overlapping queries agree.
+    /// The clast fields at a node of the 1 m stone lattice (a pure function of the node).
+    fn clast_node(&self, i: i64, j: i64) -> ClastNode {
+        let (x, z) = (i as f64 * NODE, j as f64 * NODE);
+        let g = self.ground(x, z);
+        let s = &g.surface;
+        // The largest piece the ground holds: a joint block on rock (a block breaks out whole,
+        // up to the joint spacing, twice the median), on alluvium three times the median the
+        // fan's sorting leaves.
+        let rock_max = 2.0 * g.grain.d50_m;
+        let fan_max = 3.0 * g.grain.d50_m;
+        let d_max = rock_max + (fan_max - rock_max) * g.alluvium;
+        // Gully and rill floors on bare slopes hold the coarse lag; on a slope near its critical
+        // slope the blocks that roll gather (talus).
+        ClastNode {
+            r_max: 0.5 * d_max,
+            cover: g.grain.cover,
+            hollow: s.hollow * (1.0 - g.alluvium),
+            talus: g.talus * (1.0 - g.alluvium),
+            down: s.down,
+            alluvium: g.alluvium,
+            layer: g.layer as f64,
+        }
+    }
+
+    /// The stones of radius 3 cm and up in the box [x0, x1) x [z0, z1) (region metres).
+    ///
+    /// Sizes follow a fragmentation law: in each doubling of radius from 3 cm to the largest
+    /// piece the ground holds, the stones cover a share of the ground that falls as r^-0.3
+    /// (number of stones larger than D going as D^-2.3, as measured on talus and colluvium), so
+    /// gravel outnumbers cobbles and a boulder is rare. Where they lie follows the slope's
+    /// processes: overland flow strips fines from rills and gully floors and leaves the coarse
+    /// pieces there, blocks gather where the slope stands near its critical slope, and the cover
+    /// comes in patches stretched down the slope (stone stripes, wash lines) with patches of
+    /// bare fine soil between, the larger sizes more clumped than the small. A class's patches
+    /// share part of their pattern with every other class's, so stony ground is stony at every
+    /// size. Each class has its own lattice (cell twice its largest radius) with at most one
+    /// stone a cell; a stone that would sit inside a larger one is left out. A pure function of
+    /// the region and the cell, so overlapping queries agree (decision 0023).
     pub fn stones(&self, x0: f64, z0: f64, x1: f64, z1: f64) -> Vec<Stone> {
-        const C: f64 = 0.5;
+        // Larger stones reach into the box from outside it; the smaller ones they exclude depend
+        // on them, so the lattice of nodes and the larger classes cover the box and a margin.
+        let margin = 2.0 * CLASSES.last().unwrap().1 + 1.0;
+        let (ni0, nj0) = (((x0 - margin) / NODE).floor() as i64, ((z0 - margin) / NODE).floor() as i64);
+        let (ni1, nj1) = (((x1 + margin) / NODE).ceil() as i64 + 1, ((z1 + margin) / NODE).ceil() as i64 + 1);
+        let w = (ni1 - ni0 + 1) as usize;
+        let nodes: Vec<ClastNode> =
+            (nj0..=nj1).flat_map(|j| (ni0..=ni1).map(move |i| (i, j))).map(|(i, j)| self.clast_node(i, j)).collect();
+        let node_at = |x: f64, z: f64| -> ClastNode {
+            let (gx, gz) = (x / NODE, z / NODE);
+            let (i, j) = (gx.floor() as i64, gz.floor() as i64);
+            let (u, v) = (gx - i as f64, gz - j as f64);
+            let at = |a: i64, b: i64| &nodes[(b - nj0) as usize * w + (a - ni0) as usize];
+            ClastNode::bilerp([at(i, j), at(i + 1, j), at(i, j + 1), at(i + 1, j + 1)], u, v)
+        };
         let seed = self.seed;
+        let total: f64 = CLASS_SHARE.iter().sum();
+        // Accepted stones of larger classes, bucketed on a 1 m grid for the overlap test.
+        let mut placed: std::collections::HashMap<(i64, i64), Vec<Stone>> = std::collections::HashMap::new();
         let mut out = Vec::new();
-        for j in (z0 / C).floor() as i64..(z1 / C).ceil() as i64 {
-            for i in (x0 / C).floor() as i64..(x1 / C).ceil() as i64 {
-                let hh = det::hash(seed, 0x5354_4e53, i, j, 0, 0);
-                let x = (i as f64 + det::unit(hh)) * C;
-                let z = (j as f64 + det::unit(det::mix(hh))) * C;
-                if x < x0 || x >= x1 || z < z0 || z >= z1 {
-                    continue;
+        for c in (0..CLASSES.len()).rev() {
+            let (r_lo, r_hi) = CLASSES[c];
+            let cell = 2.0 * r_hi;
+            let reach = if c + 1 == CLASSES.len() { 0.0 } else { margin - 1.0 - r_hi };
+            let (bx0, bz0, bx1, bz1) = (x0 - reach, z0 - reach, x1 + reach, z1 + reach);
+            let r_mid = (r_lo * r_hi).sqrt();
+            let big = smoothstep(0.04, 0.3, r_mid);
+            // Patch scale grows with the stones: a few metres for gravel, ten for boulders.
+            let patch = (16.0 * r_hi).clamp(2.5, 12.0);
+            let sigma = 0.8 + 0.6 * big;
+            let tag = 0x434c_5300 + c as u64;
+            let mut fresh = Vec::new();
+            for j in (bz0 / cell).floor() as i64..(bz1 / cell).ceil() as i64 {
+                for i in (bx0 / cell).floor() as i64..(bx1 / cell).ceil() as i64 {
+                    let hh = det::hash(seed, tag, i, j, 0, 0);
+                    let x = (i as f64 + det::unit(hh)) * cell;
+                    let z = (j as f64 + det::unit(det::mix(hh))) * cell;
+                    if x < bx0 || x >= bx1 || z < bz0 || z >= bz1 {
+                        continue;
+                    }
+                    let nd = node_at(x, z);
+                    if nd.cover <= 0.0 || nd.r_max < r_lo {
+                        continue;
+                    }
+                    // Radius drawn across the class, no larger than the ground's largest piece;
+                    // the chance below goes as 1 / r^2, so small ones outnumber large inside it too.
+                    let top = r_hi.min(nd.r_max);
+                    let u = det::unit(det::mix(hh ^ 0x9e37));
+                    let radius = r_lo + (top - r_lo) * u;
+                    // The class's share, cut where the largest piece ends inside it.
+                    let span = ((top - r_lo) / (r_hi - r_lo)).clamp(0.0, 1.0);
+                    let share = CLASS_SHARE[c] / total * span;
+                    // Coarse lag on rill and gully floors, where the flow took the small pieces; blocks
+                    // gathered near the critical slope; fewer boulders on the open slope between.
+                    let process =
+                        (1.0 + big * (3.0 * nd.hollow + 1.2 * nd.talus - 0.4) - 0.8 * (1.0 - big) * nd.hollow).max(0.1);
+                    let (shared, own) = self.clast_patches(x, z, nd.down, patch, tag);
+                    // Pockets of fine soil tens of centimetres across between the stones (about one
+                    // ground in eight), larger where the shared field is low; never a bare metre on
+                    // a stony slope (desert-slope.md).
+                    let fines = det::fbm3(seed, 0x4649_4e45, [x, 0.0, z], 1.0 / 0.8, 2) / 0.3 + 0.4 * shared;
+                    let soil = smoothstep(-1.4, -0.8, fines) * (1.0 - nd.alluvium) + nd.alluvium;
+                    let n = 0.7 * shared + 0.7 * own;
+                    let clump = det::exp(sigma * n - 0.5 * sigma * sigma);
+                    let cover = nd.cover * share * process * clump * soil;
+                    let chance = cover * cell * cell / (core::f64::consts::PI * radius * radius);
+                    if det::unit(det::mix(hh ^ 0x7f4a)) >= chance {
+                        continue;
+                    }
+                    // Not inside a larger stone (a little overlap reads as stones touching).
+                    let inside = (-1..=1).any(|dj| {
+                        (-1..=1).any(|di| {
+                            placed.get(&((x.floor() as i64) + di, (z.floor() as i64) + dj)).is_some_and(|v| {
+                                v.iter().any(|s| {
+                                    let (dx, dz) = (s.x - x, s.z - z);
+                                    let lim = 0.85 * (s.radius + radius);
+                                    dx * dx + dz * dz < lim * lim
+                                })
+                            })
+                        })
+                    }) || self.near_big(&placed, x, z, radius);
+                    if inside {
+                        continue;
+                    }
+                    let lh = det::mix(hh ^ 0x4c49);
+                    let layer = self.stone_layer(nd.layer, nd.alluvium, lh);
+                    fresh.push(Stone { x, z, radius, layer });
                 }
-                let g = self.grain(x, z);
-                if g.cover <= 0.0 {
-                    continue;
+            }
+            for st in fresh {
+                if st.x >= x0 && st.x < x1 && st.z >= z0 && st.z < z1 {
+                    out.push(st);
                 }
-                let u = det::unit(det::mix(hh ^ 0x9e37));
-                let radius = 0.5 * g.d50_m * (0.35 + 1.3 * u * u);
-                if radius < 0.03 {
-                    continue;
-                }
-                let chance = (g.cover * C * C / (core::f64::consts::PI * radius * radius)).min(1.0);
-                if det::unit(det::mix(hh ^ 0x7f4a)) < chance {
-                    out.push(Stone { x, z, radius });
-                }
+                placed.entry((st.x.floor() as i64, st.z.floor() as i64)).or_default().push(st);
             }
         }
         out
+    }
+
+    /// A stone of radius over 1.4 m reaches past the 3 x 3 buckets the overlap test reads; look
+    /// for those within their own reach.
+    fn near_big(&self, placed: &std::collections::HashMap<(i64, i64), Vec<Stone>>, x: f64, z: f64, r: f64) -> bool {
+        let reach = (2.0 * CLASSES.last().unwrap().1).ceil() as i64;
+        let (ci, cj) = (x.floor() as i64, z.floor() as i64);
+        for dj in -reach..=reach {
+            for di in -reach..=reach {
+                if di.abs() <= 1 && dj.abs() <= 1 {
+                    continue;
+                }
+                if let Some(v) = placed.get(&(ci + di, cj + dj)) {
+                    for s in v {
+                        if s.radius < 1.0 {
+                            continue;
+                        }
+                        let (dx, dz) = (s.x - x, s.z - z);
+                        let lim = 0.85 * (s.radius + r);
+                        if dx * dx + dz * dz < lim * lim {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    /// Patch fields at (x, z), each of about unit spread: one shared by every size (stony
+    /// ground against fine soil) and one of the class's own. Each is part stripes running down
+    /// the slope (from the same jittered lattice the gullies use, so the frame turns with the
+    /// slope without shearing far coordinates) and part plain noise, so a stripe breaks up.
+    fn clast_patches(&self, x: f64, z: f64, down: [f64; 2], patch: f64, tag: u64) -> (f64, f64) {
+        let seed = self.seed;
+        let shared_stripes = gullies(seed, 40, x, z, 7.0, down[0], down[1]).0;
+        let shared_noise = det::fbm3(seed, 0x534f_494c, [x, 0.0, z], 1.0 / 6.0, 3);
+        let own_stripes = gullies(seed, tag, x, z, patch, down[0], down[1]).0;
+        let own_noise = det::fbm3(seed, tag ^ 0x5041_5443, [x, 0.0, z], 1.0 / patch, 2);
+        // Each part has a spread (standard deviation) of about 0.3 (measured over 40,000 points);
+        // scaled to unit spread and summed, each field has unit spread.
+        let unit = |stripes: f64, noise: f64| (stripes / 0.29 + noise / 0.31) * core::f64::consts::FRAC_1_SQRT_2;
+        (unit(shared_stripes, shared_noise), unit(own_stripes, own_noise))
+    }
+
+    /// The bed a stone came from: on rock the bed it lies on, mostly (a few have come down from
+    /// the beds above); on alluvium any bed of the range, the basement among them.
+    fn stone_layer(&self, here: f64, alluvium: f64, h: u64) -> u16 {
+        let beds = self.input.rock.layers.len() + 1;
+        let local = (here.round() as usize).min(beds - 1);
+        let mixed = det::unit(h) < 0.15 + 0.7 * alluvium;
+        let l = if mixed { (det::mix(h) % beds as u64) as usize } else { local };
+        l as u16
     }
 
     /// Bedded rock that stands steep breaks into benches and cliffs along its beds: in depth below

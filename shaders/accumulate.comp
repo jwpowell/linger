@@ -161,7 +161,18 @@ void main() {
             float moving = cam_moved ? 1.0 : 0.0;
             float cap = mix(MAX_SAMPLES, mix(12.0, 4.0, clamp(speed / 6.0, 0.0, 1.0)), moving);
             float k = mix(4.0, 2.0, moving);
-            float lo = m1 - k * sd - 0.05 * m1 - 2.0 * st, hi = m1 + k * sd + 0.05 * m1 + 2.0 * st;
+            // The form view's light is nearly noiseless (an exact sun test and four sky rays), so
+            // its clamp need not open for the history's spread: open, it let stale history through
+            // as ghosts behind stones and ridges (PG-G).
+            float wide = 2.0;
+            if (F.view.x > 3.5) {
+                // Stale history from before the camera stopped decays only as 1/count once it is
+                // still, so whatever the clamp lets through lingers for seconds: shadows of stones
+                // from the last view stayed as dark blotches (PG-G ghosting).
+                wide = moving > 0.5 ? 0.0 : 0.5;
+                k = moving > 0.5 ? 1.25 : 1.5;
+            }
+            float lo = m1 - k * sd - 0.05 * m1 - wide * st, hi = m1 + k * sd + 0.05 * m1 + wide * st;
             vec3 hist = h.rgb;
             if (hy > hi && hy > 0.0) hist *= hi / hy;
             else if (hy < lo && hy > 0.0) hist *= lo / hy;

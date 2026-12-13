@@ -296,6 +296,13 @@ fn lowest_under(seed: u64, x: f64, z: f64, r: f64) -> f64 {
         .fold(crate::nearfield::base_height(seed, x, z), f64::min)
 }
 
+/// A stone's material from the bed it broke from: red-brown beds as sandstone, the rest as grey
+/// rock (the form view shows them as clay of the bed's hue either way).
+fn stone_material(rw: &RegionWorld, layer: u16) -> u32 {
+    let t = rw.field.input.layer(layer as usize).tint;
+    if t[0] - t[2] > 0.15 { MAT_SANDSTONE } else { MAT_GREY }
+}
+
 fn region_stones(seed: u64, rw: &RegionWorld) -> Vec<BaseObject> {
     const R: f64 = 30.0;
     let mut centres = vec![[0.0, 0.0]];
@@ -308,7 +315,29 @@ fn region_stones(seed: u64, rw: &RegionWorld) -> Vec<BaseObject> {
         let (x0, z0) = (rw.origin[0] + c[0], rw.origin[1] + c[1]);
         for st in rw.field.stones(x0 - R, z0 - R, x0 + R, z0 + R) {
             let (dx, dz) = (st.x - x0, st.z - z0);
-            if st.radius < 0.025 || dx * dx + dz * dz > R * R {
+            let d2 = dx * dx + dz * dz;
+            if st.radius < 0.025 || d2 > R * R {
+                continue;
+            }
+            // Gravel thins out with distance (a 4 cm stone is a few pixels at 15 m), cobbles
+            // further out: each stone keeps a hashed threshold, so the edge is a gradient, not a ring.
+            let keep_to = if st.radius < 0.06 {
+                12.0
+            } else if st.radius < 0.12 {
+                22.0
+            } else {
+                R
+            };
+            let hk = linger_planet::det::hash(
+                seed,
+                0x5448_494e,
+                (st.x * 100.0).round() as i64,
+                (st.z * 100.0).round() as i64,
+                0,
+                0,
+            );
+            let reach = keep_to * (0.7 + 0.3 * linger_planet::det::unit(hk));
+            if d2 > reach * reach {
                 continue;
             }
             let key = ((st.x * 100.0).round() as i64, (st.z * 100.0).round() as i64);
@@ -322,7 +351,7 @@ fn region_stones(seed: u64, rw: &RegionWorld) -> Vec<BaseObject> {
                 id: format!("stone-{}-{}", key.0, key.1),
                 kind: Kind::Rock,
                 variant: (h % ROCK_VARIANTS as u64) as u32,
-                material: if (h >> 8).is_multiple_of(3) { MAT_BASALT } else { MAT_SANDSTONE },
+                material: stone_material(rw, st.layer),
                 pos: DVec3::new(x, seat_y(lowest_under(seed, x, z, 0.45 * d)), z),
                 yaw: linger_planet::det::unit(h >> 3) * std::f64::consts::TAU,
                 scale: d,
