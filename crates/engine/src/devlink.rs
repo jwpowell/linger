@@ -70,7 +70,7 @@ pub const METHODS: &[(&str, &str)] = &[
     ("hud.show", "{on?} Show or hide the playtest HUD (headless it is drawn into captures, to check it)"),
     (
         "hud.key",
-        "{key, shift?} Press a playtest key as the player would: BracketLeft/Right, KeyT, KeyH, KeyF (spade), KeyR (rain), Digit1-7",
+        "{key, shift?} Press a playtest key as the player would: BracketLeft/Right, KeyT, KeyH, KeyF (spade), KeyR (rain), KeyG (stream), Digit1-8",
     ),
     ("water.state", "{pos?: [x, z]} Surface water: depth at pos (default the last bite), volumes, wet cells"),
     ("spade.use", "Work the spade where the player looks, as the F key does; replies with the effort or why not"),
