@@ -277,6 +277,25 @@ pub const ROCK_VARIANTS: u32 = 4;
 /// Stones from band C's one rule (W6), around where the player starts and around each suggested
 /// stop: everything 5 cm across and up within 30 m. Plants wait for band D (W7). A stone's id is
 /// its place, so the same stone keeps its name whichever stop placed it.
+/// Where a generated stone's origin sits, given the lowest ground under it: its widest point (the
+/// hull's origin) at that ground, so its lower third is buried. On a slope it rests on its
+/// downhill side. Sunk deeper, the ground would close over its bulge, which the stones'
+/// heightfield cannot hold: it lifted every simulated stone out by centimetres, releasing its
+/// socket, whose slump woke the next stone (PG-G dry run, 2026-12-13: 400 stones, 180k cells).
+pub fn seat_y(lowest_ground: f64) -> f64 {
+    lowest_ground
+}
+
+/// The lowest generated ground at (x, z) and at eight points on a circle of radius r around it.
+fn lowest_under(seed: u64, x: f64, z: f64, r: f64) -> f64 {
+    const H: f64 = std::f64::consts::FRAC_1_SQRT_2;
+    const RING: [(f64, f64); 8] =
+        [(1.0, 0.0), (H, H), (0.0, 1.0), (-H, H), (-1.0, 0.0), (-H, -H), (0.0, -1.0), (H, -H)];
+    RING.iter()
+        .map(|(c, s)| crate::nearfield::base_height(seed, x + r * c, z + r * s))
+        .fold(crate::nearfield::base_height(seed, x, z), f64::min)
+}
+
 fn region_stones(seed: u64, rw: &RegionWorld) -> Vec<BaseObject> {
     const R: f64 = 30.0;
     let mut centres = vec![[0.0, 0.0]];
@@ -304,8 +323,7 @@ fn region_stones(seed: u64, rw: &RegionWorld) -> Vec<BaseObject> {
                 kind: Kind::Rock,
                 variant: (h % ROCK_VARIANTS as u64) as u32,
                 material: if (h >> 8).is_multiple_of(3) { MAT_BASALT } else { MAT_SANDSTONE },
-                // A fifth sunk, as the wash's stones sit.
-                pos: DVec3::new(x, crate::nearfield::base_height(seed, x, z) - 0.2 * d, z),
+                pos: DVec3::new(x, seat_y(lowest_under(seed, x, z, 0.45 * d)), z),
                 yaw: linger_planet::det::unit(h >> 3) * std::f64::consts::TAU,
                 scale: d,
             });

@@ -43,8 +43,13 @@ const HAND_SPEED: f64 = 1.5;
 /// The ground heightfield extends this far beyond the bodies (m), and at most this wide.
 const HF_MARGIN_M: f64 = 0.6;
 const HF_MAX_M: f64 = 10.0;
-/// Rock on rock and on sand: sliding friction about 0.6; little bounce off sand or stone.
-const FRICTION: f32 = 0.6;
+/// A stone gathers the scenery around it only while it moves faster than this (m/s, rad/s).
+const GATHER_SPEED: f32 = 0.05;
+const GATHER_SPIN: f32 = 0.5;
+/// Angular rock on rock and gravel: friction about 0.85 at low normal stress (Byerlee 1978), so a
+/// stone rests up to about 40°; little bounce off sand or stone. At 0.6 every stone woken on a
+/// generated range slope crept off its seat (PG-G dry run, 2026-12-13).
+const FRICTION: f32 = 0.85;
 const RESTITUTION: f32 = 0.1;
 
 /// Bulk density of a stone by its material (kg/m³).
@@ -72,10 +77,9 @@ fn dq(q: RQ) -> DQuat {
 struct Body {
     handle: RigidBodyHandle,
     collider: ColliderHandle,
-    /// Where it joined, and the socket it cut there.
-    start: DVec3,
-    socket: Vec<Cell>,
-    left_socket: bool,
+    /// The socket cells it still props, each with the ground's height before the cut: a cell is
+    /// released (its walls may fail) once no part of the stone is left in its hole.
+    socket: Vec<(Cell, f32)>,
     mass: f32,
 }
 
@@ -110,6 +114,20 @@ pub struct Stones {
     ticks: u64,
     pub promoted: u64,
     pub demoted: u64,
+    /// Socket cells cut, and socket cells released (the stone moved off them).
+    pub socket_cut: u64,
+    pub socket_released: u64,
+}
+
+/// Whether any of a stone is still in a socket cell's hole: on the vertical through the cell's
+/// centre between the floor (`floor`, from a little below) and the ground's height before the
+/// cut (`top`). While it is, the hole's walls lean on it.
+fn in_hole(shape: &dyn Shape, pose: &Pose, origin: DVec3, cell: Cell, floor: f32, top: f32) -> bool {
+    let x = (cell.0 as f64 + 0.5) * CELL - origin.x;
+    let z = (cell.1 as f64 + 0.5) * CELL - origin.z;
+    let from = (floor as f64 - origin.y - 0.02) as f32;
+    let ray = Ray::new(RV::new(x as f32, from, z as f32), RV::new(0.0, 1.0, 0.0));
+    shape.cast_ray(pose, &ray, (top - floor).max(0.0) + 0.02, true).is_some()
 }
 
 impl Stones {
@@ -128,6 +146,8 @@ impl Stones {
             own: BTreeSet::new(),
             ticks: 0,
             promoted: 0,
+            socket_cut: 0,
+            socket_released: 0,
             demoted: 0,
         }
     }
@@ -180,7 +200,8 @@ impl Stones {
         self.shape(o).mass_properties(density(o.material)).mass()
     }
 
-    /// Bring a rock into the rigid-body world (promotion), awake or asleep. Cuts its socket.
+    /// Bring a rock into the rigid-body world (promotion). Cuts its socket. A new body always
+    /// starts awake (it sleeps once at rest); `awake` also wakes one already simulated.
     pub fn promote<B: Base>(&mut self, id: &str, o: &Object, awake: bool, ground: &mut Ground<B>) {
         if o.kind != Kind::Rock {
             return;
@@ -199,19 +220,22 @@ impl Stones {
         let pose = self.pose(o.pos, o.rotation());
         let mass = shape.mass_properties(density(o.material)).mass();
         let socket = self.carve_socket(&*shape, &pose, ground);
-        let body = RigidBodyBuilder::dynamic().pose(pose).sleeping(!awake).build();
+        // Always inserted awake: one inserted asleep and woken later (by a neighbour or a field
+        // rebuild) fell through the field for several steps before its contacts formed (traced,
+        // 2026-12-13). At rest in its socket it falls asleep again within a few steps.
+        let body = RigidBodyBuilder::dynamic().pose(pose).build();
         let collider = ColliderBuilder::new(shape)
             .density(density(o.material))
             .friction(FRICTION)
             .restitution(RESTITUTION)
             .build();
         let (handle, collider) = self.world.insert(body, collider);
-        self.bodies.insert(id.to_string(), Body { handle, collider, start: o.pos, socket, left_socket: false, mass });
+        self.bodies.insert(id.to_string(), Body { handle, collider, socket, mass });
         self.promoted += 1;
     }
 
     /// Cut the stone's socket: every cell under it whose ground stands above the stone's underside.
-    fn carve_socket<B: Base>(&mut self, shape: &dyn Shape, pose: &Pose, ground: &mut Ground<B>) -> Vec<Cell> {
+    fn carve_socket<B: Base>(&mut self, shape: &dyn Shape, pose: &Pose, ground: &mut Ground<B>) -> Vec<(Cell, f32)> {
         let aabb = shape.compute_aabb(pose);
         let (lo, hi) = (dv(aabb.mins) + self.origin, dv(aabb.maxs) + self.origin);
         let c0 = Ground::<B>::cell_at(lo.x, lo.z);
@@ -227,13 +251,21 @@ impl Stones {
                 let ray = Ray::new(RV::new(x as f32, below, z as f32), up);
                 if let Some(t) = shape.cast_ray(pose, &ray, span, true) {
                     let h = (self.origin.y + (below + t) as f64) as f32;
+                    let top = ground.height((i, j));
                     if ground.carve((i, j), h) {
-                        out.push((i, j));
+                        out.push(((i, j), top));
                         self.own.insert((i, j));
                     }
                 }
             }
         }
+        // The heightfield must take the socket too: ground_changed skips the stone's own cells,
+        // so without this a stone joining under an existing field sat inside uncut ground and
+        // was pushed out of it, centimetres, as if it had left its seat (PG-G dry run, 2026-12-13).
+        if !out.is_empty() {
+            self.field_stale = true;
+        }
+        self.socket_cut += out.len() as u64;
         out
     }
 
@@ -280,7 +312,15 @@ impl Stones {
                 self.world.bodies[b.handle].wake_up(true);
             }
         }
-        // Scenery rocks whose footprint the change reached are undermined.
+        // Scenery rocks are undermined only where the change took ground from under them: sand a
+        // slump or a footprint's rim lays against a stone does not move it (PG-G dry run: every
+        // rim woke the stones beside it, which slid on the range's slopes and slumped their
+        // sockets, and the chain ran on).
+        let lost: BTreeSet<Cell> = cells.iter().copied().filter(|c| ground.lowered(*c)).collect();
+        let under = |x0: f64, z0: f64, x1: f64, z1: f64| {
+            let (a, b) = (Ground::<B>::cell_at(x0, z0), Ground::<B>::cell_at(x1, z1));
+            (a.1..=b.1).any(|j| (a.0..=b.0).any(|i| lost.contains(&(i, j))))
+        };
         let (x0, z0) = (lo.0 as f64 * CELL, lo.1 as f64 * CELL);
         let (x1, z1) = ((hi.0 + 1) as f64 * CELL, (hi.1 + 1) as f64 * CELL);
         let hit: Vec<(String, Object)> = objects
@@ -289,11 +329,13 @@ impl Stones {
                 let r = 0.5 * o.scale;
                 o.kind == Kind::Rock
                     && !self.bodies.contains_key(*id)
+                    && ground.in_focus(Ground::<B>::cell_at(o.pos.x, o.pos.z))
                     && o.pos.x + r >= x0
                     && o.pos.x - r <= x1
                     && o.pos.z + r >= z0
                     && o.pos.z - r <= z1
                     && over(o.pos.x - r, o.pos.z - r, o.pos.x + r, o.pos.z + r)
+                    && under(o.pos.x - r, o.pos.z - r, o.pos.x + r, o.pos.z + r)
             })
             .map(|(id, o)| (id.clone(), o.clone()))
             .collect();
@@ -307,7 +349,13 @@ impl Stones {
         let moving: Vec<(DVec3, f64)> = self
             .bodies
             .values()
-            .filter(|b| !self.world.bodies[b.handle].is_sleeping())
+            // Moving, not merely awake: a stone settling into its seat at millimetres a second
+            // meets nothing, and gathering for it made each newcomer gather its neighbours, a
+            // flood over a whole stony fan (PG-G dry run, 2026-12-13: 500 stones).
+            .filter(|b| {
+                let rb = &self.world.bodies[b.handle];
+                !rb.is_sleeping() && (rb.linvel().length() > GATHER_SPEED || rb.angvel().length() > GATHER_SPIN)
+            })
             .map(|b| {
                 let c = &self.world.colliders[b.collider];
                 let aabb = c.compute_aabb();
@@ -324,6 +372,8 @@ impl Stones {
             .filter(|(id, o)| {
                 o.kind == Kind::Rock
                     && !self.bodies.contains_key(*id)
+                    // I7: stones come to life only where the ground moves (the player's square).
+                    && ground.in_focus(Ground::<B>::cell_at(o.pos.x, o.pos.z))
                     && moving.iter().any(|(c, r)| o.pos.distance(*c) < r + 0.6 * o.scale)
             })
             .map(|(id, o)| (id.clone(), o.clone()))
@@ -424,15 +474,28 @@ impl Stones {
         self.world.step();
         let mut moved = Vec::new();
         let mut stir = Vec::new();
+        let origin = self.origin;
         for (id, b) in self.bodies.iter_mut() {
             let rb = &self.world.bodies[b.handle];
             if rb.is_sleeping() {
                 continue;
             }
-            let p = dv(rb.translation()) + self.origin;
-            if !b.left_socket && p.distance(b.start) > 0.02 {
-                b.left_socket = true;
-                stir.extend(b.socket.iter().copied());
+            let p = dv(rb.translation()) + origin;
+            // Socket cells the stone has moved off are released, one by one; those it still rests
+            // over stay propped. Releasing the whole socket once a stone moved a little let every
+            // stone settling a few centimetres into the simulation slump its socket and wake the
+            // next (PG-G dry run, 2026-12-13: 400 stones, 180k cells).
+            if !b.socket.is_empty() && self.ticks.is_multiple_of(6) {
+                let c = &self.world.colliders[b.collider];
+                let before = b.socket.len();
+                b.socket.retain(|&(cell, top)| {
+                    let still = in_hole(c.shape(), c.position(), origin, cell, ground.height(cell), top);
+                    if !still {
+                        stir.push(cell);
+                    }
+                    still
+                });
+                self.socket_released += (before - b.socket.len()) as u64;
             }
             moved.push((id.clone(), p, dq(*rb.rotation())));
         }
@@ -611,6 +674,28 @@ mod tests {
             let pose = Pose::from_parts(rv(o.pos), rq(o.rotation()));
             s.compute_aabb(&pose).mins.y as f64
         }
+    }
+
+    #[test]
+    fn a_seated_stone_woken_stays_in_its_seat() {
+        // Generated stones seated as the generator seats them, woken (undermined nearby) or
+        // gathered asleep beside a moving one, settle a few centimetres into the simulation and
+        // must keep propping their sockets: in the PG-G dry run each such settle released a whole
+        // socket, whose slump woke the next stone (2026-12-13: 400 stones, 180k cells).
+        let d = 0.3;
+        let seated = |x: f64| rock([x, worldgen::seat_y(0.0), 0.0], d, worldgen::MAT_BASALT);
+        let mut w = World::new(&[("a", seated(0.0)), ("b", seated(0.6))]);
+        w.wake("a");
+        w.stones.tick(DVec3::new(0.0, 1.65, 1.0), DVec3::new(0.0, 0.0, -1.0), &w.objects, &mut w.ground);
+        let o = w.objects["b"].clone();
+        w.stones.promote("b", &o, false, &mut w.ground);
+        let t = w.run(10.0);
+        let (cut, released) = (w.stones.socket_cut, w.stones.socket_released);
+        let slumped = w.ground.touched().count() as u64 - cut;
+        eprintln!("back to scenery after {t:.2} s; {released} of {cut} socket cells released, {slumped} cells slumped");
+        assert!(t < 5.0, "still moving after {t} s");
+        assert!(released * 10 < cut, "{released} of {cut} socket cells released");
+        assert!(slumped * 10 < cut, "{slumped} cells slumped beyond {cut} socket cells");
     }
 
     #[test]
