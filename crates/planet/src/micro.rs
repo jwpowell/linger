@@ -174,7 +174,17 @@ impl Micro {
                     let q = m / r;
                     let (tx, tz) = (det::unit(det::mix(h ^ 8)) - 0.5, det::unit(det::mix(h ^ 9)) - 0.5);
                     let tilt = 0.5 * (l1 * tx + l2 * tz) / r;
-                    let top = r * p.flat * ((((1.0 - q) * 3.0).min(1.0) + tilt).max(0.0) - 0.25);
+                    // The shoulder is a soft knee, not a crease: a hard crease reads as flat-shaded
+                    // facets and shimmers as the light moves (verify, dusk shimmer 0.0205).
+                    let s = (1.0 - q) * 3.0;
+                    let knee = if s <= 0.5 {
+                        s
+                    } else if s >= 1.5 {
+                        1.0
+                    } else {
+                        s - (s - 0.5) * (s - 0.5) * 0.5
+                    };
+                    let top = r * p.flat * ((knee + tilt).max(0.0) - 0.25);
                     if top > best.dh {
                         best = MicroSample { dh: top, clast: true, clast_id: h | 1, edge: m - r };
                     }

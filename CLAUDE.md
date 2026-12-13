@@ -69,9 +69,10 @@ These come from the architecture spec. Cite the id in a code comment where a rul
 - Checkpoints are status, never a stop (Jeremy's rule). Post a checkpoint or answer a side question, then keep
   working in the same turn. Only stop for the playtest itself or for something only Jeremy can do. While a long
   check runs (verify), do work that doesn't touch the binary or shaders it is using.
-- Verify cadence (Jeremy, 2026-12-13): while iterating on a look, run only `scripts/check.sh` plus the probe being tuned.
-  Run `scripts/verify.py --quick` before a merge that touches frame cost (tiles, uploads, density); run the full
-  verify in the background, never as a blocking step: before calling a playtest and at milestone boundaries.
+- Verify cadence (Jeremy, 2026-12-13): verify never blocks work. While iterating, run `scripts/check.sh` plus the
+  probe being tuned. Run the full verify only in the background against a snapshot of a commit (a git worktree under
+  `.verify/`, gitignored), and only while nothing else of mine uses the GPU, so it never skews probes or timings.
+  At a large stopping point, close out with one final full run, then push.
 - Check visual changes yourself through the live link (frames, probes, timings) before asking Jeremy to look.
   Jeremy wants a few large playtests, not many small checks.
 - Write the decision record in `docs/decisions/NNNN-title.md` when you choose between real alternatives.

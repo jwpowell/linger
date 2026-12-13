@@ -9,8 +9,11 @@ const float R_GROUND = 6371.0;
 const float R_TOP = 6471.0;
 const vec3 RAY_S = vec3(5.802, 13.558, 33.1) * 1e-3;  // Rayleigh scattering at sea level (1/km)
 const float RAY_H = 8.0;
-const float MIE_S = 3.996e-3;
-const float MIE_E = 4.440e-3;
+// Desert aerosol, not Hillaire's near-clean default (AOD 0.005). A 500 nm optical depth of 0.08
+// over a 1.2 km scale height sits in the measured 0.03-0.12 monthly range for the Sonoran desert
+// (AERONET, Tombstone AZ); single-scattering albedo 0.9 for dust. Decision 0013.
+const float MIE_S = 0.060;
+const float MIE_E = 0.0667;
 const float MIE_H = 1.2;
 const float MIE_G = 0.8;
 const vec3 OZONE_A = vec3(0.650, 1.881, 0.085) * 1e-3;

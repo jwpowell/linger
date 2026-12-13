@@ -114,7 +114,7 @@ fn clast_kind(surface: Surface, id: u64) -> (u32, [f32; 3]) {
     // Read off o41 (docs/references): mostly dark grey varnished stones, a few lighter greys and
     // only a scatter of brown and pink.
     const PAVEMENT: &[(f64, u32, [f32; 3])] = &[
-        (0.50, MAT_VARNISHED, [0.06, 0.06, 0.065]),
+        (0.50, MAT_VARNISHED, [0.05, 0.048, 0.047]),
         (0.25, MAT_BASALT, [0.11, 0.11, 0.115]),
         (0.12, MAT_BASALT, [0.17, 0.17, 0.17]),
         (0.05, MAT_VARNISHED, [0.13, 0.11, 0.095]),

@@ -153,5 +153,8 @@ vec3 eye_map(vec3 L, vec3 dir, ivec2 px, bool noise) {
     // Hunt effect: restore the colourfulness the scene's luminance gives, at constant luminance.
     float y = dot(seen, LUMA);
     seen = max(vec3(y) + hunt_gain(eye.adapted, white * MID_GREY) * (seen - vec3(y)), vec3(0.0));
-    return aces(seen * gain / white * exp2(F.view.y));
+    vec3 x = seen * gain / white * exp2(F.view.y);
+    float yx = max(dot(x, LUMA), 1e-9);
+    vec3 hp = x * (aces(vec3(yx)).x / yx);
+    return mix(hp, aces(x), smoothstep(0.2, 1.0, yx));
 }
