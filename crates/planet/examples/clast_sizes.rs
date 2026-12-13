@@ -3,7 +3,7 @@ use linger_planet::micro::Micro;
 use linger_planet::wash::Surface;
 use std::collections::HashMap;
 fn main() {
-    let m = Micro { seed: 1, toward: [0.94, 0.34], max_grain_m: 0.37 };
+    let m = Micro::plain(1, [0.94, 0.34], 0.37, [0.0, 1.0]);
     let mut area: HashMap<u64, usize> = HashMap::new();
     let n = 1500;
     let mut cover = 0;

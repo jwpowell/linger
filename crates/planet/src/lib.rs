@@ -25,7 +25,7 @@ pub use wash::Wash;
 
 /// Pinned for the life of a save. Bump it whenever generated content changes, and update the
 /// pinned hashes in the same commit.
-pub const GENERATOR_VERSION: u32 = 7;
+pub const GENERATOR_VERSION: u32 = 8;
 
 pub struct Planet {
     pub seed: u64,
@@ -173,7 +173,7 @@ impl Planet {
         let w = self.wash(257, 0.5).1;
         m.insert("wash_128m".into(), w.hash());
         // Micro-relief of every surface on a 64 x 64 grid at 7 mm (R2).
-        let micro = micro::Micro { seed: self.seed, toward: [0.6, -0.8], max_grain_m: w.flow.max_grain_m };
+        let micro = micro::Micro::new(self.seed, [0.6, -0.8], &w.flow, &w.placements);
         let mut h = det::Hasher::default();
         for s in [wash::Surface::Pavement, wash::Surface::BedSand, wash::Surface::BarGravel, wash::Surface::Bank] {
             for j in 0..64 {

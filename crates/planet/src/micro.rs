@@ -12,7 +12,10 @@ const T_RIPPLE_FADE: u64 = 0x5249_5046;
 const T_CLAST: u64 = 0x434c_4153;
 const T_FINE: u64 = 0x4649_4e45;
 const T_SILT: u64 = 0x5349_4c54;
-const T_PATCH: u64 = 0x5041_5443;
+const T_SWALE: u64 = 0x5357_414c;
+const T_THREAD: u64 = 0x5448_5244;
+const T_SCAR: u64 = 0x5343_4152;
+const T_STREAK: u64 = 0x5354_524b;
 
 /// What the micro-relief puts at a point.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -35,6 +38,32 @@ pub struct Micro {
     pub toward: [f64; 2],
     /// Largest clast the bankfull flood can move (m), from the wash's Shields estimate.
     pub max_grain_m: f64,
+    /// Unit vector down the fan, the way sheetflow and floods run, in (x, z).
+    pub downslope: [f64; 2],
+    /// Living shrubs (x, z, canopy radius m), bucketed on a SHRUB_CELL grid for lookup.
+    shrubs: std::collections::HashMap<(i64, i64), Vec<[f64; 3]>>,
+    /// Cover read on the OPEN_LATTICE, remembered: neighbouring samples ask for the same points.
+    cache: std::cell::RefCell<Vec<(i64, i64, u8, Open)>>,
+}
+
+/// The cover is read at the lattice point nearest a clast's cell centre (m). It changes over
+/// tens of centimetres, so a 5 cm lattice loses nothing visible and lets a tile reuse each read.
+const OPEN_LATTICE: f64 = 0.05;
+const CACHE_SLOTS: usize = 1 << 13;
+
+/// Bucket size for the shrub lookup (m): larger than the widest coppice mound.
+const SHRUB_CELL: f64 = 4.0;
+
+/// Where the stone cover thins, and why, at one point. Each is 0 to 1.
+#[derive(Clone, Copy, Default)]
+struct Open {
+    /// No stones: under a shrub's coppice mound or in the bare scar a dead shrub left; partly
+    /// buried in a sand streak on a bar.
+    bare: f64,
+    /// Coarse stones only are missing: the silt threads sheetflow cuts across a swale.
+    thread: f64,
+    /// In a swale of the fan's relict bar-and-swale relief: fewer large stones, more small ones.
+    swale: f64,
 }
 
 fn smoothstep(a: f64, b: f64, x: f64) -> f64 {
@@ -53,11 +82,6 @@ struct Pack {
     tag: u64,
 }
 
-/// How much the share of empty cells swings from patch to patch (about 1.5 m across): bare silt
-/// openings and denser stony bands, as both the pavement and the wash photos show, instead of an
-/// even mix everywhere.
-const PATCHINESS: f64 = 0.15;
-
 /// Unit normals of a regular hexagon; each clast turns and bends them into its own outline.
 const HEX: [[f64; 2]; 6] = [
     [1.0, 0.0],
@@ -69,6 +93,129 @@ const HEX: [[f64; 2]; 6] = [
 ];
 
 impl Micro {
+    /// A generator with the site's flood direction and its living shrubs.
+    pub fn new(seed: u64, toward: [f64; 2], flow: &crate::wash::Flow, placements: &[crate::wash::Placement]) -> Micro {
+        let mut m = Micro::plain(seed, toward, flow.max_grain_m, flow.downslope);
+        for p in placements.iter().filter(|p| p.item == crate::wash::Item::Shrub) {
+            // Creosote and bursage canopies are a little wider than the shrub is tall.
+            let r = 0.6 * p.size;
+            let key = ((p.pos[0] / SHRUB_CELL).floor() as i64, (p.pos[2] / SHRUB_CELL).floor() as i64);
+            m.shrubs.entry(key).or_default().push([p.pos[0], p.pos[2], r]);
+        }
+        m
+    }
+
+    /// A generator with no shrubs.
+    pub fn plain(seed: u64, toward: [f64; 2], max_grain_m: f64, downslope: [f64; 2]) -> Micro {
+        let cache = std::cell::RefCell::new(vec![(i64::MIN, 0, 0, Open::default()); CACHE_SLOTS]);
+        Micro { seed, toward, max_grain_m, downslope, shrubs: Default::default(), cache }
+    }
+
+    /// Why the stone cover thins at (x, z). Every term is a process, not a noise patch (PG1:
+    /// "a perlin noise look in terms of distribution"):
+    /// - Pavement on an old fan keeps a subdued relict bar-and-swale relief, stony bars and
+    ///   finer, silty swales elongated down the fan, metres long and one to two metres wide.
+    /// - Sheetflow in the swales cuts narrow silt threads that wander downslope.
+    /// - Shrubs stand on coppice mounds of trapped sand and silt that bury the stones; a dead
+    ///   shrub leaves a round bare scar of vesicular silt that the pavement is slow to close.
+    /// - On bars, floods leave sand streaks running downstream between gravel lobes.
+    fn open(&self, surface: Surface, x: f64, z: f64) -> Open {
+        let [dx, dz] = self.downslope;
+        let (along, across) = (x * dx + z * dz, -x * dz + z * dx);
+        let mut o = Open::default();
+        match surface {
+            Surface::Pavement => {
+                let sw = det::fbm3(self.seed, T_SWALE, [across * 0.6, along * 0.08, 0.0], 1.0, 2);
+                o.swale = smoothstep(-0.1, 0.3, sw);
+                let th = det::fbm3(self.seed, T_THREAD, [across * 3.0, along * 0.5, 0.0], 1.0, 2).abs();
+                o.thread = (1.0 - smoothstep(0.025, 0.06, th)) * o.swale;
+                // Scars of dead shrubs: about one site in four of a 3.5 m grid, 0.6 to 1.4 m across
+                // the long way, stretched a little down the fan by the wash of sheetflow.
+                const G: f64 = 3.5;
+                let (gi, gj) = ((x / G).floor() as i64, (z / G).floor() as i64);
+                for j in -1..=1 {
+                    for i in -1..=1 {
+                        let h = det::hash(self.seed, T_SCAR, gi + i, gj + j, 0, 0);
+                        if det::unit(h) > 0.25 {
+                            continue;
+                        }
+                        let cx = ((gi + i) as f64 + det::unit(det::mix(h ^ 1))) * G;
+                        let cz = ((gj + j) as f64 + det::unit(det::mix(h ^ 2))) * G;
+                        let r = 0.3 + 0.4 * det::unit(det::mix(h ^ 3));
+                        let (ex, ez) = (x - cx, z - cz);
+                        let (a, c) = ((ex * dx + ez * dz) / 1.4, -ex * dz + ez * dx);
+                        let d = (a * a + c * c).sqrt() / r;
+                        o.bare = o.bare.max(1.0 - smoothstep(0.8, 1.0, d));
+                    }
+                }
+            }
+            Surface::BarGravel => {
+                let st = det::fbm3(self.seed, T_STREAK, [across * 2.0, along * 0.3, 0.0], 1.0, 2);
+                // Sand settles over clasts of every size there, leaving some of the larger ones.
+                o.bare = 0.75 * smoothstep(0.15, 0.45, st);
+            }
+            _ => {}
+        }
+        // Coppice mounds: trapped fines bury the stones out to about 1.5 canopy radii (and rise a
+        // few centimetres under the shrub: see `mound`).
+        let (bi, bj) = ((x / SHRUB_CELL).floor() as i64, (z / SHRUB_CELL).floor() as i64);
+        for j in -1..=1 {
+            for i in -1..=1 {
+                for &[sx, sz, r] in self.shrubs.get(&(bi + i, bj + j)).map(Vec::as_slice).unwrap_or(&[]) {
+                    let rm = 1.5 * r;
+                    let (ex, ez) = (x - sx, z - sz);
+                    let d2 = (ex * ex + ez * ez) / (rm * rm);
+                    if d2 < 1.0 {
+                        o.bare = o.bare.max(1.0 - smoothstep(0.6, 1.0, d2.sqrt()));
+                    }
+                }
+            }
+        }
+        o
+    }
+
+    /// `open` at the lattice point nearest (x, z), from the cache when it is there.
+    fn open_at(&self, surface: Surface, x: f64, z: f64) -> Open {
+        let (i, j) = ((x / OPEN_LATTICE).round() as i64, (z / OPEN_LATTICE).round() as i64);
+        let slot = (det::mix((i as u64) ^ ((j as u64) << 32) ^ ((j as u64) >> 32)) as usize) & (CACHE_SLOTS - 1);
+        let tag = surface as u8;
+        if let Some(&(ci, cj, cs, o)) = self.cache.borrow().get(slot)
+            && (ci, cj, cs) == (i, j, tag)
+        {
+            return o;
+        }
+        let o = self.open(surface, i as f64 * OPEN_LATTICE, j as f64 * OPEN_LATTICE);
+        self.cache.borrow_mut()[slot] = (i, j, tag, o);
+        o
+    }
+
+    /// Height of the coppice mounds at (x, z) (m), read exactly so the ground stays smooth.
+    fn mound(&self, x: f64, z: f64) -> f64 {
+        let mut m: f64 = 0.0;
+        let (bi, bj) = ((x / SHRUB_CELL).floor() as i64, (z / SHRUB_CELL).floor() as i64);
+        for j in -1..=1 {
+            for i in -1..=1 {
+                for &[sx, sz, r] in self.shrubs.get(&(bi + i, bj + j)).map(Vec::as_slice).unwrap_or(&[]) {
+                    let rm = 1.5 * r;
+                    let d2 = ((x - sx) * (x - sx) + (z - sz) * (z - sz)) / (rm * rm);
+                    if d2 < 1.0 {
+                        m = m.max(0.12 * r * (1.0 - d2) * (1.0 - d2));
+                    }
+                }
+            }
+        }
+        m
+    }
+
+    /// The share of a pack's cells left empty where the cover is open as `o` says. Coarse stones
+    /// go first; the finest clasts fill swales, and only a scar or mound clears them.
+    fn empty(p: &Pack, o: &Open) -> f64 {
+        let coarse = smoothstep(0.02, 0.08, p.cell);
+        let mut e = p.empty + (0.3 * coarse - 0.15 * (1.0 - coarse)) * o.swale;
+        e += (1.0 - e) * o.thread * coarse;
+        e + (1.0 - e) * o.bare * (0.9 + 0.1 * coarse)
+    }
+
     pub fn sample(&self, surface: Surface, x: f64, z: f64) -> MicroSample {
         match surface {
             Surface::BedSand => MicroSample { dh: self.ripples(x, z), clast: false, clast_id: 0, edge: 1.0 },
@@ -77,6 +224,7 @@ impl Micro {
                 // with sand showing between (the bar-gravel photos in docs/references).
                 let coarse = (self.max_grain_m * 0.3).clamp(0.03, 0.15);
                 self.clasts(
+                    Surface::BarGravel,
                     x,
                     z,
                     &[
@@ -91,6 +239,7 @@ impl Micro {
                 // them (o41, o42 in docs/references). A long-tailed size spread: rare flat slabs up
                 // to about 15 cm, a scatter of 5 to 8 cm stones, most 1 to 3 cm, about half cover.
                 self.clasts(
+                    Surface::Pavement,
                     x,
                     z,
                     &[
@@ -106,6 +255,20 @@ impl Micro {
                 MicroSample { dh: 0.003 * n, clast: false, clast_id: 0, edge: 1.0 }
             }
         }
+    }
+
+    /// Whether (x, z) lies inside a clast of pack `p` (by its round reach, not its outline).
+    fn in_lee(&self, surface: Surface, p: &Pack, x: f64, z: f64) -> bool {
+        let (ci, cj) = ((x / p.cell).floor() as i64, (z / p.cell).floor() as i64);
+        let h = det::hash(self.seed, p.tag, ci, cj, 0, 0);
+        let (ccx, ccz) = ((ci as f64 + 0.5) * p.cell, (cj as f64 + 0.5) * p.cell);
+        if det::unit(det::mix(h ^ 7)) < Self::empty(p, &self.open_at(surface, ccx, ccz)) {
+            return false;
+        }
+        let px = (ci as f64 + 0.2 + 0.6 * det::unit(h)) * p.cell;
+        let pz = (cj as f64 + 0.2 + 0.6 * det::unit(det::mix(h ^ 1))) * p.cell;
+        let r = p.cell * p.fill * (0.55 + 0.45 * det::unit(det::mix(h ^ 2)));
+        (x - px) * (x - px) + (z - pz) * (z - pz) < r * r
     }
 
     /// Impact ripples. Wavelength near 8.5 cm (set by the saltation hop length), height index about
@@ -128,8 +291,11 @@ impl Micro {
     /// Packed clasts from several populations, the highest surface winning. Each clast is an
     /// angular outline (a hexagon turned, bent and stretched its own way) whose faces rise steeply
     /// to a tilted top, set into the matrix by a quarter of its height, so its facets catch the light.
-    fn clasts(&self, x: f64, z: f64, packs: &[Pack]) -> MicroSample {
-        let mut best = MicroSample { dh: 0.0, clast: false, clast_id: 0, edge: 1.0 };
+    fn clasts(&self, surface: Surface, x: f64, z: f64, packs: &[Pack]) -> MicroSample {
+        let mound = self.mound(x, z);
+        let bar = surface == Surface::BarGravel;
+        let [fx, fz] = self.downslope;
+        let mut best = MicroSample { dh: mound, clast: false, clast_id: 0, edge: 1.0 };
         // Outside every clast: how far to the nearest one's outline.
         let mut gap: f64 = 1.0;
         for p in packs {
@@ -137,10 +303,23 @@ impl Micro {
             for j in -1..=1 {
                 for i in -1..=1 {
                     let h = det::hash(self.seed, p.tag, cx + i, cz + j, 0, 0);
-                    // Patchiness, read at the cell's centre so a clast is wholly there or not.
+                    // Cover, read at the cell's centre so a clast is wholly there or not.
                     let (ccx, ccz) = (((cx + i) as f64 + 0.5) * p.cell, ((cz + j) as f64 + 0.5) * p.cell);
-                    let patch = det::value3(self.seed, T_PATCH, [ccx * 0.7, ccz * 0.7, 0.0]);
-                    if det::unit(det::mix(h ^ 7)) < p.empty + PATCHINESS * patch {
+                    let o = self.open_at(surface, ccx, ccz);
+                    if det::unit(det::mix(h ^ 7)) < Self::empty(p, &o) {
+                        continue;
+                    }
+                    // A sand shadow: the flow drops sand in the lee of a large clast, so smaller
+                    // ones are buried just downstream of it.
+                    if bar
+                        && !std::ptr::eq(p, &packs[0])
+                        && self.in_lee(
+                            surface,
+                            &packs[0],
+                            ccx - fx * 0.6 * packs[0].cell,
+                            ccz - fz * 0.6 * packs[0].cell,
+                        )
+                    {
                         continue;
                     }
                     let px = ((cx + i) as f64 + 0.2 + 0.6 * det::unit(h)) * p.cell;
@@ -148,6 +327,8 @@ impl Micro {
                     let r = p.cell * p.fill * (0.55 + 0.45 * det::unit(det::mix(h ^ 2)));
                     // Long axis direction (a, b) and elongation.
                     let (ua, ub) = (det::unit(det::mix(h ^ 3)) * 2.0 - 1.0, det::unit(det::mix(h ^ 5)) * 2.0 - 1.0);
+                    // Imbrication: floods roll bar clasts until the long axis lies across the flow.
+                    let (ua, ub) = if bar { (-fz + 0.6 * ua, fx + 0.6 * ub) } else { (ua, ub) };
                     let len = (ua * ua + ub * ub).sqrt().max(1e-6);
                     let (a, b) = (ua / len, ub / len);
                     let e = 1.0 + 0.6 * det::unit(det::mix(h ^ 4));
@@ -177,9 +358,12 @@ impl Micro {
                     // round 5); a crease shimmers (verify, dusk 0.0205). A small tilt stays.
                     let q = m / r;
                     let (tx, tz) = (det::unit(det::mix(h ^ 8)) - 0.5, det::unit(det::mix(h ^ 9)) - 0.5);
+                    // ...and leans it on its neighbour downstream, so its upstream end dips.
+                    let (tx, tz) =
+                        if bar { (tx + 0.5 * (fx * a + fz * b), tz + 0.5 * (-fx * b + fz * a)) } else { (tx, tz) };
                     let tilt = 0.3 * (l1 * tx + l2 * tz) / r;
                     let knee = (1.0 - q * q).max(0.0).sqrt();
-                    let top = r * p.flat * ((knee + tilt).max(0.0) - 0.25);
+                    let top = mound + r * p.flat * ((knee + tilt).max(0.0) - 0.25);
                     if top > best.dh {
                         // Bit 1 marks grit (the sub-centimetre population), which takes its own palette.
                         let grit = if p.cell < 0.02 { 2 } else { 0 };
@@ -200,7 +384,7 @@ mod tests {
     use super::*;
 
     fn m() -> Micro {
-        Micro { seed: 1, toward: [0.94, 0.34], max_grain_m: 0.22 }
+        Micro::plain(1, [0.94, 0.34], 0.22, [0.0, 1.0])
     }
 
     #[test]
@@ -248,5 +432,54 @@ mod tests {
         let b = g.sample(Surface::BarGravel, 1.234, -5.678);
         assert_eq!(a.dh.to_bits(), b.dh.to_bits());
         assert_eq!(a.clast_id, b.clast_id);
+    }
+
+    /// Share of the ground covered by stones at least `min_id_cell` big: samples a w x w square
+    /// at 2 cm and returns a cover grid of 0/1 (coarse stones: not grit, bit 1 of the id clear).
+    fn coarse_cover(g: &Micro, x0: f64, z0: f64, w: f64) -> (usize, Vec<f64>) {
+        let n = (w / 0.02) as usize;
+        let mut v = vec![0.0; n * n];
+        for j in 0..n {
+            for i in 0..n {
+                let s = g.sample(Surface::Pavement, x0 + i as f64 * 0.02, z0 + j as f64 * 0.02);
+                v[j * n + i] = if s.clast && s.clast_id & 2 == 0 { 1.0 } else { 0.0 };
+            }
+        }
+        (n, v)
+    }
+
+    #[test]
+    fn shrubs_stand_on_bare_mounds() {
+        // PG1: stones placed by processes. A shrub's coppice mound buries the pavement.
+        let mut g = m();
+        g.shrubs.entry((0, 0)).or_default().push([2.0, 2.0, 0.5]);
+        let (n, under) = coarse_cover(&g, 1.75, 1.75, 0.5);
+        let (_, away) = coarse_cover(&g, 3.0, 3.0, 0.5);
+        let mean = |v: &[f64]| v.iter().sum::<f64>() / (n * n) as f64;
+        assert!(mean(&under) < 0.02 && mean(&away) > 0.15, "cover under {} away {}", mean(&under), mean(&away));
+        assert!(g.sample(Surface::Pavement, 2.0, 2.0).dh > 0.05, "mound");
+    }
+
+    #[test]
+    fn pavement_cover_runs_down_the_fan() {
+        // Relict bar-and-swale relief and sheetflow threads stretch the stone cover downslope
+        // (+z here): a coarse-stone pattern correlates farther along the fan than across it.
+        // Isotropic noise patches (the PG1 complaint) would give equal correlations.
+        let g = m();
+        let (n, v) = coarse_cover(&g, 0.0, 0.0, 8.0);
+        let mean = v.iter().sum::<f64>() / v.len() as f64;
+        let corr = |di: usize, dj: usize| {
+            let (mut c, mut k) = (0.0, 0.0);
+            for j in 0..n - dj {
+                for i in 0..n - di {
+                    c += (v[j * n + i] - mean) * (v[(j + dj) * n + i + di] - mean);
+                    k += 1.0;
+                }
+            }
+            c / k / (mean * (1.0 - mean))
+        };
+        // Lag 0.6 m: past any single stone.
+        let (along, across) = (corr(0, 30), corr(30, 0));
+        assert!(along > 2.0 * across.max(0.01), "correlation along {along:.3}, across {across:.3}");
     }
 }

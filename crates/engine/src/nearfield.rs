@@ -202,7 +202,7 @@ pub(crate) fn pack_albedo(c: [f32; 3]) -> f32 {
 /// The vertices of tile (tx, tz), relative to its corner (tx·4 m, 0, tz·4 m).
 pub fn tile_vertices(seed: u64, key: Key, n_quads: usize) -> Vec<Vertex> {
     let w = worldgen::world(seed);
-    let micro = Micro { seed, toward: PREVAILING_TOWARD, max_grain_m: w.wash.flow.max_grain_m };
+    let micro = Micro::new(seed, PREVAILING_TOWARD, &w.wash.flow, &w.wash.placements);
     let (x0, z0) = (key.0 as f64 * TILE_M, key.1 as f64 * TILE_M);
     let step = TILE_M / n_quads as f64;
     let n = n_quads + 1;
@@ -261,7 +261,7 @@ pub fn tile_vertices(seed: u64, key: Key, n_quads: usize) -> Vec<Vertex> {
 /// over 2 m x 2 m of each surface.
 pub fn aggregate_albedo(seed: u64) -> [(u32, [f32; 3]); 2] {
     let w = worldgen::world(seed);
-    let micro = Micro { seed, toward: PREVAILING_TOWARD, max_grain_m: w.wash.flow.max_grain_m };
+    let micro = Micro::new(seed, PREVAILING_TOWARD, &w.wash.flow, &w.wash.placements);
     let mean = |surface: Surface, matrix: u32| {
         let mut acc = [0.0f64; 3];
         let n = 200;
