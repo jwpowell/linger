@@ -34,7 +34,8 @@ pub enum MeshKey {
     Ground,
     Rock(u32),
     Cube,
-    Shrub,
+    /// A shrub variant (plants.rs).
+    Shrub(u32),
     Stick,
     /// The far terrain rings around the patch (mesh::far).
     Far,
@@ -409,7 +410,9 @@ impl Renderer {
             meshes.push((MeshKey::Rock(v), mesh::rock(seed, v)));
         }
         meshes.push((MeshKey::Cube, mesh::cube()));
-        meshes.push((MeshKey::Shrub, mesh::shrub(seed)));
+        for v in 0..super::plants::SHRUB_VARIANTS {
+            meshes.push((MeshKey::Shrub(v), super::plants::shrub(seed, v)));
+        }
         meshes.push((MeshKey::Stick, mesh::stick()));
         meshes.push((MeshKey::Far, mesh::far(seed)));
         // Room for the near-field tiles after the fixed meshes; the tiles of a level share one
@@ -1541,7 +1544,7 @@ impl Renderer {
             // Flag 1: the mesh carries a material per vertex (the dressed ground).
             // Bit 0: per-vertex albedo. Bit 1: near-field tile, whose normal w is a clast edge distance.
             let flags = match inst.mesh {
-                MeshKey::Ground | MeshKey::Far => 1,
+                MeshKey::Ground | MeshKey::Far | MeshKey::Shrub(..) => 1,
                 MeshKey::Tile(..) => 3,
                 _ => 0,
             };
@@ -1721,7 +1724,7 @@ pub fn mesh_for(kind: Kind, variant: u32) -> MeshKey {
     match kind {
         Kind::Rock => MeshKey::Rock(variant),
         Kind::Box => MeshKey::Cube,
-        Kind::Plant => MeshKey::Shrub,
+        Kind::Plant => MeshKey::Shrub(variant % super::plants::SHRUB_VARIANTS),
         Kind::Drift => MeshKey::Stick,
     }
 }

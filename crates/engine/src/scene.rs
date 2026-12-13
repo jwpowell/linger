@@ -306,7 +306,11 @@ impl Scene {
                     Kind::Box => worldgen::MAT_GREY,
                     Kind::Drift => worldgen::MAT_DRIFT,
                 });
-                let variant = if kind == Kind::Rock { variant % worldgen::ROCK_VARIANTS } else { 0 };
+                let variant = match kind {
+                    Kind::Rock => variant % worldgen::ROCK_VARIANTS,
+                    Kind::Plant => variant % crate::gfx::plants::SHRUB_VARIANTS,
+                    _ => 0,
+                };
                 self.objects.insert(
                     id,
                     Object { kind, variant, material, pos: DVec3::from(pos), yaw, scale, base: false, rot: None },
@@ -407,7 +411,7 @@ impl Scene {
             .filter(|(id, o)| ok(id, o.pos))
             .map(|(id, o)| {
                 json!({"id": id, "kind": o.kind, "material": worldgen::MATERIALS[o.material as usize].0,
-                       "pos": o.pos.to_array(), "yaw": o.yaw, "scale": o.scale, "base": o.base,
+                       "pos": o.pos.to_array(), "yaw": o.yaw, "scale": o.scale, "variant": o.variant, "base": o.base,
                        "rot": o.rot.map(|r| r.to_array())})
             })
             .collect();

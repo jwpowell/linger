@@ -396,7 +396,7 @@ fn surface_at_by(seed: u64, x: f64, z: f64, base_height: &dyn Fn(f64, f64) -> f6
         let gx = base_height(x + 0.25, z) - base_height(x - 0.25, z);
         let gz = base_height(x, z + 0.25) - base_height(x, z - 0.25);
         // Rise over 0.5 m: 0.3 m is a slope of 0.6, about 31°.
-        let lip = 0.3 + 0.04 * linger_planet::det::value3(seed, 0x4c49_5050, [x * 6.0, z * 6.0, 0.0]);
+        let lip = 0.3 + 0.015 * linger_planet::det::value3(seed, 0x4c49_5050, [x * 3.0, z * 3.0, 0.0]);
         let steep = gx * gx + gz * gz > lip * lip;
         if steep && surface != Surface::Bank {
             surface = Surface::Bank;

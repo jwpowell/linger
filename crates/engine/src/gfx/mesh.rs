@@ -321,25 +321,3 @@ pub fn cube() -> Mesh {
     add_box(&mut m, Mat3::IDENTITY, Vec3::ZERO);
     m
 }
-
-/// A crude shrub: thin stems fanning out from the base. Only a placeholder for S1 plants.
-pub fn shrub(seed: u64) -> Mesh {
-    let mut m = Mesh::default();
-    for i in 0..14 {
-        let h = |k| worldgen::unit(worldgen::hash3(seed, i, k, 99)) as f32;
-        let az = h(1) * std::f32::consts::TAU;
-        let tilt = 0.25 + 0.75 * h(2);
-        let len = 0.45 + 0.5 * h(3);
-        let dir = Vec3::new(az.cos() * tilt.sin(), tilt.cos(), az.sin() * tilt.sin());
-        let up = dir;
-        let side = up.cross(Vec3::Z).normalize_or(Vec3::X);
-        let fwd = side.cross(up);
-        let w = 0.02 + 0.015 * h(4);
-        let xf = Mat3::from_cols(side * w, up * len, fwd * w);
-        add_box(&mut m, xf, up * len * 0.5);
-        // a small leafy clump at the tip
-        let clump = Mat3::from_cols(side * 0.12, up * 0.08, fwd * 0.12);
-        add_box(&mut m, clump, up * len);
-    }
-    m
-}

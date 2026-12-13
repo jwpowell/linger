@@ -166,7 +166,12 @@ pub fn base_objects(seed: u64) -> Vec<BaseObject> {
         out.push(BaseObject {
             id: format!("{name}-{i}"),
             kind,
-            variant: if kind == Kind::Rock { (hash3(seed, k as i64, 4, 31) % ROCK_VARIANTS as u64) as u32 } else { 0 },
+            variant: match kind {
+                Kind::Rock => (hash3(seed, k as i64, 4, 31) % ROCK_VARIANTS as u64) as u32,
+                // Species and form: creosote or bursage (gfx::plants).
+                Kind::Plant => (hash3(seed, k as i64, 5, 31) % crate::gfx::plants::SHRUB_VARIANTS as u64) as u32,
+                _ => 0,
+            },
             material,
             // Seated on the ground as it is drawn (the coarse mesh the tiles refine). The wash's own
             // placement height comes from its generation grid, which on banks and bar edges lay up to
@@ -289,6 +294,6 @@ mod tests {
                 h.f64(ground_height(1, i as f64 * 3.7, j as f64 * 2.9));
             }
         }
-        assert_eq!(crate::hash::hex(h.finish()), "fcff57de5a6f1746");
+        assert_eq!(crate::hash::hex(h.finish()), "0f9bc4759dbdec1d");
     }
 }
