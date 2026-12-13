@@ -23,6 +23,14 @@ PG1 played 2026-12-13. Jeremy's feedback is answered on `claude/process-rules` (
   sand-to-gravel boundary still follows the 0.5 m dressing grid in steps.
 - Not driven with real mouse input yet: no input tool is installed (ydotool would need a system package).
 
+R3 first slice 2026-12-13 on `claude/detail-levels` (tag playtest-2): near-field levels 5 mm to 6 m, 1 cm to 12 m,
+2 cm to 20 m, 4 cm to 40 m, each the fine surface box-filtered to its spacing with the lost stone shade given back
+(0.98, 0.95, 0.91; coarse ground MICRO_SHADOW 0.79), cross-faded per pixel over 2, 3, 4 and 8 m bands, new tiles
+fading in over 30 frames. lod_ab.luau (ΔE between a level and the next where they meet, noon, three views):
+1.1 to 2.5 against a 0.6 to 1.0 floor; point sampling was 2.6 to 4.9. Jumps at 1440p: worst frame 17.9 ms, GPU
+p99 14.3 to 15.3 ms. Not yet tested at dusk or low sun (the shade factors are noon values). lod_pop and lod_seam
+did not separate pops and seams from scene content; lod_ab is the measure.
+
 PG1 called 2026-12-13 on 4d7a9c4. Full verify passes: GPU p99 14.1 ms, 0 darkness violations, shimmer p95 0.0145,
 ΔE mean ≤ 0.59, replay 6/6 captures and 45/45 states. C1 still fails, with the judge at 9/9. The playtest goes ahead
 anyway, as agreed. In progress on `claude/sparse-angular-stones`: rare large slabs, sparser angular stones, and
