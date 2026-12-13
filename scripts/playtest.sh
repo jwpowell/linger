@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
-# Play a frozen copy of a commit (default: main), so agent work in the repo never reaches the game:
+# Play a frozen copy of a commit (default: the newest playtest-N tag, else main), so agent work in the repo never reaches the game:
 # no shader hot reload from the repo, no rebuilt binary underneath it. Sessions and captures go to
 # the copy, ~/linger-play/<commit>/. The windowed game takes the player's port, 127.0.0.1:47800.
 #
 #   scripts/playtest.sh [REV] [-- game args]
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
-rev=main
+rev=$(git tag --list 'playtest-*' --sort=-v:refname | head -1)
+rev=${rev:-main}
 if [[ $# -gt 0 && $1 != -- ]]; then rev=$1; shift; fi
 [[ ${1:-} == -- ]] && shift
 sha=$(git rev-parse --short "$rev")

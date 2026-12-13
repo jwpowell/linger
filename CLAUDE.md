@@ -14,7 +14,7 @@ the work stands; `docs/decisions/` records each technical choice and why.
 ```sh
 cargo build --profile fast -p linger   # quick iteration build (target/fast); --release for timings and merges
 scripts/check.sh                       # gate: fmt, clippy -D warnings, unit tests; before every commit
-scripts/playtest.sh [REV]              # Jeremy plays a frozen copy of REV (default main) from ~/linger-play/
+scripts/playtest.sh [REV]              # Jeremy plays a frozen copy of REV (default: newest playtest-N tag)
 linger --headless                      # an agent's game: ephemeral port, written to sessions/agent.addr
 lingerctl help                         # drive the agent's game; --player reaches Jeremy's (127.0.0.1:47800)
 lingerctl probe.run name=shimmer       # in-game measurement kernels (shaders/probes/*.comp)
@@ -43,6 +43,9 @@ Cite the id in a code comment where a rule shapes the code.
 - Branches `claude/<topic>`, small commits with imperative subjects, push freely. Nothing merges to `main` without
   Jeremy's explicit OK (usually at the end of his session); the full verify is the gate for that merge, never run
   while iterating.
+- Every playtest build is a pushed tag `playtest-N`. Jeremy runs exactly `git fetch --tags && scripts/playtest.sh`
+  from his checkout of main (it plays the newest tag); give him that command in each playtest call, never a path into
+  a worktree.
 - Jeremy plays only through `scripts/playtest.sh`, never from the repo folder. Agent games are headless on their own
   port; never pass `--player` unless Jeremy asks for something in his game.
 - Playtests are set up in game (keys, scenarios, on-screen help and notes); Jeremy never types live-link commands.
