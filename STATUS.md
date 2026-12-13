@@ -26,6 +26,9 @@ ghosting on movement, occlusion artifacts, and stones evenly spread in one size 
   reproduced as strongly as Jeremy saw it. Dark blotches that faded within about 10 s of arriving at a stop
   were seen once and not pinned down.
 - B (field tints) and I (why) are off the help; they remain as dev keys.
+- PG-G dry run (headless release, all six stops by their keys): 53.6 fps over 4,459 frames, frame interval p50
+  16.7 ms, p95 18.4, p99 23.7; 16 frames over 50 ms, all at stop jumps waiting for tiles (worst 2.7 s, known);
+  GPU p99 17.8 ms. Not driven windowed with real input (no input tool installed). Tagged playtest-6.
 
 PG-G dry runs, 2026-12-13 night (`scripts/luau/pgg_dry_run.luau`, all six stops by their keys, headless, uncontended).
 - A ground runaway on generated slopes OOMed the machine (19.6 s ticks, 400k cells, 1,100 stones). Fixed: the ground
