@@ -518,83 +518,126 @@ impl Renderer {
 
     /// Put a near-field tile's vertices in its slot and build its BLAS. Waits for the GPU, since
     /// frames in flight may still read the slot's old tile.
-    pub fn upload_tile(&mut self, level: usize, slot: usize, verts: &[Vertex]) -> Result<()> {
-        unsafe { self.ctx.device.device_wait_idle()? };
-        let (v0, i0, ntri) = self.tiles[level];
-        let vo = v0 + (slot * crate::nearfield::LEVELS[level].verts()) as u32;
-        self.vertices.write(vo as usize * size_of::<Vertex>(), verts);
-        let key = MeshKey::Tile(level as u32, slot as u32);
-        if let Some(mut old) = self.blas.remove(&key) {
-            unsafe { self.ctx.accel.destroy_acceleration_structure(old.accel, None) };
-            self.ctx.destroy_buffer(&mut old.buf);
+    /// Upload this frame's new near-field tiles, (level, slot, vertices), and build their BLAS
+    /// together: one wait for the GPU and one submission for the lot. One wait and one submit per
+    /// tile cost over 100 ms when hundreds of small far tiles arrived at once.
+    pub fn upload_tiles(&mut self, tiles: &[(usize, usize, Vec<Vertex>)]) -> Result<()> {
+        if tiles.is_empty() {
+            return Ok(());
         }
-        let b = self.build_blas(vo, i0, verts.len() as u32, ntri)?;
-        self.blas.insert(key, b);
+        unsafe { self.ctx.device.device_wait_idle()? };
+        let mut jobs = Vec::with_capacity(tiles.len());
+        for (level, slot, verts) in tiles {
+            let (v0, i0, ntri) = self.tiles[*level];
+            let vo = v0 + (slot * crate::nearfield::LEVELS[*level].verts()) as u32;
+            self.vertices.write(vo as usize * size_of::<Vertex>(), verts);
+            let key = MeshKey::Tile(*level as u32, *slot as u32);
+            if let Some(mut old) = self.blas.remove(&key) {
+                unsafe { self.ctx.accel.destroy_acceleration_structure(old.accel, None) };
+                self.ctx.destroy_buffer(&mut old.buf);
+            }
+            jobs.push((key, vo, i0, verts.len() as u32, ntri));
+        }
+        let geo: Vec<(u32, u32, u32, u32)> = jobs.iter().map(|j| (j.1, j.2, j.3, j.4)).collect();
+        let built = self.build_blases(&geo)?;
+        for (j, b) in jobs.into_iter().zip(built) {
+            self.blas.insert(j.0, b);
+        }
         Ok(())
     }
 
     fn build_blas(&self, vtx_off: u32, idx_off: u32, nvtx: u32, ntri: u32) -> Result<Blas> {
+        Ok(self.build_blases(&[(vtx_off, idx_off, nvtx, ntri)])?.remove(0))
+    }
+
+    /// Build bottom-level structures for (vertex offset, index offset, vertices, triangles), all in
+    /// one submission, each with its own slice of one scratch buffer.
+    fn build_blases(&self, geo: &[(u32, u32, u32, u32)]) -> Result<Vec<Blas>> {
         let ctx = &self.ctx;
-        let tri = vk::AccelerationStructureGeometryTrianglesDataKHR::default()
-            .vertex_format(vk::Format::R32G32B32_SFLOAT)
-            .vertex_data(vk::DeviceOrHostAddressConstKHR {
-                device_address: self.vertices.address + vtx_off as u64 * size_of::<Vertex>() as u64,
+        let geoms: Vec<[vk::AccelerationStructureGeometryKHR; 1]> = geo
+            .iter()
+            .map(|&(vtx_off, idx_off, nvtx, _)| {
+                let tri = vk::AccelerationStructureGeometryTrianglesDataKHR::default()
+                    .vertex_format(vk::Format::R32G32B32_SFLOAT)
+                    .vertex_data(vk::DeviceOrHostAddressConstKHR {
+                        device_address: self.vertices.address + vtx_off as u64 * size_of::<Vertex>() as u64,
+                    })
+                    .vertex_stride(size_of::<Vertex>() as u64)
+                    .max_vertex(nvtx - 1)
+                    .index_type(vk::IndexType::UINT32)
+                    .index_data(vk::DeviceOrHostAddressConstKHR {
+                        device_address: self.indices.address + idx_off as u64 * 4,
+                    });
+                [vk::AccelerationStructureGeometryKHR::default()
+                    .geometry_type(vk::GeometryTypeKHR::TRIANGLES)
+                    .geometry(vk::AccelerationStructureGeometryDataKHR { triangles: tri })
+                    .flags(vk::GeometryFlagsKHR::OPAQUE)]
             })
-            .vertex_stride(size_of::<Vertex>() as u64)
-            .max_vertex(nvtx - 1)
-            .index_type(vk::IndexType::UINT32)
-            .index_data(vk::DeviceOrHostAddressConstKHR { device_address: self.indices.address + idx_off as u64 * 4 });
-        let geom = [vk::AccelerationStructureGeometryKHR::default()
-            .geometry_type(vk::GeometryTypeKHR::TRIANGLES)
-            .geometry(vk::AccelerationStructureGeometryDataKHR { triangles: tri })
-            .flags(vk::GeometryFlagsKHR::OPAQUE)];
-        let mut info = vk::AccelerationStructureBuildGeometryInfoKHR::default()
-            .ty(vk::AccelerationStructureTypeKHR::BOTTOM_LEVEL)
-            .flags(vk::BuildAccelerationStructureFlagsKHR::PREFER_FAST_TRACE)
-            .mode(vk::BuildAccelerationStructureModeKHR::BUILD)
-            .geometries(&geom);
-        let mut sizes = vk::AccelerationStructureBuildSizesInfoKHR::default();
-        unsafe {
-            ctx.accel.get_acceleration_structure_build_sizes(
-                vk::AccelerationStructureBuildTypeKHR::DEVICE,
-                &info,
-                &[ntri],
-                &mut sizes,
-            )
-        };
-        let buf = ctx.create_buffer(
-            sizes.acceleration_structure_size,
-            vk::BufferUsageFlags::ACCELERATION_STRUCTURE_STORAGE_KHR,
-            MemoryLocation::GpuOnly,
-            "blas",
-        )?;
-        let accel = unsafe {
-            ctx.accel.create_acceleration_structure(
-                &vk::AccelerationStructureCreateInfoKHR::default()
-                    .buffer(buf.buffer)
-                    .size(sizes.acceleration_structure_size)
-                    .ty(vk::AccelerationStructureTypeKHR::BOTTOM_LEVEL),
-                None,
-            )?
-        };
+            .collect();
+        let mut infos = Vec::with_capacity(geo.len());
+        let mut out = Vec::with_capacity(geo.len());
+        let mut scratch_offsets = Vec::with_capacity(geo.len());
+        let mut scratch_total = 0u64;
+        for (g, &(vtx_off, idx_off, _, ntri)) in geoms.iter().zip(geo) {
+            let info = vk::AccelerationStructureBuildGeometryInfoKHR::default()
+                .ty(vk::AccelerationStructureTypeKHR::BOTTOM_LEVEL)
+                .flags(vk::BuildAccelerationStructureFlagsKHR::PREFER_FAST_TRACE)
+                .mode(vk::BuildAccelerationStructureModeKHR::BUILD)
+                .geometries(g);
+            let mut sizes = vk::AccelerationStructureBuildSizesInfoKHR::default();
+            unsafe {
+                ctx.accel.get_acceleration_structure_build_sizes(
+                    vk::AccelerationStructureBuildTypeKHR::DEVICE,
+                    &info,
+                    &[ntri],
+                    &mut sizes,
+                )
+            };
+            let buf = ctx.create_buffer(
+                sizes.acceleration_structure_size,
+                vk::BufferUsageFlags::ACCELERATION_STRUCTURE_STORAGE_KHR,
+                MemoryLocation::GpuOnly,
+                "blas",
+            )?;
+            let accel = unsafe {
+                ctx.accel.create_acceleration_structure(
+                    &vk::AccelerationStructureCreateInfoKHR::default()
+                        .buffer(buf.buffer)
+                        .size(sizes.acceleration_structure_size)
+                        .ty(vk::AccelerationStructureTypeKHR::BOTTOM_LEVEL),
+                    None,
+                )?
+            };
+            scratch_offsets.push(scratch_total);
+            scratch_total = align(scratch_total + sizes.build_scratch_size, ctx.scratch_align);
+            infos.push(info.dst_acceleration_structure(accel));
+            out.push(Blas { buf, accel, address: 0, vtx_off, idx_off });
+        }
         let mut scratch = ctx.create_buffer(
-            sizes.build_scratch_size + ctx.scratch_align,
+            scratch_total + ctx.scratch_align,
             vk::BufferUsageFlags::STORAGE_BUFFER,
             MemoryLocation::GpuOnly,
             "blas scratch",
         )?;
-        info = info
-            .dst_acceleration_structure(accel)
-            .scratch_data(vk::DeviceOrHostAddressKHR { device_address: align(scratch.address, ctx.scratch_align) });
-        let range = [vk::AccelerationStructureBuildRangeInfoKHR::default().primitive_count(ntri)];
-        ctx.one_shot(|cmd| unsafe { ctx.accel.cmd_build_acceleration_structures(cmd, &[info], &[&range]) })?;
+        let base = align(scratch.address, ctx.scratch_align);
+        for (info, off) in infos.iter_mut().zip(&scratch_offsets) {
+            *info = info.scratch_data(vk::DeviceOrHostAddressKHR { device_address: base + off });
+        }
+        let ranges: Vec<[vk::AccelerationStructureBuildRangeInfoKHR; 1]> = geo
+            .iter()
+            .map(|&(_, _, _, ntri)| [vk::AccelerationStructureBuildRangeInfoKHR::default().primitive_count(ntri)])
+            .collect();
+        let range_refs: Vec<&[vk::AccelerationStructureBuildRangeInfoKHR]> = ranges.iter().map(|r| &r[..]).collect();
+        ctx.one_shot(|cmd| unsafe { ctx.accel.cmd_build_acceleration_structures(cmd, &infos, &range_refs) })?;
         ctx.destroy_buffer(&mut scratch);
-        let address = unsafe {
-            ctx.accel.get_acceleration_structure_device_address(
-                &vk::AccelerationStructureDeviceAddressInfoKHR::default().acceleration_structure(accel),
-            )
-        };
-        Ok(Blas { buf, accel, address, vtx_off, idx_off })
+        for b in &mut out {
+            b.address = unsafe {
+                ctx.accel.get_acceleration_structure_device_address(
+                    &vk::AccelerationStructureDeviceAddressInfoKHR::default().acceleration_structure(b.accel),
+                )
+            };
+        }
+        Ok(out)
     }
 
     fn tlas_sizes(&self) -> vk::AccelerationStructureBuildSizesInfoKHR<'static> {

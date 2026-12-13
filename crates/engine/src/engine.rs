@@ -896,12 +896,12 @@ impl Engine {
         }
         let (kernel, copy_history) = self.kernel_job();
         // Near-field tiles for this frame (R2): decided by the frame counter, so replays match.
+        let mut uploads = Vec::new();
         for (level, nf) in self.nearfield.iter_mut().enumerate() {
             nf.update(f, DVec3::from(self.camera.pos));
-            for (slot, verts) in std::mem::take(&mut nf.uploads) {
-                self.r.upload_tile(level, slot, &verts)?;
-            }
+            uploads.extend(std::mem::take(&mut nf.uploads).into_iter().map(|(slot, verts)| (level, slot, verts)));
         }
+        self.r.upload_tiles(&uploads)?;
         let (instances, lights) = self.draw_lists();
 
         // Capture jobs due this frame.

@@ -26,6 +26,22 @@ pub struct World {
 
 /// The generated world for a seed, built once per process and shared.
 pub fn world(seed: u64) -> &'static World {
+    // Tile workers call this per vertex; a per-thread copy of the last answer keeps them off the
+    // lock, which serialised them and stalled frames after a jump (B1).
+    thread_local! {
+        static LAST: std::cell::Cell<Option<(u64, &'static World)>> = const { std::cell::Cell::new(None) };
+    }
+    if let Some((s, w)) = LAST.with(|c| c.get())
+        && s == seed
+    {
+        return w;
+    }
+    let w = world_locked(seed);
+    LAST.with(|c| c.set(Some((seed, w))));
+    w
+}
+
+fn world_locked(seed: u64) -> &'static World {
     static WORLDS: OnceLock<Mutex<HashMap<u64, &'static World>>> = OnceLock::new();
     let mut m = WORLDS.get_or_init(Default::default).lock().unwrap();
     m.entry(seed).or_insert_with(|| {

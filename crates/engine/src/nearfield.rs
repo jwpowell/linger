@@ -45,8 +45,12 @@ pub const LEVELS: [Level; 3] = [
     Level { n: 100, radius: 16.0, slots: 300 },
     Level { n: 25, radius: 40.0, slots: 1500 },
 ];
-/// Vertices a level may upload per frame (at least one tile): one fine tile's worth.
-const UPLOAD_VERTS: usize = 161_000;
+/// Vertices a level may upload per frame (at least one tile). Walking at 1.4 m/s needs about 4
+/// fine, 11 mid and 28 far tiles a second, so one fine, one mid and 29 far tiles a frame keep up
+/// with room to spare, while the two workers per level can always build them in time. A larger
+/// budget made frames wait on the workers for 75 ms after a jump (B1); the coarse ground covers
+/// the gap while a jumped-to view refills.
+const UPLOAD_VERTS: usize = 20_000;
 /// Tiles are dropped only once they are this much further away (no flicker at the edge).
 const HYSTERESIS_M: f64 = 1.5;
 const DELAY_FRAMES: u64 = 20;
@@ -58,8 +62,15 @@ const PREVAILING_TOWARD: [f64; 2] = [0.939_692_620_785_908_4, -0.342_020_143_325
 pub type Key = (i32, i32);
 
 enum State {
-    Pending { due: u64 },
-    Ready { slot: usize },
+    /// Asked for; due by frame `due`. `seq` is the order it was asked in, which is the order the
+    /// workers build in, so uploads follow it and never wait on a tile queued behind others.
+    Pending {
+        due: u64,
+        seq: u64,
+    },
+    Ready {
+        slot: usize,
+    },
 }
 
 pub struct NearField {
@@ -71,6 +82,8 @@ pub struct NearField {
     res_rx: Receiver<(Key, Vec<Vertex>)>,
     /// Uploads waiting for the renderer this frame: (slot, vertices).
     pub uploads: Vec<(usize, Vec<Vertex>)>,
+    /// Requests made so far.
+    asked: u64,
 }
 
 /// Height of the coarse ground mesh (the planar triangles mesh::ground builds) at a point.
@@ -263,7 +276,10 @@ impl NearField {
     pub fn new(seed: u64, level: Level) -> NearField {
         let (job_tx, job_rx) = unbounded::<Key>();
         let (res_tx, res_rx) = unbounded();
-        for k in 0..2 {
+        // The fine level's tiles take the longest to build; it gets more workers so a jump or the
+        // first frames don't wait on them (B1).
+        let workers = if level.verts() > 100_000 { 8 } else { 2 };
+        for k in 0..workers {
             let (rx, tx) = (job_rx.clone(), res_tx.clone());
             std::thread::Builder::new()
                 .name(format!("nearfield-{}-{k}", level.n))
@@ -284,6 +300,7 @@ impl NearField {
             job_tx,
             res_rx,
             uploads: Vec::new(),
+            asked: 0,
         }
     }
 
@@ -319,9 +336,10 @@ impl NearField {
         let capacity = self.level.slots.saturating_sub(self.tiles.len().max(pending));
         for (_, k) in want.into_iter().take(capacity) {
             let _ = self.job_tx.send(k);
-            self.tiles.insert(k, State::Pending { due: frame + DELAY_FRAMES });
+            self.tiles.insert(k, State::Pending { due: frame + DELAY_FRAMES, seq: self.asked });
+            self.asked += 1;
         }
-        // Tiles go in earliest due first, in key order, once due or done, up to a fixed vertex
+        // Tiles go in earliest due first, in request order, once due or done, up to a fixed vertex
         // budget per frame (one fine tile, or many small ones).
         while let Ok((k, v)) = self.res_rx.try_recv() {
             self.done.insert(k, v);
@@ -331,9 +349,9 @@ impl NearField {
             let next = self
                 .tiles
                 .iter()
-                .filter_map(|(k, s)| if let State::Pending { due } = s { Some((*due, *k)) } else { None })
+                .filter_map(|(k, s)| if let State::Pending { due, seq } = s { Some((*due, *seq, *k)) } else { None })
                 .min();
-            let Some((due, k)) = next else { break };
+            let Some((due, _, k)) = next else { break };
             if due > frame {
                 break;
             }
