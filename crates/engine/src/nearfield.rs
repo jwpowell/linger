@@ -155,8 +155,27 @@ fn grain_albedo(seed: u64, m: u32, x: f64, z: f64) -> [f32; 3] {
     // Up close the matrix is sand and granules of mixed rock, not an even paste: o41's silt shows
     // a fifth dark lithic grains and a wide spread of lightness between the rest.
     let v = linger_planet::det::unit(linger_planet::det::mix(h ^ 1));
-    let l = if u < 0.2 { 0.3 + 0.3 * v } else { 0.75 + 0.5 * v } as f32;
-    worldgen::MATERIALS[m as usize].1.map(|c| (c * l).min(0.9))
+    let l = if u < 0.15 { 0.45 + 0.3 * v } else { 0.7 + 0.6 * v } as f32;
+    // Silt is not an even paste at the 5 to 20 cm scale either: damp-darkened and wind-sorted
+    // patches, a little redder or greyer (o41, o42). Mean 1, so aggregate_albedo still holds.
+    let p = linger_planet::det::fbm3(seed, 0x4752_4e54, [x * 12.0, z * 12.0, 0.0], 1.0, 3);
+    let q = linger_planet::det::value3(seed, 0x4752_4e55, [x * 6.0, z * 6.0, 0.0]);
+    let l = l * (1.0 + 0.18 * p) as f32;
+    let t = (0.06 * q) as f32;
+    let c = worldgen::MATERIALS[m as usize].1;
+    [(c[0] * l * (1.0 + t)).min(0.9), (c[1] * l).min(0.9), (c[2] * l * (1.0 - t)).min(0.9)]
+}
+
+/// A stone's face is not one flat colour: weathering rind, mineral grains and varnish film
+/// mottle it at millimetre to centimetre scale (o41: pitted, streaked faces). Mean 1 over a stone.
+fn stone_texture(seed: u64, id: u64, c: [f32; 3], x: f64, z: f64) -> [f32; 3] {
+    let k = linger_planet::det::mix(id ^ 0x5354_4f4e);
+    let off = (linger_planet::det::unit(k) * 97.0, linger_planet::det::unit(linger_planet::det::mix(k)) * 97.0);
+    let blot = linger_planet::det::fbm3(seed, 0x5354_4f4e, [x * 60.0 + off.0, z * 60.0 + off.1, 0.0], 1.0, 3);
+    let h = linger_planet::det::hash(seed, 0x5354_4f4f, (x * 400.0).round() as i64, (z * 400.0).round() as i64, 0, 0);
+    let speck = linger_planet::det::unit(h) - 0.5;
+    let l = (1.0 + 0.3 * blot + 0.25 * speck) as f32;
+    c.map(|v| (v * l).clamp(0.0, 0.9))
 }
 
 /// A linear albedo packed into a vertex's otherwise unused w (negative marks it; the shader's
@@ -192,7 +211,7 @@ pub fn tile_vertices(seed: u64, key: Key, n_quads: usize) -> Vec<Vertex> {
             if (1..=n).contains(&i) && (1..=n).contains(&j) {
                 edge[(j - 1) * n + (i - 1)] = s.edge.clamp(-0.05, 0.05) as f32;
                 col[(j - 1) * n + (i - 1)] = if s.clast {
-                    pack_albedo(clast_kind(surface, s.clast_id).1)
+                    pack_albedo(stone_texture(seed, s.clast_id, clast_kind(surface, s.clast_id).1, x, z))
                 } else {
                     let m = match surface {
                         // Between pavement stones lies the silt they sheltered; between bar clasts, sand.

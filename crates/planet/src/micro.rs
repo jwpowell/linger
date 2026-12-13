@@ -56,7 +56,7 @@ struct Pack {
 /// How much the share of empty cells swings from patch to patch (about 1.5 m across): bare silt
 /// openings and denser stony bands, as both the pavement and the wash photos show, instead of an
 /// even mix everywhere.
-const PATCHINESS: f64 = 0.3;
+const PATCHINESS: f64 = 0.15;
 
 /// Unit normals of a regular hexagon; each clast turns and bends them into its own outline.
 const HEX: [[f64; 2]; 6] = [
@@ -87,16 +87,17 @@ impl Micro {
                 )
             }
             Surface::Pavement => {
-                // Pavement: one layer of flat-lying angular stones, a few up to 7 cm across, most 1
-                // to 3 cm, about three quarters cover, on pale silt (o41 in docs/references: the
-                // stones, not the silt, set the ground's tone).
+                // Pavement: one layer of flat-lying angular stones in pale silt that shows between
+                // them (o41, o42 in docs/references). A long-tailed size spread: rare flat slabs up
+                // to about 15 cm, a scatter of 5 to 8 cm stones, most 1 to 3 cm, about half cover.
                 self.clasts(
                     x,
                     z,
                     &[
-                        Pack { cell: 0.11, fill: 0.6, flat: 0.7, empty: 0.25, tag: T_CLAST ^ 0x50 },
-                        Pack { cell: 0.035, fill: 0.6, flat: 0.7, empty: 0.05, tag: T_CLAST ^ 0x51 },
-                        Pack { cell: 0.015, fill: 0.55, flat: 0.6, empty: 0.1, tag: T_FINE ^ 0x50 },
+                        Pack { cell: 0.26, fill: 0.55, flat: 0.3, empty: 0.85, tag: T_CLAST ^ 0x52 },
+                        Pack { cell: 0.11, fill: 0.6, flat: 0.6, empty: 0.6, tag: T_CLAST ^ 0x50 },
+                        Pack { cell: 0.035, fill: 0.6, flat: 1.0, empty: 0.6, tag: T_CLAST ^ 0x51 },
+                        Pack { cell: 0.015, fill: 0.55, flat: 1.0, empty: 0.7, tag: T_FINE ^ 0x50 },
                     ],
                 )
             }
@@ -159,31 +160,25 @@ impl Micro {
                     let mut m: f64 = 0.0;
                     for (k, n) in HEX.iter().enumerate() {
                         let bend = det::unit(det::mix(h ^ (16 + k as u64))) - 0.5;
-                        let (nx, nz) = (n[0] - bend * 0.6 * n[1], n[1] + bend * 0.6 * n[0]);
+                        // Fractured, not worn: faces bent far and set at very different reaches,
+                        // so outlines have sharp corners and uneven sides (blind test round 4: "blobby").
+                        let (nx, nz) = (n[0] - bend * n[1], n[1] + bend * n[0]);
                         let nl = (nx * nx + nz * nz).sqrt();
-                        let reach = 0.8 + 0.4 * det::unit(det::mix(h ^ (32 + k as u64)));
+                        let reach = 0.6 + 0.8 * det::unit(det::mix(h ^ (32 + k as u64)));
                         m = m.max((l1 * nx + l2 * nz) / (nl * reach));
                     }
                     if m >= r {
                         gap = gap.min(m - r);
                         continue;
                     }
-                    // Faceted, not domed: the outline's six planes rise steeply to a tilted top
-                    // face, so each stone has flat facets that catch or turn from the sun, and
-                    // edges high enough to throw a shadow (o41: angular stones standing proud).
+                    // A convex top inside an angular outline: o41's stones are fractured in plan
+                    // but weathered round on top, so light rolls across each one from a lit
+                    // shoulder to a shaded side. Flat facets read as pasted chips (blind test
+                    // round 5); a crease shimmers (verify, dusk 0.0205). A small tilt stays.
                     let q = m / r;
                     let (tx, tz) = (det::unit(det::mix(h ^ 8)) - 0.5, det::unit(det::mix(h ^ 9)) - 0.5);
-                    let tilt = 0.5 * (l1 * tx + l2 * tz) / r;
-                    // The shoulder is a soft knee, not a crease: a hard crease reads as flat-shaded
-                    // facets and shimmers as the light moves (verify, dusk shimmer 0.0205).
-                    let s = (1.0 - q) * 3.0;
-                    let knee = if s <= 0.5 {
-                        s
-                    } else if s >= 1.5 {
-                        1.0
-                    } else {
-                        s - (s - 0.5) * (s - 0.5) * 0.5
-                    };
+                    let tilt = 0.3 * (l1 * tx + l2 * tz) / r;
+                    let knee = (1.0 - q * q).max(0.0).sqrt();
                     let top = r * p.flat * ((knee + tilt).max(0.0) - 0.25);
                     if top > best.dh {
                         best = MicroSample { dh: top, clast: true, clast_id: h | 1, edge: m - r };

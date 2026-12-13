@@ -191,7 +191,7 @@ pub const MATERIALS: &[(&str, [f32; 3], f32)] = &[
     // Desert pavement: varnished pebbles over silt, darker than loose sand.
     ("pavement", [0.24, 0.18, 0.13], 0.85),
     ("gravel", [0.30, 0.26, 0.21], 0.85),
-    ("silt", [0.42, 0.37, 0.30], 0.95),
+    ("silt", [0.35, 0.325, 0.28], 0.95),
     // Pedogenic carbonate is nearly white.
     ("caliche", [0.62, 0.58, 0.52], 0.9),
     ("debris_flow", [0.33, 0.27, 0.21], 0.9),

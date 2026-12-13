@@ -5,11 +5,11 @@ use std::collections::HashMap;
 fn main() {
     let m = Micro { seed: 1, toward: [0.94, 0.34], max_grain_m: 0.37 };
     let mut area: HashMap<u64, usize> = HashMap::new();
-    let n = 1000;
+    let n = 1500;
     let mut cover = 0;
     for j in 0..n {
         for i in 0..n {
-            let s = m.sample(Surface::Pavement, 10.0 + i as f64 * 0.001, 10.0 + j as f64 * 0.001);
+            let s = m.sample(Surface::Pavement, 10.0 + i as f64 * 0.002, 10.0 + j as f64 * 0.002);
             if s.clast {
                 cover += 1;
                 *area.entry(s.clast_id).or_default() += 1;
