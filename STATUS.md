@@ -63,6 +63,15 @@ rocks were drawn buried (placement heights off the wash's generation grid, up to
 cobbles showed only a sliver (sunk to a fifth of their size; now a twentieth, about 40% of the height buried).
 Not yet: stone sounds, stones in water, the player's body against stones.
 
+G5 first slice 2026-12-13 on `claude/water`: footprints are ground state. Every footfall (moved from the sound code
+into the simulation tick) presses a 27 by 10 cm sole into the layered ground, deeper at heel and ball, by what is
+underfoot: dry sand 2 cm with half the volume pushed into a rim, damp sand 6 mm and crisp, wet sand or silt soft,
+pavement 2 mm with its dressing kept, caliche nothing; fresh spoil 2.5 times deeper. The ground's relaxation then
+softens a dry print to repose and leaves a damp one sharp. Test: dry print 1.5 to 3 cm with a rim, walls at or under
+33° after settling; damp print 3 to 8 mm, unchanged by settling; caliche none, silt crust under 4 mm. In game: 4 s
+walk along bed sand, prints 30 cm long, 13 to 18 mm deep, 6 mm rims, 0.72 m stride alternating; they read as
+footprints at 17:30; 60 fps, no frame over 50 ms. Not yet: flattened plants, turned pebbles on pavement.
+
 PG1 called 2026-12-13 on 4d7a9c4. Full verify passes: GPU p99 14.1 ms, 0 darkness violations, shimmer p95 0.0145,
 ΔE mean ≤ 0.59, replay 6/6 captures and 45/45 states. C1 still fails, with the judge at 9/9. The playtest goes ahead
 anyway, as agreed. In progress on `claude/sparse-angular-stones`: rare large slabs, sparser angular stones, and

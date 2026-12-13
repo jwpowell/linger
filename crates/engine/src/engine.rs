@@ -944,6 +944,7 @@ impl Engine {
         self.camera.tick(&input, TICK_DT, self.seed, &self.params, &self.pp, |x, z| {
             ground.disturbed_height(x, z).map(f64::from)
         });
+        let step = self.footfall(before);
         self.ground_tick();
         self.stones_tick();
         // Wind and plants (G4).
@@ -957,7 +958,7 @@ impl Engine {
         };
         self.wind.update(t, speed, dir);
         crate::wind::step(&mut self.shrubs, &self.wind, TICK_DT);
-        self.audio_tick(before);
+        self.audio_tick(before, step);
         self.tick += 1;
     }
 
@@ -1219,9 +1220,38 @@ impl Engine {
         Ok(json!({"error": "out of reach"}))
     }
 
+    /// A footfall this tick, if the walked distance completed a step (S5): where the foot came
+    /// down and the heading. The sole presses the ground (G5, C6); the sound plays it (S11).
+    fn footfall(&mut self, before: DVec3) -> Option<(DVec3, f64)> {
+        let cam = DVec3::from(self.camera.pos);
+        let (sx, sz) = (cam.x - before.x, cam.z - before.z);
+        let moved = (sx * sx + sz * sz).sqrt();
+        if self.camera.free || moved == 0.0 {
+            if moved == 0.0 {
+                self.stride = self.stride.min(0.3);
+            }
+            return None;
+        }
+        let speed = moved / TICK_DT;
+        // Step length grows with speed (about 0.72 m at 1.4 m/s; Grieve 1968).
+        self.stride += moved;
+        let step_len = 0.72 * (speed / 1.4).max(0.2).powf(0.6);
+        if self.stride < step_len {
+            return None;
+        }
+        self.stride -= step_len;
+        self.foot_side = -self.foot_side;
+        let right = DVec3::new(self.camera.yaw.cos(), 0.0, self.camera.yaw.sin());
+        let foot = cam + right * (0.1 * self.foot_side as f64);
+        let heading = sz.atan2(sx);
+        // A sole about 27 by 10 cm (an adult boot).
+        self.ground.press(foot.x, foot.z, heading, 0.27, 0.10);
+        Some((foot, heading))
+    }
+
     /// Sound for this tick (S11): footfalls from the walked distance, the wind and plants around the
     /// listener, and the propagation when the listener has moved. Output only; reads the world.
-    fn audio_tick(&mut self, before: DVec3) {
+    fn audio_tick(&mut self, before: DVec3, step: Option<(DVec3, f64)>) {
         use crate::audio::{self, Bench, mixer};
         let cam = DVec3::from(self.camera.pos);
         let (sx, sz) = (cam.x - before.x, cam.z - before.z);
@@ -1229,15 +1259,8 @@ impl Engine {
         let speed = moved / TICK_DT;
         let ground = crate::worldgen::ground_height(self.seed, cam.x, cam.z);
         let eye = cam.y - ground;
-        // Footfalls: step length grows with speed (about 0.72 m at 1.4 m/s; Grieve 1968).
-        if !self.camera.free && moved > 0.0 {
-            self.stride += moved;
-            let step_len = 0.72 * (speed / 1.4).max(0.2).powf(0.6);
-            if self.stride >= step_len {
-                self.stride -= step_len;
-                self.foot_side = -self.foot_side;
-                let right = DVec3::new(self.camera.yaw.cos(), 0.0, self.camera.yaw.sin());
-                let foot = cam + right * (0.1 * self.foot_side as f64);
+        if let Some((foot, _)) = step {
+            {
                 let i = crate::worldgen::surface_index(self.seed, foot.x, foot.z);
                 let mut mat = crate::worldgen::ground_material(self.seed, i);
                 // A twig or dry stem underfoot snaps.
@@ -1259,8 +1282,6 @@ impl Engine {
                     seed: (self.tick as u32).wrapping_mul(2654435761) | 1,
                 });
             }
-        } else if moved == 0.0 {
-            self.stride = self.stride.min(0.3);
         }
         let air = audio::acoustics::Air::at_elevation(self.site_elevation_m());
         let a4k = air.db_per_m()[1];

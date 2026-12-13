@@ -474,6 +474,108 @@ impl<B: Base> Ground<B> {
         }
     }
 
+    /// A footfall (G5, C6): the sole presses the ground in an ellipse `len` by `width` metres
+    /// centred on (x, z), its long axis along `heading` (radians, from +x toward +z). How far it
+    /// sinks depends on what is underfoot. Loose dry grains also push a rim up around the print,
+    /// and its walls then slump by the ground's own rules, so a print in dry sand softens to a
+    /// dish while one in damp sand stays crisp. Returns the deepest sink (m).
+    pub fn press(&mut self, x: f64, z: f64, heading: f64, len: f64, width: f64) -> f32 {
+        let (a, b) = (len * 0.5, width * 0.5);
+        let (ch, sh) = (heading.cos(), heading.sin());
+        let r = (a / CELL).ceil() as i32 + 3;
+        let (ci, cj) = Self::cell_at(x, z);
+        let area = (CELL * CELL) as f32;
+        let mut displaced = 0.0f32;
+        let mut deepest = 0.0f32;
+        let mut rim: Vec<(Cell, f32)> = Vec::new();
+        for j in -r..=r {
+            for i in -r..=r {
+                let c = (ci + i, cj + j);
+                let (px, pz) = ((c.0 as f64 + 0.5) * CELL - x, (c.1 as f64 + 0.5) * CELL - z);
+                // In the sole's frame: u along the foot, v across it.
+                let (u, v) = (px * ch + pz * sh, -px * sh + pz * ch);
+                let e = (u / a).powi(2) + (v / b).powi(2);
+                if e > 1.0 {
+                    // A ring a few centimetres wide outside the sole takes what the sole pushes aside.
+                    let (ua, vb) = (u / (a + 0.03), v / (b + 0.03));
+                    if ua * ua + vb * vb <= 1.0 {
+                        rim.push((c, 1.0));
+                    }
+                    continue;
+                }
+                let col = self.column(c);
+                let Some(top) = col.surface().copied() else { continue };
+                let sink = Self::sole_sink(top);
+                // Heel and ball carry the weight; the arch and the edge of the sole press less.
+                let ball = 1.0 - 0.35 * (-((u / a).powi(2) * 6.0)).exp();
+                let d = sink * (1.0 - e.powi(3)) as f32 * ball as f32;
+                if d < 2e-4 {
+                    continue;
+                }
+                let col = self.col_mut(c);
+                col.take(d);
+                if d > 0.003 {
+                    col.disturbed = true;
+                }
+                deepest = deepest.max(d);
+                if top.moisture < 0.02 && top.mat.props().cohesion_dry < 500.0 {
+                    displaced += d * area * 0.5;
+                }
+                self.wake(c);
+            }
+        }
+        if displaced > 0.0 && !rim.is_empty() {
+            let each = displaced / (rim.len() as f32 * area);
+            for (c, _) in rim {
+                let col = self.col_mut(c);
+                let Some(top) = col.surface().copied() else { continue };
+                col.put(Seg { thick: each, loose: true, ..top });
+                col.disturbed = true;
+                self.wake(c);
+            }
+        }
+        deepest
+    }
+
+    /// How far a walking person's sole sinks into this surface (m): about 15 kPa under a heel at
+    /// each step. Dry loose sand gives way (2 cm); damp sand holds (half a centimetre); wet sand and
+    /// wet silt are soft; a dry silt crust, pavement and caliche barely mark.
+    fn sole_sink(s: Seg) -> f32 {
+        let wet = s.moisture;
+        let d = match s.mat {
+            Mat::Sand => {
+                if wet >= 0.15 {
+                    0.012
+                } else if wet >= 0.03 {
+                    0.006
+                } else {
+                    0.02
+                }
+            }
+            Mat::Sheetflood => {
+                if wet >= 0.03 {
+                    0.005
+                } else {
+                    0.012
+                }
+            }
+            Mat::Gravel => 0.008,
+            Mat::Silt => {
+                if wet >= 0.15 {
+                    0.02
+                } else if wet >= 0.05 {
+                    0.008
+                } else {
+                    0.003
+                }
+            }
+            Mat::Pavement | Mat::DebrisFlow => 0.002,
+            Mat::Caliche => 0.0,
+        };
+        // Freshly dug or thrown ground is soft: the foot sinks further.
+        if s.loose { d * 2.5 } else { d }
+    }
+
     /// Lower cell c's surface to h where a stone's underside sat in it (G3). The generated world
     /// drew the ground through its stones, so the socket's volume was stone, not ground: nothing
     /// comes out. The walls are not woken; the stone holds them until it leaves (`stir`).
@@ -800,5 +902,33 @@ mod tests {
             g.touched().map(|(c, col)| (*c, col.top().to_bits())).collect::<Vec<_>>()
         };
         assert_eq!(run(), run());
+    }
+    #[test]
+    fn a_footprint_in_dry_sand_is_deep_and_softens_one_in_damp_sand_stays_crisp() {
+        // Dry bed sand: a 2 cm print with a rim; its walls slump to repose.
+        let mut g = Ground::new(Flat(Mat::Sand, 0.003));
+        let d = g.press(0.0, 0.0, 0.0, 0.27, 0.1);
+        assert!((0.015..0.03).contains(&d), "dry sand print {d} m");
+        let rim = (-15..15).map(|i| g.height((i, 3))).fold(f32::MIN, f32::max);
+        assert!(rim > 0.001, "no rim: {rim}");
+        g.settle(200);
+        assert!(steepest(&g, 0, -12, 12) <= 33.5, "dry walls stand at {}", steepest(&g, 0, -12, 12));
+        let floor = g.height((0, 0));
+        assert!(floor < -0.008, "print filled in to {floor}");
+        // Damp sand: shallower, no rim, and the walls hold.
+        let mut g = Ground::new(Flat(Mat::Sand, 0.06));
+        let d = g.press(0.0, 0.0, 0.0, 0.27, 0.1);
+        assert!((0.003..0.008).contains(&d), "damp sand print {d} m");
+        let shape = |g: &Ground<Flat>| {
+            (-8..8).flat_map(|j| (-12..12).map(move |i| (i, j))).map(|c| g.height(c)).collect::<Vec<_>>()
+        };
+        let before = shape(&g);
+        g.settle(200);
+        let moved = before.iter().zip(shape(&g)).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+        assert!(moved < 1e-4, "damp walls slumped by {moved} m");
+        assert_eq!((-15..15).map(|i| g.height((i, 3))).fold(f32::MIN, f32::max), 0.0);
+        // Caliche takes no print; a dry silt crust only a few millimetres.
+        assert_eq!(Ground::new(Flat(Mat::Caliche, 0.02)).press(0.0, 0.0, 0.0, 0.27, 0.1), 0.0);
+        assert!(Ground::new(Flat(Mat::Silt, 0.02)).press(0.0, 0.0, 0.0, 0.27, 0.1) < 0.004);
     }
 }
