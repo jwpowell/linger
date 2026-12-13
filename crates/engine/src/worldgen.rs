@@ -163,9 +163,10 @@ pub const MAT_VARNISHED: u32 = 11;
 pub const MAT_DRIFT: u32 = 12;
 
 /// Stand-in for S2: name, linear albedo (rgb) and roughness. Values are typical measured
-/// reflectances, to be replaced by scanned material atoms.
+/// reflectances, to be replaced by scanned material atoms. Sand and silt hue were checked against
+/// the photos in docs/references (2026-12-13).
 pub const MATERIALS: &[(&str, [f32; 3], f32)] = &[
-    ("sand", [0.42, 0.35, 0.27], 0.9),
+    ("sand", [0.42, 0.365, 0.30], 0.9),
     ("sandstone", [0.36, 0.25, 0.18], 0.8),
     ("basalt", [0.07, 0.07, 0.075], 0.7),
     ("grey18", [0.18, 0.18, 0.18], 0.9),
@@ -174,7 +175,7 @@ pub const MATERIALS: &[(&str, [f32; 3], f32)] = &[
     // Desert pavement: varnished pebbles over silt, darker than loose sand.
     ("pavement", [0.24, 0.18, 0.13], 0.85),
     ("gravel", [0.30, 0.26, 0.21], 0.85),
-    ("silt", [0.44, 0.37, 0.29], 0.95),
+    ("silt", [0.42, 0.39, 0.32], 0.95),
     // Pedogenic carbonate is nearly white.
     ("caliche", [0.62, 0.58, 0.52], 0.9),
     ("debris_flow", [0.33, 0.27, 0.21], 0.9),

@@ -22,6 +22,9 @@ pub struct MicroSample {
     pub clast: bool,
     /// Identity of the clast, for its lithology and colour (0 when not a clast).
     pub clast_id: u64,
+    /// Signed distance to the nearest clast outline (m): negative inside a clast. Lets a renderer
+    /// draw outlines sharper than its vertex spacing. 1.0 where there are no clasts.
+    pub edge: f64,
 }
 
 /// The micro-relief generator for one site.
@@ -38,31 +41,61 @@ fn smoothstep(a: f64, b: f64, x: f64) -> f64 {
     t * t * (3.0 - 2.0 * t)
 }
 
-/// One clast population: cell size (m), clast radius as a fraction of the cell, flattening, hash tag.
+/// One clast population: cell size (m), clast radius as a fraction of the cell, flattening, the
+/// share of cells left empty, and a hash tag.
 #[derive(Clone, Copy)]
 struct Pack {
     cell: f64,
     fill: f64,
     flat: f64,
+    empty: f64,
     tag: u64,
 }
+
+/// Unit normals of a regular hexagon; each clast turns and bends them into its own outline.
+const HEX: [[f64; 2]; 6] = [
+    [1.0, 0.0],
+    [0.5, 0.866_025_403_784_438_6],
+    [-0.5, 0.866_025_403_784_438_6],
+    [-1.0, 0.0],
+    [-0.5, -0.866_025_403_784_438_6],
+    [0.5, -0.866_025_403_784_438_6],
+];
 
 impl Micro {
     pub fn sample(&self, surface: Surface, x: f64, z: f64) -> MicroSample {
         match surface {
-            Surface::BedSand => MicroSample { dh: self.ripples(x, z), clast: false, clast_id: 0 },
+            Surface::BedSand => MicroSample { dh: self.ripples(x, z), clast: false, clast_id: 0, edge: 1.0 },
             Surface::BarGravel => {
-                // Bars: clasts up to about a third of the floodable size, with fine pebbles between.
+                // Bars: clasts up to about a third of the floodable size, over pebbles and granules,
+                // with sand showing between (the bar-gravel photos in docs/references).
                 let coarse = (self.max_grain_m * 0.3).clamp(0.03, 0.15);
-                self.clasts(x, z, Pack { cell: coarse, fill: 0.55, flat: 0.55, tag: T_CLAST }, Some((0.012, 0.5)))
+                self.clasts(
+                    x,
+                    z,
+                    &[
+                        Pack { cell: coarse, fill: 0.55, flat: 0.55, empty: 0.45, tag: T_CLAST },
+                        Pack { cell: 0.03, fill: 0.5, flat: 0.55, empty: 0.25, tag: T_CLAST ^ 0x31 },
+                        Pack { cell: 0.012, fill: 0.5, flat: 0.5, empty: 0.3, tag: T_FINE },
+                    ],
+                )
             }
             Surface::Pavement => {
-                // Pavement: a single layer of flat pebbles (1.5 to 4 cm), tightly fitted, on silt.
-                self.clasts(x, z, Pack { cell: 0.035, fill: 0.62, flat: 0.4, tag: T_CLAST ^ 0x50 }, Some((0.014, 0.5)))
+                // Pavement: one layer of flat-lying angular stones, a few up to 7 cm across, most 1
+                // to 3 cm, about two thirds cover, on pale silt (the pavement photo in docs/references).
+                self.clasts(
+                    x,
+                    z,
+                    &[
+                        Pack { cell: 0.08, fill: 0.45, flat: 0.5, empty: 0.6, tag: T_CLAST ^ 0x50 },
+                        Pack { cell: 0.035, fill: 0.5, flat: 0.6, empty: 0.2, tag: T_CLAST ^ 0x51 },
+                        Pack { cell: 0.015, fill: 0.5, flat: 0.6, empty: 0.3, tag: T_FINE ^ 0x50 },
+                    ],
+                )
             }
             Surface::Bank => {
                 let n = det::fbm3(self.seed, T_SILT, [x * 25.0, z * 25.0, 0.5], 1.0, 3);
-                MicroSample { dh: 0.003 * n, clast: false, clast_id: 0 }
+                MicroSample { dh: 0.003 * n, clast: false, clast_id: 0, edge: 1.0 }
             }
         }
     }
@@ -84,46 +117,57 @@ impl Micro {
         (s - 0.5) * (lam / 18.0) * fade
     }
 
-    /// Packed clasts: one per cell of size `cell`, radius `fill` of the cell, flattened to `flat`
-    /// of a sphere and set into the matrix by a third of their height. An optional finer
-    /// population fills the gaps.
-    fn clasts(&self, x: f64, z: f64, p: Pack, fine: Option<(f64, f64)>) -> MicroSample {
-        let Pack { cell, fill, flat, tag } = p;
-        let mut best = MicroSample { dh: 0.0, clast: false, clast_id: 0 };
-        let mut consider = |cell: f64, fill: f64, flat: f64, tag: u64| {
-            let (cx, cz) = ((x / cell).floor() as i64, (z / cell).floor() as i64);
+    /// Packed clasts from several populations, the highest surface winning. Each clast is an
+    /// angular outline (a hexagon turned, bent and stretched its own way) with a flattened dome on
+    /// it, set into the matrix by a quarter of its height, so its facets catch the light.
+    fn clasts(&self, x: f64, z: f64, packs: &[Pack]) -> MicroSample {
+        let mut best = MicroSample { dh: 0.0, clast: false, clast_id: 0, edge: 1.0 };
+        // Outside every clast: how far to the nearest one's outline.
+        let mut gap: f64 = 1.0;
+        for p in packs {
+            let (cx, cz) = ((x / p.cell).floor() as i64, (z / p.cell).floor() as i64);
             for j in -1..=1 {
                 for i in -1..=1 {
-                    let h = det::hash(self.seed, tag, cx + i, cz + j, 0, 0);
-                    // Some cells hold no clast: the matrix shows through.
-                    if det::unit(det::mix(h ^ 7)) < 0.15 {
+                    let h = det::hash(self.seed, p.tag, cx + i, cz + j, 0, 0);
+                    if det::unit(det::mix(h ^ 7)) < p.empty {
                         continue;
                     }
-                    let px = ((cx + i) as f64 + 0.2 + 0.6 * det::unit(h)) * cell;
-                    let pz = ((cz + j) as f64 + 0.2 + 0.6 * det::unit(det::mix(h ^ 1))) * cell;
-                    let u = det::unit(det::mix(h ^ 2));
-                    let r = cell * fill * (0.55 + 0.45 * u);
-                    // Elongated clasts with a random long axis.
-                    let a = det::unit(det::mix(h ^ 3)) * 2.0 - 1.0;
-                    let b = (1.0 - a * a).sqrt();
+                    let px = ((cx + i) as f64 + 0.2 + 0.6 * det::unit(h)) * p.cell;
+                    let pz = ((cz + j) as f64 + 0.2 + 0.6 * det::unit(det::mix(h ^ 1))) * p.cell;
+                    let r = p.cell * p.fill * (0.55 + 0.45 * det::unit(det::mix(h ^ 2)));
+                    // Long axis direction (a, b) and elongation.
+                    let (ua, ub) = (det::unit(det::mix(h ^ 3)) * 2.0 - 1.0, det::unit(det::mix(h ^ 5)) * 2.0 - 1.0);
+                    let len = (ua * ua + ub * ub).sqrt().max(1e-6);
+                    let (a, b) = (ua / len, ub / len);
+                    let e = 1.0 + 0.6 * det::unit(det::mix(h ^ 4));
                     let (dx, dz) = (x - px, z - pz);
-                    let (l1, l2) = (dx * a + dz * b, -dx * b + dz * a);
-                    let e = 1.0 + 0.5 * det::unit(det::mix(h ^ 4));
-                    let d2 = l1 * l1 / (e * e) + l2 * l2;
-                    if d2 >= r * r {
+                    if dx * dx + dz * dz >= r * r * e * e * 1.6 {
                         continue;
                     }
-                    let dome = (r * r - d2).sqrt() * flat;
-                    let top = dome - r * flat / 3.0;
+                    let (l1, l2) = ((dx * a + dz * b) / e, -dx * b + dz * a);
+                    // Outline: the farthest of six bent faces.
+                    let mut m: f64 = 0.0;
+                    for (k, n) in HEX.iter().enumerate() {
+                        let bend = det::unit(det::mix(h ^ (16 + k as u64))) - 0.5;
+                        let (nx, nz) = (n[0] - bend * 0.6 * n[1], n[1] + bend * 0.6 * n[0]);
+                        let nl = (nx * nx + nz * nz).sqrt();
+                        let reach = 0.8 + 0.4 * det::unit(det::mix(h ^ (32 + k as u64)));
+                        m = m.max((l1 * nx + l2 * nz) / (nl * reach));
+                    }
+                    if m >= r {
+                        gap = gap.min(m - r);
+                        continue;
+                    }
+                    let q = m / r;
+                    let top = r * p.flat * ((1.0 - q * q).sqrt() - 0.25);
                     if top > best.dh {
-                        best = MicroSample { dh: top, clast: true, clast_id: h | 1 };
+                        best = MicroSample { dh: top, clast: true, clast_id: h | 1, edge: m - r };
                     }
                 }
             }
-        };
-        consider(cell, fill, flat, tag);
-        if let Some((c2, f2)) = fine {
-            consider(c2, f2, flat, T_FINE ^ tag);
+        }
+        if !best.clast {
+            best.edge = gap;
         }
         best
     }
@@ -170,7 +214,8 @@ mod tests {
             pave_max = pave_max.max(g.sample(Surface::Pavement, x, z).dh);
         }
         assert!(on as f64 / n as f64 > 0.5, "clast cover {on}/{n}");
-        assert!(pave_max < 0.01, "pavement relief {pave_max}");
+        // Pavement stones lie flat but stand proud of the silt, up to about 1.5 cm (pavement photo).
+        assert!(pave_max < 0.016, "pavement relief {pave_max}");
     }
 
     #[test]

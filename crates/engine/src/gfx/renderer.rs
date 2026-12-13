@@ -31,8 +31,8 @@ pub enum MeshKey {
     Cube,
     Shrub,
     Stick,
-    /// A near-field ground tile in slot n (nearfield.rs).
-    Tile(u32),
+    /// A near-field ground tile: level, slot (nearfield.rs).
+    Tile(u32, u32),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -297,7 +297,7 @@ pub struct Renderer {
     pub star_stats: StarStats,
     blas: HashMap<MeshKey, Blas>,
     /// Near-field tile storage: first vertex of slot 0, the shared index block, triangles per tile.
-    tiles: (u32, u32, u32),
+    tiles: Vec<(u32, u32, u32)>,
     slots: Vec<Slot>,
     targets: Option<Targets>,
     pub swap: Option<SwapTarget>,
@@ -377,11 +377,14 @@ impl Renderer {
         meshes.push((MeshKey::Cube, mesh::cube()));
         meshes.push((MeshKey::Shrub, mesh::shrub(seed)));
         meshes.push((MeshKey::Stick, mesh::stick()));
-        // Room for the near-field tiles after the fixed meshes; they share one index pattern.
-        let tile_idx = crate::nearfield::tile_indices();
+        // Room for the near-field tiles after the fixed meshes; the tiles of a level share one
+        // index pattern.
+        let levels = crate::nearfield::LEVELS;
+        let tile_idx: Vec<Vec<u32>> = levels.iter().map(|l| crate::nearfield::tile_indices(l.n)).collect();
         let nv: usize = meshes.iter().map(|m| m.1.vertices.len()).sum::<usize>()
-            + crate::nearfield::SLOTS * crate::nearfield::TILE_VERTS;
-        let ni: usize = meshes.iter().map(|m| m.1.indices.len()).sum::<usize>() + tile_idx.len();
+            + levels.iter().map(|l| l.slots * l.verts()).sum::<usize>();
+        let ni: usize =
+            meshes.iter().map(|m| m.1.indices.len()).sum::<usize>() + tile_idx.iter().map(|t| t.len()).sum::<usize>();
         let geo_usage = vk::BufferUsageFlags::STORAGE_BUFFER
             | vk::BufferUsageFlags::ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_KHR;
         let mut vertices =
@@ -396,8 +399,13 @@ impl Renderer {
             vo += m.vertices.len();
             io += m.indices.len();
         }
-        indices.write(io * 4, &tile_idx);
-        let tiles = (vo as u32, io as u32, tile_idx.len() as u32 / 3);
+        let mut tiles = Vec::new();
+        for (l, idx) in levels.iter().zip(&tile_idx) {
+            indices.write(io * 4, idx);
+            tiles.push((vo as u32, io as u32, idx.len() as u32 / 3));
+            vo += l.slots * l.verts();
+            io += idx.len();
+        }
 
         let mut materials = ctx.create_buffer(
             (worldgen::MATERIALS.len() * 16) as u64,
@@ -506,17 +514,18 @@ impl Renderer {
 
     /// Put a near-field tile's vertices in its slot and build its BLAS. Waits for the GPU, since
     /// frames in flight may still read the slot's old tile.
-    pub fn upload_tile(&mut self, slot: usize, verts: &[Vertex]) -> Result<()> {
+    pub fn upload_tile(&mut self, level: usize, slot: usize, verts: &[Vertex]) -> Result<()> {
         unsafe { self.ctx.device.device_wait_idle()? };
-        let (v0, i0, ntri) = self.tiles;
-        let vo = v0 + (slot * crate::nearfield::TILE_VERTS) as u32;
+        let (v0, i0, ntri) = self.tiles[level];
+        let vo = v0 + (slot * crate::nearfield::LEVELS[level].verts()) as u32;
         self.vertices.write(vo as usize * size_of::<Vertex>(), verts);
-        if let Some(mut old) = self.blas.remove(&MeshKey::Tile(slot as u32)) {
+        let key = MeshKey::Tile(level as u32, slot as u32);
+        if let Some(mut old) = self.blas.remove(&key) {
             unsafe { self.ctx.accel.destroy_acceleration_structure(old.accel, None) };
             self.ctx.destroy_buffer(&mut old.buf);
         }
         let b = self.build_blas(vo, i0, verts.len() as u32, ntri)?;
-        self.blas.insert(MeshKey::Tile(slot as u32), b);
+        self.blas.insert(key, b);
         Ok(())
     }
 
@@ -1321,7 +1330,12 @@ impl Renderer {
             let matrix =
                 [c[0][0], c[1][0], c[2][0], p.x, c[0][1], c[1][1], c[2][1], p.y, c[0][2], c[1][2], c[2][2], p.z];
             // Flag 1: the mesh carries a material per vertex (the dressed ground).
-            let flags = if matches!(inst.mesh, MeshKey::Ground | MeshKey::Tile(_)) { 1 } else { 0 };
+            // Bit 0: per-vertex albedo. Bit 1: near-field tile, whose normal w is a clast edge distance.
+            let flags = match inst.mesh {
+                MeshKey::Ground => 1,
+                MeshKey::Tile(..) => 3,
+                _ => 0,
+            };
             table.push([b.vtx_off, b.idx_off, inst.material, flags]);
             tl.push(vk::AccelerationStructureInstanceKHR {
                 transform: vk::TransformMatrixKHR { matrix },

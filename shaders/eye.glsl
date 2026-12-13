@@ -96,7 +96,11 @@ vec3 eye_map(vec3 L, vec3 dir, ivec2 px, bool noise) {
     float white = F.eye2.z;
     float tc, tr;
     thresholds(tc, tr);
-    float gain = tvi_cone(white * 0.5) / min(tc, tr);
+    // The adapted world level is shown at middle grey (18% of display white), as a photograph
+    // exposes it. Ferwerda's half of white put sunlit ground in the curve's shoulder and flattened
+    // its contrast: dark stones read 1.7x darker than pale silt instead of the 3 to 4x that photos of
+    // the same ground show (docs/references/desert-wash.md).
+    float gain = tvi_cone(white * 0.18) / min(tc, tr);
     float ls = scotopic(L);
     if (noise && F.eye3.z > 0.5) {
         // Photon shot noise in the rod signal.

@@ -25,7 +25,7 @@ pub use wash::Wash;
 
 /// Pinned for the life of a save. Bump it whenever generated content changes, and update the
 /// pinned hashes in the same commit.
-pub const GENERATOR_VERSION: u32 = 3;
+pub const GENERATOR_VERSION: u32 = 4;
 
 pub struct Planet {
     pub seed: u64,
@@ -181,6 +181,7 @@ impl Planet {
                     let r = micro.sample(s, i as f64 * 0.007 - 3.1, j as f64 * 0.007 + 1.7);
                     h.f64(r.dh);
                     h.u64(r.clast_id);
+                    h.f64(r.edge);
                 }
             }
         }

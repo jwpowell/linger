@@ -131,7 +131,7 @@ impl RenderParams {
                 PValue::F32(250.0),
                 (50.0, 2000.0),
                 "cd/m²",
-                "Luminance of display white; the eye maps the world as if seen at half of it (Ferwerda 1996)",
+                "Luminance of display white; the eye shows its adapted level at middle grey, 18% of it (after Ferwerda 1996)",
             ),
             cone_regen: p.register(
                 "eye.cone_regen_s",
@@ -308,7 +308,8 @@ pub struct Engine {
     host_keys: u32,
     /// Start temporal accumulation afresh on the next frame.
     pub drop_history: bool,
-    pub nearfield: crate::nearfield::NearField,
+    /// Near-field tile rings, fine then mid (nearfield::LEVELS).
+    pub nearfield: Vec<crate::nearfield::NearField>,
 }
 
 pub struct ReferenceBuild {
@@ -500,7 +501,7 @@ impl Engine {
             audio_clip: None,
             host_keys: 0,
             drop_history: true,
-            nearfield: crate::nearfield::NearField::new(seed),
+            nearfield: crate::nearfield::LEVELS.iter().map(|l| crate::nearfield::NearField::new(seed, *l)).collect(),
         })
     }
 
@@ -895,9 +896,11 @@ impl Engine {
         }
         let (kernel, copy_history) = self.kernel_job();
         // Near-field tiles for this frame (R2): decided by the frame counter, so replays match.
-        self.nearfield.update(f, DVec3::from(self.camera.pos));
-        for (slot, verts) in std::mem::take(&mut self.nearfield.uploads) {
-            self.r.upload_tile(slot, &verts)?;
+        for (level, nf) in self.nearfield.iter_mut().enumerate() {
+            nf.update(f, DVec3::from(self.camera.pos));
+            for (slot, verts) in std::mem::take(&mut nf.uploads) {
+                self.r.upload_tile(level, slot, &verts)?;
+            }
         }
         let (instances, lights) = self.draw_lists();
 
@@ -1073,15 +1076,22 @@ impl Engine {
             scale: 1.0,
             lean: glam::DVec2::ZERO,
         }];
-        for (slot, corner) in self.nearfield.ready() {
-            inst.push(DrawInstance {
-                mesh: MeshKey::Tile(slot as u32),
-                material: crate::worldgen::MAT_SAND,
-                pos: corner - cam,
-                yaw: 0.0,
-                scale: 1.0,
-                lean: glam::DVec2::ZERO,
-            });
+        // A key's finest ready tile is the one drawn.
+        let mut drawn = std::collections::HashSet::new();
+        for (level, nf) in self.nearfield.iter().enumerate() {
+            for (key, slot, corner) in nf.ready() {
+                if !drawn.insert(key) {
+                    continue;
+                }
+                inst.push(DrawInstance {
+                    mesh: MeshKey::Tile(level as u32, slot as u32),
+                    material: crate::worldgen::MAT_SAND,
+                    pos: corner - cam,
+                    yaw: 0.0,
+                    scale: 1.0,
+                    lean: glam::DVec2::ZERO,
+                });
+            }
         }
         for (id, o) in self.scene.objects.iter() {
             inst.push(DrawInstance {

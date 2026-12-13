@@ -18,7 +18,7 @@ fn check(seed: u64, expected: &[(&str, &str)]) {
 
 #[test]
 fn generator_version_is_pinned() {
-    assert_eq!(GENERATOR_VERSION, 3);
+    assert_eq!(GENERATOR_VERSION, 4);
 }
 
 #[test]
@@ -32,9 +32,9 @@ fn seed_1_is_pinned() {
             ("cascade_level_12", "882c6ea9671dd5c7"),
             ("cascade_level_16", "22a306b7652329cc"),
             ("cascade_level_20", "ec8a5fa54d5ec4bb"),
-            ("generator_version", "3"),
+            ("generator_version", "4"),
             ("global", "fa0e463cca6e07f1"),
-            ("micro_45cm", "4548df65eb0f2c4c"),
+            ("micro_45cm", "87af5b60d184d61d"),
             ("patch_64m", "e46d23a7e6749766"),
             ("site", "2b375a321f09a2e1"),
             ("wash_128m", "b277bd730c8df3da"),
@@ -53,9 +53,9 @@ fn seed_77_is_pinned() {
             ("cascade_level_12", "63cc39ac7853e2a7"),
             ("cascade_level_16", "14ab71bfeb8cc97e"),
             ("cascade_level_20", "e573660968ab53c7"),
-            ("generator_version", "3"),
+            ("generator_version", "4"),
             ("global", "f107a42038703a78"),
-            ("micro_45cm", "fc9ec1db81214f25"),
+            ("micro_45cm", "0c5837f7220de2be"),
             ("patch_64m", "8ab12df4c3b50852"),
             ("site", "7031b798190e594d"),
             ("wash_128m", "ac09291e7a8fbbf6"),

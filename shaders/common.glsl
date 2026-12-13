@@ -152,6 +152,17 @@ void illuminance(vec3 p, vec3 n, inout uint s, uint sky_samples, out vec3 e_sun,
 }
 
 // Closest surface along a ray: distance, shading normal (facing the ray) and albedo.
+// A ground vertex's albedo: its own (near-field clasts, packed in pos.w, see nearfield.rs) or its
+// material's.
+vec3 vertex_albedo(Vertex v) {
+    if (v.pos.w < 0.0) {
+        uint q = uint(-v.pos.w - 1.0);
+        vec3 c = vec3(float(q & 255u), float((q >> 8) & 255u), float((q >> 16) & 255u)) / 255.0;
+        return c * c;
+    }
+    return materials[uint(v.nrm.w)].rgb;
+}
+
 bool trace_surface(vec3 o, vec3 d, float tmin, float tmax, out float t, out vec3 n, out vec3 albedo) {
     rayQueryEXT q;
     rayQueryInitializeEXT(q, tlas, gl_RayFlagsOpaqueEXT, 0xff, o, tmin, d, tmax);
@@ -173,9 +184,20 @@ bool trace_surface(vec3 o, vec3 d, float tmin, float tmax, out float t, out vec3
     albedo = materials[inst.z].rgb;
     if ((inst.w & 1u) != 0u) {
         // Per-vertex material (the dressed ground): blend the three corners' albedos.
-        albedo = materials[uint(vertices[inst.x + i0].nrm.w)].rgb * w.x
-               + materials[uint(vertices[inst.x + i1].nrm.w)].rgb * w.y
-               + materials[uint(vertices[inst.x + i2].nrm.w)].rgb * w.z;
+        Vertex v0 = vertices[inst.x + i0], v1 = vertices[inst.x + i1], v2 = vertices[inst.x + i2];
+        vec3 a0 = vertex_albedo(v0), a1 = vertex_albedo(v1), a2 = vertex_albedo(v2);
+        albedo = a0 * w.x + a1 * w.y + a2 * w.z;
+        if ((inst.w & 2u) != 0u) {
+            // Near-field tile: where a clast outline crosses the triangle, the interpolated edge
+            // distance decides the side, and that side takes the colour of its own corners only.
+            vec3 e = vec3(v0.nrm.w, v1.nrm.w, v2.nrm.w);
+            bvec3 in_c = lessThan(e, vec3(0.0));
+            if (any(in_c) && !all(in_c)) {
+                vec3 k = dot(e, w) < 0.0 ? vec3(in_c) * w : vec3(not(in_c)) * w;
+                k = max(k, vec3(1e-6)) * (dot(e, w) < 0.0 ? vec3(in_c) : vec3(not(in_c)));
+                albedo = (a0 * k.x + a1 * k.y + a2 * k.z) / max(k.x + k.y + k.z, 1e-6);
+            }
+        }
     }
     return true;
 }

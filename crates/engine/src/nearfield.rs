@@ -1,5 +1,6 @@
 //! Near-field ground (R2): 2 m tiles at 1 cm around the player carry the micro-relief the wash
-//! dressing implies (ripples, packed clasts, pavement), with a material per vertex. They sit a
+//! dressing implies (ripples, packed clasts, pavement), with an albedo per vertex and each clast's
+//! outline carried as a distance field, so it is drawn sharper than the 5 mm vertex spacing. They sit a
 //! few millimetres above the 0.5 m ground mesh, so rays meet them first, and further out the coarse
 //! ground carries on.
 //!
@@ -19,21 +20,42 @@ use crate::gfx::mesh::Vertex;
 use crate::worldgen;
 
 pub const TILE_M: f64 = 2.0;
-/// Quads per tile side (1 cm).
-pub const TILE_N: usize = 200;
-pub const TILE_VERTS: usize = (TILE_N + 1) * (TILE_N + 1);
-/// Tiles whose nearest point is within this distance of the player are fine.
-pub const RADIUS_M: f64 = 6.0;
+
+/// One ring of tiles: quads per tile side, the distance it reaches, and how many slots it has.
+#[derive(Clone, Copy, Debug)]
+pub struct Level {
+    pub n: usize,
+    pub radius: f64,
+    pub slots: usize,
+}
+
+impl Level {
+    pub const fn verts(&self) -> usize {
+        (self.n + 1) * (self.n + 1)
+    }
+}
+
+/// Fine: 5 mm quads (a 2 cm pebble spans four, enough for an outline and facets) out to 6 m.
+/// Mid: 2 cm out to 16 m, where a 2 cm stone is about a pixel and a half at 1440p. Far: 8 cm out
+/// to 40 m, point samples of the same stones, so the ground keeps its speckle and patchiness until
+/// they are smaller than a pixel or two; past it the coarse mesh's mean colour matches. A key's
+/// finest ready tile is the one drawn.
+pub const LEVELS: [Level; 3] = [
+    Level { n: 400, radius: 6.0, slots: 64 },
+    Level { n: 100, radius: 16.0, slots: 300 },
+    Level { n: 25, radius: 40.0, slots: 1500 },
+];
+/// Vertices a level may upload per frame (at least one tile): one fine tile's worth.
+const UPLOAD_VERTS: usize = 161_000;
 /// Tiles are dropped only once they are this much further away (no flicker at the edge).
 const HYSTERESIS_M: f64 = 1.5;
-pub const SLOTS: usize = 64;
 const DELAY_FRAMES: u64 = 20;
 /// Height of the fine surface above the coarse triangles, so the coarse mesh never shows through.
 const LIFT_M: f64 = 0.004;
 /// Prevailing sand-moving wind, toward the east-north-east (from 250°, see wind::regional).
 const PREVAILING_TOWARD: [f64; 2] = [0.939_692_620_785_908_4, -0.342_020_143_325_668_7];
 
-type Key = (i32, i32);
+pub type Key = (i32, i32);
 
 enum State {
     Pending { due: u64 },
@@ -41,6 +63,7 @@ enum State {
 }
 
 pub struct NearField {
+    level: Level,
     tiles: BTreeMap<Key, State>,
     free: BTreeSet<usize>,
     done: HashMap<Key, Vec<Vertex>>,
@@ -67,39 +90,75 @@ fn coarse_plane(seed: u64, x: f64, z: f64) -> f64 {
 
 /// Clast lithology for a clast on a surface: pavement stones are varnished; bar clasts mix the
 /// basin's rocks (sandstone and basalt from the slope, caliche fragments from the banks).
-fn clast_material(surface: Surface, id: u64) -> u32 {
-    let u = linger_planet::det::unit(linger_planet::det::mix(id ^ 0x4c49));
-    match surface {
-        Surface::Pavement => {
-            if u < 0.8 {
-                worldgen::MAT_VARNISHED
-            } else {
-                worldgen::MAT_SANDSTONE
-            }
-        }
-        _ => {
-            if u < 0.35 {
-                worldgen::MAT_BASALT
-            } else if u < 0.8 {
-                worldgen::MAT_SANDSTONE
-            } else {
-                worldgen::MAT_CALICHE
-            }
+/// A clast's lithology and its own linear albedo. Each stone differs: the palettes follow the
+/// colour clusters of the pavement and bar-gravel photos in docs/references/desert-wash.md
+/// (mostly near-neutral dark varnish on pavement; pink, tan, grey and a little white on bars),
+/// set to typical measured reflectances, and every stone gets its own lightness and tint.
+fn clast_kind(surface: Surface, id: u64) -> (u32, [f32; 3]) {
+    // The lithology's material id is kept for S2 (footsteps, roughness) once it reads the tiles.
+    use worldgen::{MAT_BASALT, MAT_CALICHE, MAT_SANDSTONE, MAT_VARNISHED};
+    const PAVEMENT: &[(f64, u32, [f32; 3])] = &[
+        (0.45, MAT_VARNISHED, [0.07, 0.07, 0.072]),
+        (0.25, MAT_BASALT, [0.13, 0.13, 0.135]),
+        (0.12, MAT_BASALT, [0.21, 0.20, 0.19]),
+        (0.08, MAT_VARNISHED, [0.15, 0.12, 0.10]),
+        (0.05, MAT_SANDSTONE, [0.34, 0.32, 0.29]),
+        (0.05, MAT_SANDSTONE, [0.24, 0.17, 0.15]),
+    ];
+    const BARS: &[(f64, u32, [f32; 3])] = &[
+        (0.30, MAT_SANDSTONE, [0.28, 0.20, 0.16]),
+        (0.25, MAT_SANDSTONE, [0.36, 0.28, 0.20]),
+        (0.20, MAT_BASALT, [0.18, 0.17, 0.16]),
+        (0.15, MAT_BASALT, [0.07, 0.07, 0.075]),
+        (0.10, MAT_CALICHE, [0.55, 0.52, 0.47]),
+    ];
+    let table = if surface == Surface::Pavement { PAVEMENT } else { BARS };
+    let unit = |k: u64| linger_planet::det::unit(linger_planet::det::mix(id ^ k));
+    let u = unit(0x4c49);
+    let mut acc = 0.0;
+    let mut pick = table[table.len() - 1];
+    for e in table {
+        acc += e.0;
+        if u < acc {
+            pick = *e;
+            break;
         }
     }
+    // Lightness 0.8x to 1.25x, and a small shift between warm and cool.
+    let l = (0.8 + 0.45 * unit(0x4c4a)) as f32;
+    let t = ((unit(0x4c4b) - 0.5) * 0.12) as f32;
+    let c = pick.2;
+    (pick.1, [(c[0] * l * (1.0 + t)).min(0.9), (c[1] * l).min(0.9), (c[2] * l * (1.0 - t)).min(0.9)])
+}
+
+/// Sand and silt seen at 5 mm are grains of different minerals: each vertex gets its own
+/// lightness (mean 1), and a few are dark lithic or magnetite grains.
+fn grain_albedo(seed: u64, m: u32, x: f64, z: f64) -> [f32; 3] {
+    let h = linger_planet::det::hash(seed, 0x4752_4e53, (x * 400.0).round() as i64, (z * 400.0).round() as i64, 0, 0);
+    let u = linger_planet::det::unit(h);
+    let l = if u < 0.04 { 0.45 } else { 0.86 + 0.3 * linger_planet::det::unit(linger_planet::det::mix(h ^ 1)) } as f32;
+    worldgen::MATERIALS[m as usize].1.map(|c| (c * l).min(0.9))
+}
+
+/// A linear albedo packed into a vertex's otherwise unused w (negative marks it; the shader's
+/// vertex_albedo decodes it). Square-root coded, 8 bits a channel, for precision in the darks.
+fn pack_albedo(c: [f32; 3]) -> f32 {
+    let q = |v: f32| (v.max(0.0).sqrt() * 255.0).round().min(255.0) as u32;
+    -((q(c[0]) | q(c[1]) << 8 | q(c[2]) << 16) as f32 + 1.0)
 }
 
 /// The vertices of tile (tx, tz), relative to its corner (tx·4 m, 0, tz·4 m).
-pub fn tile_vertices(seed: u64, key: Key) -> Vec<Vertex> {
+pub fn tile_vertices(seed: u64, key: Key, n_quads: usize) -> Vec<Vertex> {
     let w = worldgen::world(seed);
     let micro = Micro { seed, toward: PREVAILING_TOWARD, max_grain_m: w.wash.flow.max_grain_m };
     let (x0, z0) = (key.0 as f64 * TILE_M, key.1 as f64 * TILE_M);
-    let step = TILE_M / TILE_N as f64;
-    let n = TILE_N + 1;
+    let step = TILE_M / n_quads as f64;
+    let n = n_quads + 1;
     // One extra ring of heights for normals at the edges.
     let m = n + 2;
     let mut h = vec![0.0f64; m * m];
-    let mut mat = vec![0u32; n * n];
+    let mut col = vec![1.0f32; n * n];
+    let mut edge = vec![1.0f32; n * n];
     for j in 0..m {
         for i in 0..m {
             let (x, z) = (x0 + (i as f64 - 1.0) * step, z0 + (j as f64 - 1.0) * step);
@@ -112,16 +171,18 @@ pub fn tile_vertices(seed: u64, key: Key) -> Vec<Vertex> {
             let s = micro.sample(surface, x, z);
             h[j * m + i] = coarse_plane(seed, x, z) + LIFT_M + s.dh;
             if (1..=n).contains(&i) && (1..=n).contains(&j) {
-                mat[(j - 1) * n + (i - 1)] = if s.clast {
-                    clast_material(surface, s.clast_id)
+                edge[(j - 1) * n + (i - 1)] = s.edge.clamp(-0.05, 0.05) as f32;
+                col[(j - 1) * n + (i - 1)] = if s.clast {
+                    pack_albedo(clast_kind(surface, s.clast_id).1)
                 } else {
-                    match surface {
+                    let m = match surface {
                         // Between pavement stones lies the silt they sheltered; between bar clasts, sand.
                         // (aggregate_albedo uses the same choice.)
                         Surface::Pavement => worldgen::MAT_SILT,
                         Surface::BarGravel => worldgen::MAT_SAND,
                         _ => worldgen::ground_material(seed, si),
-                    }
+                    };
+                    pack_albedo(grain_albedo(seed, m, x, z))
                 };
             }
         }
@@ -134,8 +195,9 @@ pub fn tile_vertices(seed: u64, key: Key) -> Vec<Vertex> {
             let dz = (h[(b - 1) * m + a] - h[(b + 1) * m + a]) / (2.0 * step);
             let len = (dx * dx + 1.0 + dz * dz).sqrt();
             out.push(Vertex {
-                pos: [(i as f64 * step) as f32, h[b * m + a] as f32, (j as f64 * step) as f32, 1.0],
-                nrm: [(dx / len) as f32, (1.0 / len) as f32, (dz / len) as f32, mat[j * n + i] as f32],
+                pos: [(i as f64 * step) as f32, h[b * m + a] as f32, (j as f64 * step) as f32, col[j * n + i]],
+                // w: signed distance to a clast outline (the tile instance is drawn in edge mode).
+                nrm: [(dx / len) as f32, (1.0 / len) as f32, (dz / len) as f32, edge[j * n + i]],
             });
         }
     }
@@ -155,14 +217,17 @@ pub fn aggregate_albedo(seed: u64) -> [(u32, [f32; 3]); 2] {
             for i in 0..n {
                 let (x, z) = (i as f64 * 0.01 + 1000.0, j as f64 * 0.01 + 1000.0);
                 let s = micro.sample(surface, x, z);
-                let m = if s.clast { clast_material(surface, s.clast_id) } else { matrix };
-                let c = worldgen::MATERIALS[m as usize].1;
+                let c =
+                    if s.clast { clast_kind(surface, s.clast_id).1 } else { worldgen::MATERIALS[matrix as usize].1 };
                 for k in 0..3 {
                     acc[k] += c[k] as f64;
                 }
             }
         }
-        acc.map(|a| (a / (n * n) as f64) as f32)
+        // Stones shade the silt and each other, which a flat triangle can't: the tiles reflect
+        // about 13% less than their mean albedo. Measured 2026-12-13 on seed 1 pavement at 10:00
+        // (radiance 7 to 16 m against 18 to 30 m in one view); assumed for every sun height.
+        acc.map(|a| (a / (n * n) as f64 * MICRO_SHADOW) as f32)
     };
     [
         (worldgen::MAT_PAVEMENT, mean(Surface::Pavement, worldgen::MAT_SILT)),
@@ -170,10 +235,13 @@ pub fn aggregate_albedo(seed: u64) -> [(u32, [f32; 3]); 2] {
     ]
 }
 
+/// Effective reflectance of tile ground relative to its mean albedo (see aggregate_albedo).
+const MICRO_SHADOW: f64 = 0.87;
+
 /// The index pattern every tile shares (indices are relative to the tile's first vertex).
-pub fn tile_indices() -> Vec<u32> {
-    let n = (TILE_N + 1) as u32;
-    let mut v = Vec::with_capacity(TILE_N * TILE_N * 6);
+pub fn tile_indices(n_quads: usize) -> Vec<u32> {
+    let n = (n_quads + 1) as u32;
+    let mut v = Vec::with_capacity(n_quads * n_quads * 6);
     for j in 0..n - 1 {
         for i in 0..n - 1 {
             let a = j * n + i;
@@ -192,16 +260,16 @@ fn tile_distance(key: Key, p: DVec3) -> f64 {
 }
 
 impl NearField {
-    pub fn new(seed: u64) -> NearField {
+    pub fn new(seed: u64, level: Level) -> NearField {
         let (job_tx, job_rx) = unbounded::<Key>();
         let (res_tx, res_rx) = unbounded();
         for k in 0..2 {
             let (rx, tx) = (job_rx.clone(), res_tx.clone());
             std::thread::Builder::new()
-                .name(format!("nearfield-{k}"))
+                .name(format!("nearfield-{}-{k}", level.n))
                 .spawn(move || {
                     while let Ok(key) = rx.recv() {
-                        if tx.send((key, tile_vertices(seed, key))).is_err() {
+                        if tx.send((key, tile_vertices(seed, key, level.n))).is_err() {
                             break;
                         }
                     }
@@ -209,8 +277,9 @@ impl NearField {
                 .expect("near-field worker");
         }
         NearField {
+            level,
             tiles: BTreeMap::new(),
-            free: (0..SLOTS).collect(),
+            free: (0..level.slots).collect(),
             done: HashMap::new(),
             job_tx,
             res_rx,
@@ -221,12 +290,13 @@ impl NearField {
     /// Decide the tile set for this frame and queue at most one upload. Deterministic in `frame`
     /// and `player` alone.
     pub fn update(&mut self, frame: u64, player: DVec3) {
-        let r = RADIUS_M + TILE_M;
+        let radius = self.level.radius;
+        let r = radius + TILE_M;
         let (cx0, cx1) = (((player.x - r) / TILE_M).floor() as i32, ((player.x + r) / TILE_M).floor() as i32);
         let (cz0, cz1) = (((player.z - r) / TILE_M).floor() as i32, ((player.z + r) / TILE_M).floor() as i32);
         // Drop far tiles.
         let drop: Vec<Key> =
-            self.tiles.keys().copied().filter(|k| tile_distance(*k, player) > RADIUS_M + HYSTERESIS_M).collect();
+            self.tiles.keys().copied().filter(|k| tile_distance(*k, player) > radius + HYSTERESIS_M).collect();
         for k in drop {
             if let Some(State::Ready { slot }) = self.tiles.remove(&k) {
                 self.free.insert(slot);
@@ -239,31 +309,35 @@ impl NearField {
             for tx in cx0..=cx1 {
                 let k = (tx, tz);
                 let d = tile_distance(k, player);
-                if d <= RADIUS_M && !self.tiles.contains_key(&k) {
+                if d <= radius && !self.tiles.contains_key(&k) {
                     want.push((d, k));
                 }
             }
         }
         want.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
         let pending = self.tiles.values().filter(|s| matches!(s, State::Pending { .. })).count();
-        let capacity = SLOTS.saturating_sub(self.tiles.len().max(pending));
+        let capacity = self.level.slots.saturating_sub(self.tiles.len().max(pending));
         for (_, k) in want.into_iter().take(capacity) {
             let _ = self.job_tx.send(k);
             self.tiles.insert(k, State::Pending { due: frame + DELAY_FRAMES });
         }
-        // At most one tile goes in per frame: the earliest due, in key order, once it is due or done.
+        // Tiles go in earliest due first, in key order, once due or done, up to a fixed vertex
+        // budget per frame (one fine tile, or many small ones).
         while let Ok((k, v)) = self.res_rx.try_recv() {
             self.done.insert(k, v);
         }
-        let next = self
-            .tiles
-            .iter()
-            .filter_map(|(k, s)| if let State::Pending { due } = s { Some((*due, *k)) } else { None })
-            .min();
-        if let Some((due, k)) = next
-            && due <= frame
-            && let Some(&slot) = self.free.iter().next()
-        {
+        let per_frame = (UPLOAD_VERTS / self.level.verts()).max(1);
+        for _ in 0..per_frame {
+            let next = self
+                .tiles
+                .iter()
+                .filter_map(|(k, s)| if let State::Pending { due } = s { Some((*due, *k)) } else { None })
+                .min();
+            let Some((due, k)) = next else { break };
+            if due > frame {
+                break;
+            }
+            let Some(&slot) = self.free.iter().next() else { break };
             // Due now: wait for the worker if it is late, so the frame it appears on never varies.
             let verts = loop {
                 if let Some(v) = self.done.remove(&k) {
@@ -282,10 +356,10 @@ impl NearField {
         }
     }
 
-    /// Ready tiles as (slot, corner position).
-    pub fn ready(&self) -> impl Iterator<Item = (usize, DVec3)> + '_ {
+    /// Ready tiles as (key, slot, corner position).
+    pub fn ready(&self) -> impl Iterator<Item = (Key, usize, DVec3)> + '_ {
         self.tiles.iter().filter_map(|(k, s)| match s {
-            State::Ready { slot } => Some((*slot, DVec3::new(k.0 as f64 * TILE_M, 0.0, k.1 as f64 * TILE_M))),
+            State::Ready { slot } => Some((*k, *slot, DVec3::new(k.0 as f64 * TILE_M, 0.0, k.1 as f64 * TILE_M))),
             State::Pending { .. } => None,
         })
     }
@@ -302,10 +376,11 @@ mod tests {
 
     #[test]
     fn the_fine_ground_never_dips_under_the_coarse_mesh() {
-        let v = tile_vertices(1, (0, 1));
-        let step = TILE_M / TILE_N as f64;
+        let n = LEVELS[0].n;
+        let v = tile_vertices(1, (0, 1), n);
+        let step = TILE_M / n as f64;
         for (k, p) in v.iter().enumerate().step_by(97) {
-            let (i, j) = (k % (TILE_N + 1), k / (TILE_N + 1));
+            let (i, j) = (k % (n + 1), k / (n + 1));
             let (x, z) = (i as f64 * step, TILE_M + j as f64 * step);
             assert!(p.pos[1] as f64 >= coarse_plane(1, x, z) + 0.0004, "vertex {k} below the coarse ground");
         }
@@ -313,8 +388,8 @@ mod tests {
 
     #[test]
     fn tiles_are_a_pure_function_of_the_seed() {
-        let a = tile_vertices(3, (-2, 5));
-        let b = tile_vertices(3, (-2, 5));
+        let a = tile_vertices(3, (-2, 5), LEVELS[1].n);
+        let b = tile_vertices(3, (-2, 5), LEVELS[1].n);
         assert!(a.iter().zip(&b).all(|(x, y)| x.pos == y.pos && x.nrm == y.nrm));
     }
 }
