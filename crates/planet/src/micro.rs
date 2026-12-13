@@ -278,9 +278,13 @@ impl Micro {
         let [tx, tz] = self.toward;
         let along = x * tx + z * tz;
         let across = -x * tz + z * tx;
-        let lam = 0.085 * (1.0 + 0.12 * det::value3(self.seed, T_RIPPLE, [across * 1.5, along * 1.5, 0.0]));
+        // Wavelength varies by adding a bounded phase drift, never by dividing the distance along
+        // the wind by a varying wavelength: that drift grows with distance from the origin and
+        // curls the crests into rings tens of metres out.
+        let lam = 0.085;
+        let drift = 1.2 * det::value3(self.seed, T_RIPPLE, [across * 1.5, along * 1.5, 0.0]);
         let warp = 0.9 * det::fbm3(self.seed, T_RIPPLE_WARP, [across * 2.5, along * 0.8, 0.0], 1.0, 2);
-        let phase = along / lam + warp;
+        let phase = along / lam + drift + warp;
         let f = phase - phase.floor();
         let s = if f < 0.7 { f / 0.7 } else { (1.0 - f) / 0.3 };
         let s = s * s * (3.0 - 2.0 * s);

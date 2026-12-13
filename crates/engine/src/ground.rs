@@ -137,6 +137,15 @@ pub struct Seg {
     pub thick: f32,
     /// Water content by mass (0.05 is damp sand).
     pub moisture: f32,
+    /// Dug, thrown or slumped: the grain fabric and its water bridges are broken, so it keeps only
+    /// a tenth of its cohesion (remoulded strength) until water and time knit it again.
+    pub loose: bool,
+}
+
+impl Seg {
+    pub fn critical_height(&self) -> f32 {
+        self.mat.critical_height(self.moisture) * if self.loose { 0.1 } else { 1.0 }
+    }
 }
 
 /// A column: layers bottom to top over a datum DEPTH below the generated surface.
@@ -180,6 +189,7 @@ impl Column {
         }
         if let Some(t) = self.segs.last_mut()
             && t.mat == s.mat
+            && t.loose == s.loose
         {
             let th = t.thick + s.thick;
             t.moisture = (t.moisture * t.thick + s.moisture * s.thick) / th;
@@ -255,7 +265,7 @@ impl Base for WashBase {
         for (m, t, w) in down {
             let t = t.min(left);
             if t > 0.0 {
-                segs.push(Seg { mat: m, thick: t, moisture: w });
+                segs.push(Seg { mat: m, thick: t, moisture: w, loose: false });
                 left -= t;
             }
         }
@@ -426,7 +436,7 @@ impl<B: Base> Ground<B> {
                 // A pavement's stones and silt come apart when dug: they land as silt with
                 // gravel in it; kept as one loose layer here.
                 let mat = if mat == Mat::Pavement { Mat::Silt } else { mat };
-                col.put(Seg { mat, thick: v / area * 1.25, moisture: moist });
+                col.put(Seg { mat, thick: v / area * 1.25, moisture: moist, loose: true });
             }
             self.wake(c);
         }
@@ -493,7 +503,7 @@ impl<B: Base> Ground<B> {
             let Some(top) = top else { continue };
             let p = top.mat.props();
             let tan = p.repose_deg.to_radians().tan();
-            let hc = top.mat.critical_height(top.moisture);
+            let hc = top.critical_height();
             // Every lower neighbour the step to is unstable takes a share of the excess, in
             // proportion to it (thermal-erosion style), so slumps spread in a few sweeps.
             let mut out: Vec<(Cell, f32)> = Vec::new();
@@ -537,7 +547,7 @@ impl<B: Base> Ground<B> {
                 for s in segs.iter().rev() {
                     let t = (s.thick * e / sum).min(left);
                     left -= t;
-                    to.put(Seg { thick: t, ..*s });
+                    to.put(Seg { thick: t, loose: true, ..*s });
                     moved += t * area;
                 }
                 self.wake(n);
@@ -567,7 +577,11 @@ mod tests {
     struct Flat(Mat, f32);
     impl Base for Flat {
         fn column(&self, _c: Cell) -> Column {
-            Column { datum: -DEPTH, segs: vec![Seg { mat: self.0, thick: DEPTH, moisture: self.1 }], disturbed: false }
+            Column {
+                datum: -DEPTH,
+                segs: vec![Seg { mat: self.0, thick: DEPTH, moisture: self.1, loose: false }],
+                disturbed: false,
+            }
         }
     }
 
@@ -655,6 +669,37 @@ mod tests {
         // The heap sits at cell (25, 0); its flanks stand at the repose angle, not flatter.
         let a = steepest(&g, 0, 10, 40);
         assert!(a > 28.0 && a < 37.0, "heap flank {a:.1}°");
+    }
+
+    #[test]
+    fn thrown_damp_spoil_slumps_though_the_damp_ground_held_a_wall() {
+        // C7: damp sand stands in a cut, but the same sand thrown on a heap has lost its fabric
+        // and runs down to a heap, not a column.
+        let mut g = Ground::new(Flat(Mat::Sand, 0.06));
+        for _ in 0..6 {
+            let cut = g.dig(0.0, 0.0, 0.098, 0.1);
+            g.drop(0.6, 0.0, 0.147, &cut);
+            g.settle(400);
+        }
+        g.settle(50_000);
+        assert!(g.is_settled());
+        let base = 0.0;
+        let (mut peak, mut reach) = (0.0f32, 0.0f64);
+        for (c, col) in g.touched() {
+            let (x, z) = ((c.0 as f64 + 0.5) * CELL - 0.6, (c.1 as f64 + 0.5) * CELL);
+            let h = col.top() - base;
+            if x * x + z * z < 0.36 {
+                peak = peak.max(h);
+                if h > 0.002 {
+                    reach = reach.max((x * x + z * z).sqrt());
+                }
+            }
+        }
+        let slope = (peak as f64 / reach).atan().to_degrees();
+        assert!(peak > 0.05 && slope < 45.0, "heap {peak:.3} m high over {reach:.3} m: {slope:.1}°");
+        // The hole's walls still stand steeper than the angle of repose.
+        let wall = steepest(&g, 0, -12, 0);
+        assert!(wall > 45.0, "hole wall {wall:.1}°");
     }
 
     #[test]
