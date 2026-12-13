@@ -92,6 +92,10 @@ cut. Found on the way: a footprint beside a bank woke the generated bank to slum
 the foot of a 1 m sand step stays in its own cells). Each footprint also rebuilt the coarse mesh BLAS (60 to 120 ms);
 now only moved vertices are sent. Bank walk, 20 s headless 1080p: 59.8 fps, no frame over 50 ms, 434 MB.
 
+playtest-4 (PG2) tagged 2026-12-13 on 2f4cfab. pg2_dry_run.luau in the windowed game by its keys: stream (8, G),
+a 10 cm spade bite (7, F), a cobble lifted and set down (E), a walk, the front from 9 km to the rain core
+(9, Shift+] three times, 32 mm/h) and cleared (C); 59.9 fps, no frame over 50 ms, worst 39 ms.
+
 PG1 called 2026-12-13 on 4d7a9c4. Full verify passes: GPU p99 14.1 ms, 0 darkness violations, shimmer p95 0.0145,
 ΔE mean ≤ 0.59, replay 6/6 captures and 45/45 states. C1 still fails, with the judge at 9/9. The playtest goes ahead
 anyway, as agreed. In progress on `claude/sparse-angular-stones`: rare large slabs, sparser angular stones, and
