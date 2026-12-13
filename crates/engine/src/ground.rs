@@ -350,6 +350,10 @@ pub struct Ground<B: Base> {
     /// generated region's ground costs microseconds a sample (a pure function of the cell, so
     /// remembering changes nothing; cleared past TOPS_MAX).
     tops: std::cell::RefCell<std::collections::HashMap<Cell, f32>>,
+    /// The base's surface layer by cell, remembered for relaxation the same way (building a
+    /// generated column takes several band C samples; it was most of a ground tick's cost while
+    /// sockets slumped, PG-G profile 2026-12-13).
+    surfaces: std::cell::RefCell<std::collections::HashMap<Cell, Option<Seg>>>,
     /// The square of cells around the player where the ground moves: (centre, half-width).
     /// None moves everywhere (tests, previews).
     focus: Option<(Cell, i32)>,
@@ -374,6 +378,7 @@ impl<B: Base> Ground<B> {
             active: BTreeSet::new(),
             changed: BTreeSet::new(),
             tops: Default::default(),
+            surfaces: Default::default(),
             focus: None,
             dormant: BTreeSet::new(),
         }
@@ -434,6 +439,25 @@ impl<B: Base> Ground<B> {
 
     pub fn height(&self, c: Cell) -> f32 {
         self.cols.get(&c).map(Column::top).unwrap_or_else(|| self.base_top(c))
+    }
+
+    /// The generated ground's surface height at c (remembered).
+    pub fn generated_top(&self, c: Cell) -> f32 {
+        self.base_top(c)
+    }
+
+    /// The base's surface layer at c, remembered.
+    fn base_surface(&self, c: Cell) -> Option<Seg> {
+        if let Some(s) = self.surfaces.borrow().get(&c) {
+            return *s;
+        }
+        let s = self.base.column(c).surface().copied();
+        let mut m = self.surfaces.borrow_mut();
+        if m.len() >= TOPS_MAX {
+            m.clear();
+        }
+        m.insert(c, s);
+        s
     }
 
     /// The base's top at c, remembered.
@@ -763,7 +787,7 @@ impl<B: Base> Ground<B> {
             let h = self.height(c);
             let top = match self.cols.get(&c) {
                 Some(col) => col.surface().copied(),
-                None => self.base.column(c).surface().copied(),
+                None => self.base_surface(c),
             };
             let Some(top) = top else { continue };
             let p = top.mat.props();

@@ -423,7 +423,11 @@ pub type GroundView = std::sync::Arc<BTreeMap<(i32, i32), GroundCell>>;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GroundCell {
-    pub top: f32,
+    /// Its surface above the generated ground there (m; negative in a dig or a footprint). Carried
+    /// so a tile need not work out the generated height again: in a region that is band C, and
+    /// tiles over stone sockets and footprints asked it four times a vertex (PG-G profile,
+    /// 2026-12-13).
+    pub rise: f32,
     pub mat: crate::ground::Mat,
     pub moisture: f32,
 }
@@ -462,8 +466,7 @@ fn edited(view: &GroundView, seed: u64, x: f64, z: f64) -> Option<(f64, [f32; 3]
     let (mut offset, mut cover, mut c) = (0.0, 0.0, [0.0f32; 3]);
     for (k, cell) in corners.iter().enumerate() {
         if let Some(g) = view.get(cell) {
-            let base = base_height(seed, (cell.0 as f64 + 0.5) * CELL, (cell.1 as f64 + 0.5) * CELL);
-            offset += wts[k] * (g.top as f64 - base);
+            offset += wts[k] * g.rise as f64;
             cover += wts[k];
             let a = disturbed_albedo(seed, g, x, z);
             for q in 0..3 {
@@ -612,6 +615,97 @@ pub fn tile_vertices_rect(seed: u64, key: Key, n_quads: usize, view: &GroundView
 
 /// A near-field tile over the region (W6): band C's ground and the flat tint of its fields, plus
 /// what the player changed. No stones or grains until band D derives them from the fields (W7).
+/// The region lattice's spacing (m): the coarsest level's vertex spacing.
+const REGION_LATTICE_M: f64 = TILE_M / 50.0;
+
+/// Band C read on the region lattice over one tile rect and its ring, for the levels finer than it.
+struct RegionLattice {
+    /// Vertices a lattice step, and the tile's first vertex in global vertex indices.
+    sub: i64,
+    g0: (i64, i64),
+    /// Lattice index of the first stored point, the stored width, and the heights and tints.
+    l0: (i64, i64),
+    w: usize,
+    h: Vec<f64>,
+    tint: Vec<[f64; 3]>,
+}
+
+impl RegionLattice {
+    /// None for a level whose vertices are no finer than the lattice (it reads band C directly).
+    fn new(
+        rw: &worldgen::RegionWorld,
+        key: Key,
+        n_quads: usize,
+        (ri, rj): (usize, usize),
+        (mx, mz): (usize, usize),
+    ) -> Option<Self> {
+        let per_tile = (TILE_M / REGION_LATTICE_M).round() as usize;
+        if n_quads <= per_tile || !n_quads.is_multiple_of(per_tile) {
+            return None;
+        }
+        let sub = (n_quads / per_tile) as i64;
+        let n = n_quads as i64;
+        let g0 = (key.0 as i64 * n, key.1 as i64 * n);
+        // The rect's ring of vertices runs from (ri - 1, rj - 1) to (ri + mx - 2, rj + mz - 2); a
+        // Catmull-Rom span needs one more lattice point on each side.
+        let lo = |g: i64, r: usize| (g + r as i64 - 1).div_euclid(sub) - 1;
+        let hi = |g: i64, r: usize, m: usize| (g + (r + m) as i64 - 2).div_euclid(sub) + 2;
+        let l0 = (lo(g0.0, ri), lo(g0.1, rj));
+        let l1 = (hi(g0.0, ri, mx), hi(g0.1, rj, mz));
+        let w = (l1.0 - l0.0 + 1) as usize;
+        let rows = (l1.1 - l0.1 + 1) as usize;
+        let mut h = Vec::with_capacity(w * rows);
+        let mut tint = Vec::with_capacity(w * rows);
+        for b in 0..rows as i64 {
+            for a in 0..w as i64 {
+                let (x, z) = ((l0.0 + a) as f64 * REGION_LATTICE_M, (l0.1 + b) as f64 * REGION_LATTICE_M);
+                let y = rw.height(x, z);
+                h.push(y);
+                tint.push(rw.tint(x, z, y));
+            }
+        }
+        Some(RegionLattice { sub, g0, l0, w, h, tint })
+    }
+
+    /// Height and tint at the tile's vertex (i, j) of the rect's ring frame (i = ri + column):
+    /// exactly the lattice values on lattice points.
+    fn at(&self, i: usize, j: usize, tint: bool) -> (f64, [f64; 3]) {
+        let gx = self.g0.0 + i as i64 - 1;
+        let gz = self.g0.1 + j as i64 - 1;
+        let (lx, lz) = (gx.div_euclid(self.sub), gz.div_euclid(self.sub));
+        let (tx, tz) =
+            (gx.rem_euclid(self.sub) as f64 / self.sub as f64, gz.rem_euclid(self.sub) as f64 / self.sub as f64);
+        let idx = |a: i64, b: i64| ((b - self.l0.1) as usize) * self.w + (a - self.l0.0) as usize;
+        let (wx, wz) = (catmull_rom(tx), catmull_rom(tz));
+        let mut y = 0.0;
+        for (b, wb) in wz.iter().enumerate() {
+            let mut row = 0.0;
+            for (a, wa) in wx.iter().enumerate() {
+                row += wa * self.h[idx(lx + a as i64 - 1, lz + b as i64 - 1)];
+            }
+            y += wb * row;
+        }
+        let mut c = [0.0; 3];
+        if tint {
+            let corners =
+                [(0, 0, (1.0 - tx) * (1.0 - tz)), (1, 0, tx * (1.0 - tz)), (0, 1, (1.0 - tx) * tz), (1, 1, tx * tz)];
+            for (a, b, w) in corners {
+                let t = self.tint[idx(lx + a, lz + b)];
+                for q in 0..3 {
+                    c[q] += w * t[q];
+                }
+            }
+        }
+        (y, c)
+    }
+}
+
+/// Catmull-Rom weights for the four points around a fraction t in [0, 1): [0, 1, 0, 0] at t = 0.
+fn catmull_rom(t: f64) -> [f64; 4] {
+    let (t2, t3) = (t * t, t * t * t);
+    [-0.5 * t3 + t2 - 0.5 * t, 1.5 * t3 - 2.5 * t2 + 1.0, -1.5 * t3 + 2.0 * t2 + 0.5 * t, 0.5 * t3 - 0.5 * t2]
+}
+
 fn region_tile(
     seed: u64,
     rw: &worldgen::RegionWorld,
@@ -627,12 +721,27 @@ fn region_tile(
     let (mx, mz) = (nx + 2, nz + 2);
     let mut h = vec![0.0f64; mx * mz];
     let mut col = vec![0.0f32; nx * nz];
+    // Band C's finest smooth form is about 4 m across, and its ledges and banks are bends, not
+    // steps: a level finer than the region lattice reads it there and interpolates between
+    // (Catmull-Rom for height, so shading shows no lattice; linear for the tint). Every level sees
+    // the same lattice values, so tiles, patches and levels agree. Sampled at every 5 mm vertex
+    // a fine tile took 1.7 s (4.3 s at worst) against the 250 ms budget, and each one held up its
+    // frame (PG-G dry run, 2026-12-13; decision 0022).
+    let lattice = RegionLattice::new(rw, key, n_quads, (ri, rj), (mx, mz));
     for j in 0..mz {
         for i in 0..mx {
             let (x, z) = (x0 + ((ri + i) as f64 - 1.0) * step, z0 + ((rj + j) as f64 - 1.0) * step);
-            let mut y = rw.height(x, z);
             let inner = (1..=nx).contains(&i) && (1..=nz).contains(&j);
-            let mut c = if inner { rw.tint(x, z, y).map(|v| v as f32) } else { [0.0; 3] };
+            let (mut y, mut c) = match &lattice {
+                Some(l) => {
+                    let (y, c) = l.at(ri + i, rj + j, inner);
+                    (y, c.map(|v| v as f32))
+                }
+                None => {
+                    let y = rw.height(x, z);
+                    (y, if inner { rw.tint(x, z, y).map(|v| v as f32) } else { [0.0; 3] })
+                }
+            };
             if let Some((offset, dc, w)) = edited(view, seed, x, z) {
                 y += offset;
                 let k = w as f32;
@@ -744,7 +853,14 @@ impl NearField {
                 .name(format!("nearfield-{}-{k}", level.n))
                 .spawn(move || {
                     while let Ok((key, build, view)) = rx.recv() {
-                        if tx.send((key, build, tile_vertices(seed, key, level.n, &view))).is_err() {
+                        let t = std::time::Instant::now();
+                        let v = tile_vertices(seed, key, level.n, &view);
+                        let ms = t.elapsed().as_secs_f64() * 1e3;
+                        // Past the 250 ms tile budget a due tile holds up its frame.
+                        if ms > 250.0 {
+                            log::info!("slow tile: level {} ({} quads) {key:?} in {ms:.0} ms", level.radius, level.n);
+                        }
+                        if tx.send((key, build, v)).is_err() {
                             break;
                         }
                     }
@@ -1029,14 +1145,92 @@ impl NearField {
 mod tests {
     use super::*;
 
+    /// A small region solved here (64², a few seconds), with the site frame at a point on a slope.
+    fn small_region() -> worldgen::RegionWorld {
+        use linger_planet::{band_b::Region, band_c::RegionField, region::RegionInput};
+        let input = RegionInput::from_json(include_str!("../../../regions/mojave-block.json")).unwrap();
+        let region = Region::solve(&input, 1, 64);
+        let field = RegionField::new(input, region);
+        // The steepest band B cell: ledges and gullies, the bends interpolation could round.
+        let r = &field.region;
+        let k = (0..r.n * r.n)
+            .filter(|&k| (2..r.n - 2).contains(&(k % r.n)) && (2..r.n - 2).contains(&(k / r.n)))
+            .max_by(|&a, &b| {
+                let s = |k: usize| (r.z[k + 1] - r.z[k - 1]).abs() + (r.z[k + r.n] - r.z[k - r.n]).abs();
+                s(a).total_cmp(&s(b))
+            })
+            .unwrap();
+        let origin = [((k % r.n) as f64 + 0.5) * r.cell, ((k / r.n) as f64 + 0.5) * r.cell];
+        let y0 = field.height(origin[0], origin[1]);
+        worldgen::RegionWorld { field, origin, y0, stops: Vec::new() }
+    }
+
+    #[test]
+    fn region_tiles_read_band_c_on_the_lattice_and_interpolate_closely_between() {
+        let rw = small_region();
+        let view = GroundView::default();
+        // The tile with the most band C relief among those near the site (sampled every 25 cm):
+        // gullies, ledges and channel banks, where interpolation could go wrong.
+        let detail = |x: f64, z: f64| rw.field.detail(rw.origin[0] + x, rw.origin[1] + z);
+        let relief = |k: Key| {
+            let (x0, z0) = (k.0 as f64 * TILE_M, k.1 as f64 * TILE_M);
+            let v: Vec<f64> = (0..64).map(|q| detail(x0 + (q % 8) as f64 * 0.25, z0 + (q / 8) as f64 * 0.25)).collect();
+            v.iter().cloned().fold(f64::MIN, f64::max) - v.iter().cloned().fold(f64::MAX, f64::min)
+        };
+        let key = (-60..60)
+            .step_by(3)
+            .flat_map(|a| (-60..60).step_by(3).map(move |b| (a, b)))
+            .max_by(|&a, &b| relief(a).total_cmp(&relief(b)).then(a.cmp(&b)))
+            .unwrap();
+        eprintln!("tile {key:?}: band C relief {:.2} m", relief(key));
+        assert!(relief(key) > 0.2, "no band C relief to test against");
+        for &n in &[400usize, 200, 100] {
+            let full = region_tile(1, &rw, key, n, &view, [0, n, 0, n]);
+            let step = TILE_M / n as f64;
+            let sub = n / 50;
+            let (x0, z0) = (key.0 as f64 * TILE_M, key.1 as f64 * TILE_M);
+            let mut errs = Vec::new();
+            for j in 0..=n {
+                for i in 0..=n {
+                    let (x, z) = (x0 + i as f64 * step, z0 + j as f64 * step);
+                    let y = full[j * (n + 1) + i].pos[1] as f64 - LIFT_M;
+                    let direct = rw.height(x, z);
+                    if i % sub == 0 && j % sub == 0 {
+                        // On the lattice: band C itself (to f32 rounding of the vertex).
+                        let l = rw.height(
+                            (key.0 as i64 * 50 + (i / sub) as i64) as f64 * REGION_LATTICE_M,
+                            (key.1 as i64 * 50 + (j / sub) as i64) as f64 * REGION_LATTICE_M,
+                        );
+                        assert_eq!((l + LIFT_M) as f32, full[j * (n + 1) + i].pos[1], "n {n} lattice point ({i}, {j})");
+                    }
+                    errs.push((y - direct).abs());
+                }
+            }
+            errs.sort_by(f64::total_cmp);
+            let (p99, max) = (errs[errs.len() * 99 / 100], errs[errs.len() - 1]);
+            eprintln!("n {n}: interpolation error p99 {:.2} mm, max {:.2} mm", p99 * 1e3, max * 1e3);
+            // Measured 0.2 mm at worst on 0.7 m of band C relief across the tile.
+            assert!(max < 0.002, "n {n}: max error {:.2} mm", max * 1e3);
+            // A patch rect matches the whole tile.
+            let r = [15, 80, 100, 160].map(|v| v * n / 200);
+            let part = region_tile(1, &rw, key, n, &view, r);
+            let w = r[1] - r[0] + 1;
+            for (row, j) in (r[2]..=r[3]).enumerate() {
+                for i in r[0]..=r[1] {
+                    let (a, b) = (full[j * (n + 1) + i], part[row * w + i - r[0]]);
+                    assert!(a.pos == b.pos && a.nrm == b.nrm, "n {n} vertex ({i}, {j}) differs in the patch");
+                }
+            }
+        }
+    }
+
     #[test]
     fn a_patched_rect_matches_the_rebuilt_tile() {
         // A footprint's cells, then the rect patch() would write, against the whole tile rebuilt.
         let mut cells = BTreeMap::new();
         for i in 20..32 {
             for j in 60..66 {
-                let top = base_height(1, (i as f64 + 0.5) * 0.02, (j as f64 + 0.5) * 0.02) as f32 - 0.015;
-                cells.insert((i, j), GroundCell { top, mat: crate::ground::Mat::Sand, moisture: 0.0 });
+                cells.insert((i, j), GroundCell { rise: -0.015, mat: crate::ground::Mat::Sand, moisture: 0.0 });
             }
         }
         let view: GroundView = std::sync::Arc::new(cells);

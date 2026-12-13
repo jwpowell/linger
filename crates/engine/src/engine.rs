@@ -1164,8 +1164,22 @@ impl Engine {
         let eye = DVec3::from(self.camera.pos);
         let f = self.camera.forward();
         let ahead = DVec3::new(f.x, 0.0, f.z).normalize_or(DVec3::NEG_Z);
-        for (id, p, r) in self.stones.tick(eye, ahead, &self.scene.objects, &mut self.ground) {
+        let t0 = Instant::now();
+        let (fields, updates) = (self.stones.field_builds, self.stones.field_updates);
+        let moved = self.stones.tick(eye, ahead, &self.scene.objects, &mut self.ground);
+        let n = moved.len();
+        for (id, p, r) in moved {
             self.scene.set_pose(&id, p, r);
+        }
+        let ms = t0.elapsed().as_secs_f64() * 1e3;
+        if ms > 5.0 {
+            log::info!(
+                "slow stones tick: {ms:.1} ms, {} bodies, {n} awake, {} fast, {} heightfield builds, {} updates",
+                self.stones.active(),
+                self.stones.fast(),
+                self.stones.field_builds - fields,
+                self.stones.field_updates - updates
+            );
         }
     }
 
@@ -1218,7 +1232,10 @@ impl Engine {
                 .touched()
                 .filter(|(_, c)| c.disturbed)
                 .filter_map(|(k, c)| {
-                    c.surface().map(|s| (*k, GroundCell { top: c.top(), mat: s.mat, moisture: s.moisture }))
+                    c.surface().map(|s| {
+                        let rise = c.top() - self.ground.generated_top(*k);
+                        (*k, GroundCell { rise, mat: s.mat, moisture: s.moisture })
+                    })
                 })
                 .collect(),
         );
@@ -1276,12 +1293,13 @@ impl Engine {
             let (i0, i1) = (cell_of(qi), cell_of(qi + 1) + 1);
             let (j0, j1) = (cell_of(qj), cell_of(qj + 1) + 1);
             for i in i0..=i1 {
-                for (&(ci, cj), c) in view.range((i, j0)..=(i, j1)) {
+                for (&(ci, cj), _) in view.range((i, j0)..=(i, j1)) {
                     let (x, z) = ((ci as f64 + 0.5) * CELL, (cj as f64 + 0.5) * CELL);
                     if quad(x, z) != (qi, qj) {
                         continue;
                     }
-                    let need = crate::nearfield::coarse_plane(self.seed, x, z) - c.top as f64 + 0.02;
+                    let need =
+                        crate::nearfield::coarse_plane(self.seed, x, z) - self.ground.height((ci, cj)) as f64 + 0.02;
                     if need > 0.0 {
                         for v in [(qi, qj), (qi + 1, qj), (qi, qj + 1), (qi + 1, qj + 1)] {
                             let d = drop.entry(v).or_insert(0.0);
