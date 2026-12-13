@@ -33,19 +33,41 @@ void main() {
     }
     if (hit) {
         vec3 p = dir * t;
+        // Surface water and wet ground (G2): only on the ground, not on rocks and plants.
+        vec2 wat = (g_hit_flags & 1u) != 0u ? water_sample(p) : vec2(0);
+        albedo = mix(albedo, wet_albedo(albedo), clamp(max(wat.y, wat.x > WATER_SHOW_M ? 1.0 : 0.0), 0.0, 1.0));
         amax = max(albedo.r, max(albedo.g, albedo.b));
-        prev = previous_pixel(p, false);
         uint s = uint(px.x) * 1973u + uint(px.y) * 9277u + F.ints.x * 26699u;
         vec3 es, ek, el, em;
         // Direct light from every source (ek is starlight alone here), plus the sky and one bounce.
         illuminance(p, n, s, 0u, es, ek, el, em);
         vec3 ind = indirect_illuminance(p, n, s, F.ints.w);
         L = albedo / PI * (es + ek + el + em + ind);
-        L = through_sand(L, dir, t, n, es, ind);
+        float tv = t;
+        if (wat.x > WATER_SHOW_M) {
+            // The ray met the bed under water: step back to the surface, which lies the depth
+            // above the bed, and shade the surface and the turbid layer under it.
+            float tw = max(t - wat.x / max(-dir.y, 0.05), 0.0);
+            vec3 pw = dir * tw;
+            vec3 nw = water_normal(pw);
+            float c = clamp(dot(-dir, nw), 0.0, 1.0);
+            float fr = WATER_F0 + (1.0 - WATER_F0) * pow(1.0 - c, 5.0);
+            vec3 lr = water_reflection(pw + nw * 1e-3, reflect(dir, nw));
+            // Light down to the bed and back up through the silt: path length in the water.
+            float path = (t - tw) + wat.x;
+            float tr = exp(-WATER_SIGMA * path);
+            vec3 inscatter = WATER_SILT / PI * (es + ek + el + em + ind) * (1.0 - tr);
+            L = fr * lr + (1.0 - fr) * (L * tr + inscatter);
+            n = nw;
+            tv = tw;
+            p = pw;
+        }
+        prev = previous_pixel(p, false);
+        L = through_sand(L, dir, tv, n, es, ind);
         vec3 thr;
-        vec3 air = aerial(dir, t, thr);
+        vec3 air = aerial(dir, tv, thr);
         L = L * thr + air;
-        depth = t;
+        depth = tv;
     } else {
         prev = previous_pixel(dir, true);
         L = sky_radiance(dir) + discs_radiance(dir) + stars_radiance(dir, F.stars_info.y);

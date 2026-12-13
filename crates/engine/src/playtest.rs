@@ -58,7 +58,7 @@ pub const SCENARIOS: [Scenario; 7] = [
 pub const HELP: &[&str] = &[
     "WASD / arrows  walk     Shift  brisk walk     click  capture mouse to look (Esc frees it)",
     "[ / ]  time -/+ 30 min (Shift: 5 min)     T  next time of day",
-    "F (or click while looking)  spade: dig where you look, F again throws the load",
+    "F (or click while looking)  spade: dig where you look, F again throws the load     R  rain on/off",
     "1-7  scenarios (below)     L  lamp     N  write a note     H  hide this help",
 ];
 
@@ -159,6 +159,8 @@ pub enum Control {
     Scenario(usize),
     /// Work the spade where the player looks (G1).
     Spade,
+    /// Start or stop a desert thunderstorm's rain (G2), until the weather front (W5) brings it.
+    Rain,
 }
 
 impl Control {
@@ -171,6 +173,7 @@ impl Control {
             "KeyT" => Control::NextTime,
             "KeyH" => Control::Help,
             "KeyF" => Control::Spade,
+            "KeyR" => Control::Rain,
             d if d.len() == 6 && d.starts_with("Digit") => {
                 let n: usize = d[5..].parse().ok()?;
                 if !(1..=SCENARIOS.len()).contains(&n) {
@@ -199,6 +202,21 @@ impl Engine {
             Control::Help => self.hud.help = !self.hud.help,
             Control::Spade => {
                 self.spade_use()?;
+            }
+            Control::Rain => {
+                // A summer thunderstorm cell over a desert wash rains 25 to 75 mm/h for a short while.
+                let on = self.scene.weather.rain_mm_h == 0.0;
+                let rain_mm_h = if on { 50.0 } else { 0.0 };
+                self.hud.toast(if on { "Rain: thunderstorm, 50 mm/h" } else { "Rain stops" });
+                self.commit(Change::Dev {
+                    // A storm cell overhead hides the sun; it clears when the rain passes.
+                    op: DevOp::Weather {
+                        cloud_cover: Some(if on { 0.95 } else { 0.0 }),
+                        wind_speed: None,
+                        wind_dir_deg: None,
+                        rain_mm_h: Some(rain_mm_h),
+                    },
+                })?;
             }
             Control::Scenario(i) => {
                 let s = &SCENARIOS[i];

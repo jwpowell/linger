@@ -16,6 +16,8 @@ use crate::worldgen::{self, Kind};
 
 pub const FRAMES_IN_FLIGHT: usize = 2;
 pub const MAX_INSTANCES: usize = 8192;
+/// Cells in the surface-water window the shaders read (engine::WATER_N squared).
+const WATER_CELLS: usize = crate::engine::WATER_N * crate::engine::WATER_N;
 pub const MAX_LIGHTS: usize = 256;
 /// On-screen text grid (shaders/hud.glsl): characters per line and lines.
 pub const HUD_COLS: usize = 96;
@@ -237,6 +239,9 @@ struct Slot {
     probe: Buffer,
     kout: Buffer,
     hud: Buffer,
+    /// Surface water for the shaders (G2): header and (depth, wetness) per cell.
+    water: Buffer,
+    water_seen: u64,
     set: vk::DescriptorSet,
     queries: vk::QueryPool,
     pending: Option<Pending>,
@@ -300,6 +305,10 @@ pub struct Renderer {
     retired: Vec<(u64, vk::Pipeline)>,
     /// HUD text for the post pass: [cols, rows, scale, on] then the characters, four to a word.
     hud_data: Vec<u32>,
+    /// Surface water grid as the shaders see it, and a counter bumped when it changes.
+    water_cells: Vec<[f32; 2]>,
+    water_ver: u64,
+    water_head: [f32; 8],
     vertices: Buffer,
     indices: Buffer,
     materials: Buffer,
@@ -364,6 +373,7 @@ impl Renderer {
             bn(24, T::STORAGE_IMAGE, 2),
             bn(25, T::STORAGE_IMAGE, 2),
             b(26, T::STORAGE_BUFFER),
+            b(27, T::STORAGE_BUFFER),
         ];
         let set_layout = unsafe {
             d.create_descriptor_set_layout(&vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings), None)?
@@ -380,7 +390,7 @@ impl Renderer {
         let sizes = [
             vk::DescriptorPoolSize { ty: T::ACCELERATION_STRUCTURE_KHR, descriptor_count: n },
             vk::DescriptorPoolSize { ty: T::STORAGE_IMAGE, descriptor_count: 15 * n },
-            vk::DescriptorPoolSize { ty: T::STORAGE_BUFFER, descriptor_count: 12 * n },
+            vk::DescriptorPoolSize { ty: T::STORAGE_BUFFER, descriptor_count: 16 * n },
             vk::DescriptorPoolSize { ty: T::UNIFORM_BUFFER, descriptor_count: n },
         ];
         let pool = unsafe {
@@ -502,6 +512,9 @@ impl Renderer {
             pipelines: HashMap::new(),
             retired: Vec::new(),
             hud_data: vec![0; 4 + HUD_COLS * HUD_ROWS / 4],
+            water_cells: vec![[0.0; 2]; WATER_CELLS],
+            water_ver: 1,
+            water_head: [0.0; 8],
             vertices,
             indices,
             materials,
@@ -536,6 +549,22 @@ impl Renderer {
     pub fn set_albedo(&mut self, id: u32, rgb: [f32; 3]) {
         let m = worldgen::MATERIALS[id as usize];
         self.materials.write(id as usize * 16, &[[rgb[0], rgb[1], rgb[2], m.2]]);
+    }
+
+    /// Surface water cells, (water level m or -1e6 where dry, wetness 0-1) row by row (G2); copied
+    /// to each frame slot once.
+    pub fn set_water_cells(&mut self, cells: impl Iterator<Item = [f32; 2]>) {
+        for (d, c) in self.water_cells.iter_mut().zip(cells) {
+            *d = c;
+        }
+        self.water_ver += 1;
+    }
+
+    /// Where the water grid lies this frame: its south-west corner relative to the camera (x, z),
+    /// cell size and cells per side; then the rain rate (mm/h), the time (s) for ripples and the
+    /// camera's height.
+    pub fn set_water_head(&mut self, head: [f32; 8]) {
+        self.water_head = head;
     }
 
     /// Set the heights of coarse ground vertices, (index in the mesh, height), and rebuild its BLAS:
@@ -772,6 +801,7 @@ impl Renderer {
         )?;
         let hud =
             ctx.create_buffer(((4 + HUD_COLS * HUD_ROWS / 4) * 4) as u64, ssbo, MemoryLocation::CpuToGpu, "hud")?;
+        let water = ctx.create_buffer((32 + WATER_CELLS * 8) as u64, ssbo, MemoryLocation::CpuToGpu, "water")?;
         let sls = [self.set_layout];
         let set = unsafe {
             d.allocate_descriptor_sets(
@@ -800,6 +830,8 @@ impl Renderer {
             probe,
             kout,
             hud,
+            water,
+            water_seen: 0,
             set,
             queries,
             pending: None,
@@ -836,6 +868,7 @@ impl Renderer {
         };
         let (i24, i25) = (pair(&t.accum), pair(&t.geo));
         let b26 = buf(&s.hud);
+        let b27 = buf(&s.water);
         use vk::DescriptorType as T;
         let w = |b: u32| vk::WriteDescriptorSet::default().dst_set(s.set).dst_binding(b);
         let writes = [
@@ -866,6 +899,7 @@ impl Renderer {
             w(24).descriptor_type(T::STORAGE_IMAGE).image_info(&i24),
             w(25).descriptor_type(T::STORAGE_IMAGE).image_info(&i25),
             w(26).descriptor_type(T::STORAGE_BUFFER).buffer_info(&b26),
+            w(27).descriptor_type(T::STORAGE_BUFFER).buffer_info(&b27),
         ];
         unsafe { self.ctx.device.update_descriptor_sets(&writes, &[]) };
     }
@@ -1186,6 +1220,11 @@ impl Renderer {
             .collect();
         s.lights.write(0, &ld);
         s.hud.write(0, &self.hud_data);
+        s.water.write(0, &self.water_head);
+        if s.water_seen != self.water_ver {
+            s.water.write(32, &self.water_cells);
+            s.water_seen = self.water_ver;
+        }
         if let Some(pj) = &probe {
             let mut buf = vec![[0f32; 4]; MAX_PROBES * 2];
             for (i, (p, n)) in pj.points.iter().zip(&pj.normals).enumerate().take(MAX_PROBES) {
@@ -1515,6 +1554,7 @@ impl Drop for Renderer {
                     &mut s.probe,
                     &mut s.kout,
                     &mut s.hud,
+                    &mut s.water,
                 ] {
                     ctx.destroy_buffer(b);
                 }

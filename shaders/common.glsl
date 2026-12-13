@@ -90,6 +90,11 @@ layout(set = 0, binding = 25, rgba32f) uniform image2D img_geo[2];
 // On-screen text (dev HUD): info = (cols, rows, scale, on), then characters, four to a word.
 layout(std430, set = 0, binding = 26) readonly buffer Hud { uvec4 hud_info; uint hud_text[]; };
 
+// Surface water near the player (G2, water.rs): a grid of cells, each (depth m, surface wetness 0-1).
+// head[0] = south-west corner relative to the camera (x, z), cell size, cells per side;
+// head[1] = rain (mm/h), time (s).
+layout(std430, set = 0, binding = 27) readonly buffer Water { vec4 water_head[2]; vec2 water_cells[]; };
+
 layout(push_constant) uniform PC { uvec4 a; uvec4 b; } pc;
 
 const float PI = 3.14159265358979;
@@ -307,4 +312,5 @@ float max3(vec3 v) { return max(v.x, max(v.y, v.z)); }
 vec3 aces(vec3 x) { return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0); }
 vec3 srgb(vec3 c) { return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c)); }
 
+#include "water.glsl"
 #include "eye.glsl"

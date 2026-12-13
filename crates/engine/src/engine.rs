@@ -328,6 +328,38 @@ pub struct Engine {
     /// Ground cells changed since the tiles and coarse mesh last caught up.
     ground_dirty: std::collections::BTreeSet<crate::ground::Cell>,
     pub spade: Spade,
+    /// Surface water on the ground around the spawn point (G2).
+    pub surface_water: crate::water::Water,
+}
+
+/// Water cells per side of the water window: 24 m at 5 cm (water::CELL).
+pub const WATER_N: usize = 480;
+
+/// What surface water stands on: the dug ground where there is some, else the generated surface,
+/// and how that surface soaks.
+pub struct WorldBed<'a> {
+    pub ground: &'a crate::ground::Ground<crate::ground::WashBase>,
+    pub seed: u64,
+}
+
+impl crate::water::Bed for WorldBed<'_> {
+    fn bed(&self, i: i32, j: i32) -> (f32, crate::water::Soak) {
+        use crate::ground::{Ground, Mat, WashBase};
+        use linger_planet::wash::Surface;
+        let (x, z) = ((i as f64 + 0.5) * crate::water::CELL, (j as f64 + 0.5) * crate::water::CELL);
+        if let Some(h) = self.ground.disturbed_height(x, z) {
+            let col = self.ground.column(Ground::<WashBase>::cell_at(x, z));
+            let m = col.surface().map(|s| s.mat).unwrap_or(Mat::Sand);
+            return (h, crate::water::Soak::of(m));
+        }
+        let m = match crate::nearfield::surface_at(self.seed, x, z).0 {
+            Surface::BedSand => Mat::Sand,
+            Surface::BarGravel => Mat::Gravel,
+            Surface::Pavement => Mat::Pavement,
+            Surface::Bank => Mat::Silt,
+        };
+        (crate::nearfield::coarse_plane(self.seed, x, z) as f32, crate::water::Soak::of(m))
+    }
 }
 
 /// The spade (G1): what it holds, and the work under way.
@@ -407,6 +439,7 @@ impl Engine {
         }
 
         let camera = replay.as_ref().map(|r| r.header.camera.clone()).unwrap_or_else(|| Camera::spawn(seed));
+        let spawn_xz = (camera.pos[0], camera.pos[2]);
         let orbit = {
             let w = crate::worldgen::world(seed);
             env::Orbit::new(&w.planet.astro, &w.planet.site)
@@ -547,6 +580,15 @@ impl Engine {
             host_keys: 0,
             drop_history: true,
             nearfield: crate::nearfield::LEVELS.iter().map(|l| crate::nearfield::NearField::new(seed, *l)).collect(),
+            surface_water: {
+                let t = Instant::now();
+                let g = crate::ground::Ground::new(crate::ground::WashBase { seed });
+                let (ci, cj) = crate::water::Water::cell_at(spawn_xz.0, spawn_xz.1);
+                let half = (WATER_N / 2) as i32;
+                let w = crate::water::Water::new(WATER_N, (ci - half, cj - half), &WorldBed { ground: &g, seed });
+                log::info!("water window {} m around the spawn, bed read in {:.0} ms", WATER_N as f64 * crate::water::CELL, t.elapsed().as_secs_f64() * 1e3);
+                w
+            },
             ground: crate::ground::Ground::new(crate::ground::WashBase { seed }),
             ground_dirty: Default::default(),
             spade: Spade::default(),
@@ -821,6 +863,18 @@ impl Engine {
             }
         }
         self.ground.settle(GROUND_SWEEPS);
+        // Water steps at 30 Hz (I7 budget; the pipe model is stable at this step for any depth
+        // under about 0.9 m).
+        if self.tick % 2 == 0 {
+            self.surface_water.rain = (self.scene.weather.rain_mm_h / 3.6e6) as f32;
+            self.surface_water.step(2.0 * TICK_DT);
+            let w = &self.surface_water;
+            // The shaders get the water level (bed + depth; far below anything where dry) so stones
+            // stand out of a film thinner than they are tall.
+            self.r.set_water_cells(
+                w.depth.iter().zip(w.bed()).zip(&w.wet).map(|((&d, &b), &e)| [if d > 2e-4 { b + d } else { -1e6 }, e]),
+            );
+        }
         self.ground_dirty.extend(self.ground.take_changed());
         if !self.ground_dirty.is_empty() && (self.tick.is_multiple_of(GROUND_PUSH_TICKS) || self.ground.is_settled()) {
             self.push_ground();
@@ -860,6 +914,14 @@ impl Engine {
                 let (x, z) = ((i + di) as f64 * CELL, (j + dj) as f64 * CELL);
                 keys.insert(((x / TILE_M).floor() as i32, (z / TILE_M).floor() as i32));
             }
+        }
+        // The water's bed follows the ground: re-read it over the changed cells' bounding box.
+        if let (Some(lo), Some(hi)) = (dirty.iter().map(|c| c.0).min(), dirty.iter().map(|c| c.0).max()) {
+            let (j_lo, j_hi) = (dirty.iter().map(|c| c.1).min().unwrap_or(0), dirty.iter().map(|c| c.1).max().unwrap_or(0));
+            let to_w = |gi: i32| ((gi as f64 * CELL) / crate::water::CELL).floor() as i32;
+            let o = self.surface_water.origin;
+            let bed = WorldBed { ground: &self.ground, seed: self.seed };
+            self.surface_water.refresh_bed(&bed, (to_w(lo) - o.0 - 1, to_w(j_lo) - o.1 - 1), (to_w(hi) - o.0 + 2, to_w(j_hi) - o.1 + 2));
         }
         let frame = self.frame_index();
         for nf in &mut self.nearfield {
@@ -1141,6 +1203,22 @@ impl Engine {
         let hud = self.hud.lines(self.hour_now(), self.r.frame_index());
         let scale = if self.r.extent.height >= 1200 { 2 } else { 1 };
         self.r.set_hud(&hud, scale);
+        {
+            // The water grid relative to the camera, in f64 then rounded (camera-relative rendering).
+            let w = &self.surface_water;
+            let c = &self.camera.pos;
+            let cell = crate::water::CELL;
+            self.r.set_water_head([
+                (w.origin.0 as f64 * cell - c[0]) as f32,
+                (w.origin.1 as f64 * cell - c[2]) as f32,
+                cell as f32,
+                w.n as f32,
+                self.scene.weather.rain_mm_h as f32,
+                (self.tick as f64 * TICK_DT % 3600.0) as f32,
+                c[1] as f32,
+                0.0,
+            ]);
+        }
         let t_render = Instant::now();
         let ok = self.r.render(
             &u,

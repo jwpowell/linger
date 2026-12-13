@@ -38,7 +38,7 @@ pub const METHODS: &[(&str, &str)] = &[
         "env.time",
         "{hour? | planet_time_s? | offset_s?, settle?: true} Set planet time (dev overlay); settle adapts the eye at once",
     ),
-    ("env.weather", "{cloud_cover?, wind_speed?, wind_dir_deg?}"),
+    ("env.weather", "{cloud_cover?, wind_speed?, wind_dir_deg?, rain_mm_h?}"),
     ("overlay.list", "Every dev change in the overlay"),
     ("overlay.remove", "{seq} Remove one overlay entry"),
     ("overlay.clear", "Remove the whole overlay"),
@@ -69,8 +69,9 @@ pub const METHODS: &[(&str, &str)] = &[
     ("hud.show", "{on?} Show or hide the playtest HUD (headless it is drawn into captures, to check it)"),
     (
         "hud.key",
-        "{key, shift?} Press a playtest key as the player would: BracketLeft/Right, KeyT, KeyH, KeyF (spade), Digit1-7",
+        "{key, shift?} Press a playtest key as the player would: BracketLeft/Right, KeyT, KeyH, KeyF (spade), KeyR (rain), Digit1-7",
     ),
+    ("water.state", "{pos?: [x, z]} Surface water: depth at pos (default the last bite), volumes, wet cells"),
     ("spade.use", "Work the spade where the player looks, as the F key does; replies with the effort or why not"),
     (
         "ground.state",
@@ -408,6 +409,7 @@ impl Engine {
                     cloud_cover: f64_at(p, "cloud_cover"),
                     wind_speed: f64_at(p, "wind_speed"),
                     wind_dir_deg: f64_at(p, "wind_dir_deg"),
+                    rain_mm_h: f64_at(p, "rain_mm_h"),
                 },
             },
             "overlay.remove" => {
@@ -597,6 +599,19 @@ impl Engine {
             "help" => json!(METHODS.iter().map(|(m, d)| json!({"method": m, "params": d})).collect::<Vec<_>>()),
             "ping" => json!({"frame": self.r.frame_index(), "tick": self.tick}),
             "spade.use" => self.spade_use()?,
+            "water.state" => {
+                let w = &self.surface_water;
+                let (x, z) = match p.get("pos").and_then(|v| v.as_array()) {
+                    Some(a) => (a[0].as_f64().unwrap_or(0.0), a[1].as_f64().unwrap_or(0.0)),
+                    None => self.spade.last_dig.unwrap_or((self.camera.pos[0], self.camera.pos[2])),
+                };
+                let c = crate::water::Water::cell_at(x, z);
+                let wet = w.depth.iter().filter(|&&d| d > crate::water::WET_M).count();
+                let max = w.depth.iter().cloned().fold(0.0f32, f32::max);
+                json!({"pos": [x, z], "depth_m": w.depth_at(c), "rain_mm_h": self.scene.weather.rain_mm_h,
+                       "surface_m3": w.volume(), "soaked_m3": w.soaked_volume(), "left_window_m3": w.lost_m3,
+                       "wet_cells": wet, "max_depth_m": max, "tick": self.tick})
+            }
             "ground.state" => {
                 let pos = p.get("pos").and_then(|v| v.as_array());
                 let (x, z) = match pos {
