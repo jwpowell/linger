@@ -441,7 +441,8 @@ fn disturbed_albedo(seed: u64, g: &GroundCell, x: f64, z: f64) -> [f32; 3] {
         Mat::Gravel => worldgen::MAT_GRAVEL,
         Mat::Pavement | Mat::Silt => worldgen::MAT_SILT,
         Mat::Caliche => worldgen::MAT_CALICHE,
-        Mat::DebrisFlow => worldgen::MAT_DEBRIS_FLOW,
+        Mat::DebrisFlow | Mat::Colluvium => worldgen::MAT_DEBRIS_FLOW,
+        Mat::Rock => worldgen::MAT_GREY,
     };
     let wet = 1.0 - 0.5 * (g.moisture / 0.1).clamp(0.0, 1.0);
     grain_albedo(seed, m, x, z).map(|v| v * wet)

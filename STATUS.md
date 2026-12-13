@@ -1,8 +1,31 @@
 # Status
 
-Updated 2026-12-13 (night).
+Updated 2026-12-13 (late night).
 
 ## Now
+
+PG-G played 2026-12-13 (playtest-5). Jeremy: the 1 km scale looks great. He wants the place to feel like it came
+from a natural process, not to show its reasons (a 2D map can serve for examining the generator). Rough edges:
+ghosting on movement, occlusion artifacts, and stones evenly spread in one size on steep slopes. Answered on
+`claude/generator`:
+- Stones (decision 0023, docs/references/desert-slope.md, 14 CC0 slope photos): seven size classes from 3 cm to
+  3.8 m on a fragmentation law, coarse lag on rill floors, blocks near the critical slope, downslope patches with
+  fine-soil pockets, coloured by their source bed; bare rock keeps 35 to 65% cover. Test on the three steepest bare
+  slopes: about 7,500 small to 120 to 260 large stones each, 0.5 m pockets 17%, bare metres 1 to 2%, large-stone
+  4 m variance over mean 2.8 to 3.3, coarser on hollow floors. In game: 41k stones near the start and stops (was
+  22k), 60 fps.
+- Black arc (note 1): the far mesh, at band B's height, floated over band C's gullies and its underside showed
+  from gully floors. It now lies under the lowest of nine band C samples. The 2 m near ring follows the player
+  (it was fixed around the start, 8 km from note 1).
+- Spade (note 2): the near ring lidded holes past 15 cm (now lowered under dug ground), and every region cell
+  had the wash's strata (caliche at 6 to 10 cm, minutes a bite). Region cells now take their column from the
+  fields: playa silt, thread sand, bar gravel over sand, or stony colluvium (5 to 80 cm by steepness) over rock.
+  Long bites toast their time.
+- Ghosting: the form view lights its sky with 4 rays a frame and clamps history tighter (1.25 to 1.5 sd).
+  Headless camera moves showed only small effects (27 to 48% fewer pixels off by more than 4% mid-turn); not
+  reproduced as strongly as Jeremy saw it. Dark blotches that faded within about 10 s of arriving at a stop
+  were seen once and not pinned down.
+- B (field tints) and I (why) are off the help; they remain as dev keys.
 
 PG-G dry runs, 2026-12-13 night (`scripts/luau/pgg_dry_run.luau`, all six stops by their keys, headless, uncontended).
 - A ground runaway on generated slopes OOMed the machine (19.6 s ticks, 400k cells, 1,100 stones). Fixed: the ground

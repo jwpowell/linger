@@ -45,6 +45,9 @@ impl Soak {
             Mat::Silt => (2.0, 0.20, 0.25),
             Mat::DebrisFlow => (10.0, 0.15, 0.20),
             Mat::Caliche => (0.2, 0.25, 0.05),
+            Mat::Colluvium => (8.0, 0.15, 0.20),
+            // Jointed rock takes water only along its joints.
+            Mat::Rock => (0.5, 0.25, 0.03),
         };
         Soak { ks: ks_mm_h / 3.6e6, psi, dtheta }
     }
@@ -77,8 +80,10 @@ impl Erode {
             Mat::Sheetflood => (2.0, 3e-5, 0.5),
             Mat::DebrisFlow => (6.0, 1e-5, 0.4),
             Mat::Caliche => (50.0, 1e-7, 0.8),
+            Mat::Colluvium => (6.0, 1e-5, 0.4),
+            Mat::Rock => (200.0, 1e-8, 0.5),
         };
-        if loose && m != Mat::Caliche {
+        if loose && m != Mat::Caliche && m != Mat::Rock {
             Erode { tau_c: tau_c / 3.0, rate: rate * 3.0, fine }
         } else {
             Erode { tau_c, rate, fine }

@@ -40,6 +40,10 @@ pub enum Mat {
     DebrisFlow = 5,
     /// Sheetflood beds: laminated sand and fine gravel.
     Sheetflood = 6,
+    /// Colluvium: angular rock pieces in a silty matrix, crept and washed down a slope.
+    Colluvium = 7,
+    /// Bedrock, weathered and jointed near the surface: a spade barely scrapes it.
+    Rock = 8,
 }
 
 pub struct Props {
@@ -65,6 +69,8 @@ impl Mat {
             Mat::Caliche => "caliche",
             Mat::DebrisFlow => "debris-flow beds",
             Mat::Sheetflood => "sheetflood beds",
+            Mat::Colluvium => "stony slope soil",
+            Mat::Rock => "rock",
         }
     }
 
@@ -110,6 +116,23 @@ impl Mat {
                 cohesion_dry: 200.0,
                 cohesion_damp: 2000.0,
                 dig_m3_per_h: 1.4,
+            },
+            // Stony colluvium digs like a gravelly clay loam with stones: hard going.
+            Mat::Colluvium => Props {
+                density: 1900.0,
+                repose_deg: 38.0,
+                cohesion_dry: 3000.0,
+                cohesion_damp: 5000.0,
+                dig_m3_per_h: 0.5,
+            },
+            // Weathered jointed rock: a pick's work; a spade takes flakes (handbook: rippable rock
+            // by hand well under a hundredth of a cubic metre an hour).
+            Mat::Rock => Props {
+                density: 2500.0,
+                repose_deg: 45.0,
+                cohesion_dry: 1.0e6,
+                cohesion_damp: 1.0e6,
+                dig_m3_per_h: 0.005,
             },
         }
     }
@@ -233,6 +256,9 @@ impl Base for WashBase {
         use linger_planet::wash::{Deposit, Surface};
         let (x, z) = ((c.0 as f64 + 0.5) * CELL, (c.1 as f64 + 0.5) * CELL);
         let top = crate::nearfield::base_height(self.seed, x, z) as f32;
+        if let Some(rw) = crate::worldgen::region(self.seed) {
+            return region_column(rw, x, z, top);
+        }
         let (surface, si) = crate::nearfield::surface_at(self.seed, x, z);
         let w = &crate::worldgen::world(self.seed).wash;
         // Layers from the top down as (material, thickness, moisture).
@@ -305,6 +331,43 @@ impl Base for WashBase {
         }
         Column { datum: top - DEPTH, segs: merged, disturbed: false }
     }
+}
+
+/// The ground under a point of a generated region, from its fields (PG-G: the wash's strata,
+/// pavement over silt over caliche, lay under every crest and canyon floor, and the spade met
+/// caliche a few centimetres down everywhere):
+/// - a dry lake: silt, crusted and dry on top, damp below;
+/// - a wash thread's floor: bed sand, dry in its top 15 cm;
+/// - other alluvium: bar gravel over sand;
+/// - rock: a mantle of stony slope soil (colluvium), thick on gentle ground and a few centimetres
+///   near the critical slope, over weathered rock.
+fn region_column(rw: &crate::worldgen::RegionWorld, x: f64, z: f64, top: f32) -> Column {
+    let (rx, rz) = (rw.origin[0] + x, rw.origin[1] + z);
+    let s = rw.field.surface(rx, rz);
+    let f = rw.field.fields(rx, rz);
+    let mut down: Vec<(Mat, f32, f32)> = Vec::new();
+    if f.playa {
+        down.push((Mat::Silt, 0.1, 0.02));
+        down.push((Mat::Silt, DEPTH - 0.1, 0.08));
+    } else if s.wash >= 0.5 {
+        if s.thread >= 0.5 {
+            down.push((Mat::Sand, 0.15, 0.003));
+            down.push((Mat::Sand, DEPTH - 0.15, 0.06));
+        } else {
+            down.push((Mat::Gravel, 0.3, 0.003));
+            down.push((Mat::Gravel, 0.2, 0.04));
+            down.push((Mat::Sand, DEPTH - 0.5, 0.06));
+        }
+    } else {
+        let steep = (s.slope / s.critical_slope.max(0.1)).clamp(0.0, 1.0) as f32;
+        let mantle = (0.8 - 0.75 * steep).clamp(0.05, 0.8);
+        down.push((Mat::Colluvium, mantle, 0.02));
+        down.push((Mat::Rock, DEPTH - mantle, 0.01));
+    }
+    let mut segs: Vec<Seg> =
+        down.into_iter().rev().map(|(mat, thick, moisture)| Seg { mat, thick, moisture, loose: false }).collect();
+    segs.retain(|s| s.thick > 0.0);
+    Column { datum: top - DEPTH, segs, disturbed: false }
 }
 
 impl<B: Base> Base for &B {
@@ -692,8 +755,8 @@ impl<B: Base> Ground<B> {
                     0.003
                 }
             }
-            Mat::Pavement | Mat::DebrisFlow => 0.002,
-            Mat::Caliche => 0.0,
+            Mat::Pavement | Mat::DebrisFlow | Mat::Colluvium => 0.002,
+            Mat::Caliche | Mat::Rock => 0.0,
         };
         // Freshly dug or thrown ground is soft: the foot sinks further.
         if s.loose { d * 2.5 } else { d }
