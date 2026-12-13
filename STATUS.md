@@ -7,6 +7,11 @@ Updated 2026-12-13.
 The tooling for PG1 (T1 to T4) is done and verified. F2 (verification harness), W1 (generator slice), the sky part of W5, R1 (eye model and lantern) and a first W2 (wash dressing) are done too. G4 (wind, sway, blowing sand) has a first slice, and A1 (sound) is done. R2 has its first slice: one bounce of indirect light, temporal accumulation with jitter, and 1 cm ground tiles around the player. Shimmer is now far under threshold and gated.
 Next: a blind test scored on near-field ground crops with the whole-frame score next to it, then the PG1 entry checks. Deferred with Jeremy's agreement: shadow grain at late dusk (0.031 to 0.047 at 19:18 against 0.02; noon passes), to be closed with a wider shade filter pass. Plant shape is not a PG1 priority (Jeremy).
 
+PG1 called 2026-12-13 on 4d7a9c4. Full verify passes: GPU p99 14.1 ms, 0 darkness violations, shimmer p95 0.0145,
+ΔE mean ≤ 0.59, replay 6/6 captures and 45/45 states. C1 still fails, with the judge at 9/9. The playtest goes ahead
+anyway, as agreed. In progress on `claude/sparse-angular-stones`: rare large slabs, sparser angular stones, and
+about half cover.
+
 ## Look against real photos (C1), first score 2026-12-13
 
 A blind judge (a separate model run, told nothing about the game) picked the real photo in 6 of 6 pairs at 99%
@@ -41,6 +46,13 @@ Progress since (each checked side by side with the photos):
   The pavement close-up now matches o41's mean colour and brightness; the sky is deeper blue. Pavement stones are
   darker and greyer, about three quarters cover, with bare patches and stony bands (generator v6). Still off:
   less contrast than o41 (grey spread 0.18 against 0.27: its stones are bigger with deeper shadows).
+- Rounds 3 and 4, 2026-12-13 (generator v7, decision 0013): stones got faceted, tilted tops standing up to 4 cm
+  proud with a soft shoulder, the sky got desert aerosol (AOD 0.08), the display toe keeps hue so shadows are no
+  longer navy, and the palette is warmer. The judge still picked the photo 9 of 9 (6 ground, 3 whole) both rounds.
+  Colour and shading are no longer its main cues. What it names now is structure. Stones are one size and rounded,
+  where real ones are angular with a few big slabs. Stones carpet the ground, where o41 and o42 show a continuous
+  sand matrix with stones scattered in it. And plants and hills, as before. Next for the ground: angular fractured
+  clast outlines, a long-tailed size distribution with sparse large slabs, and much lower cover (about 40%).
 - Performance: frame stalls after camera jumps fixed (tile workers serialised on a lock); jumps hold 60 fps.
 - Plants (gaps 1, 4): left as stand-ins. o13 shows creosote about as dense as ours, so no thinning.
 
