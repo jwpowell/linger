@@ -72,7 +72,8 @@ float water_sigma(float silt) {
 vec2 water_sample(vec3 p) {
     ivec2 c;
     vec2 f;
-    if (!water_cell(p, c, f)) return vec2(0);
+    // Outside the window the ground wets by the rain history alone (water::open_wetness).
+    if (!water_cell(p, c, f)) return vec2(0, water_head[1].w);
     vec2 v[4] = vec2[4](water_at(c), water_at(c + ivec2(1, 0)), water_at(c + ivec2(0, 1)), water_at(c + ivec2(1, 1)));
     float w[4] = float[4]((1.0 - f.x) * (1.0 - f.y), f.x * (1.0 - f.y), (1.0 - f.x) * f.y, f.x * f.y);
     float lw = 0.0, l = 0.0, wet = 0.0;

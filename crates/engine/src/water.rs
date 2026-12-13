@@ -12,7 +12,14 @@ const MANNING_N: f64 = 0.03;
 /// Depth below which a cell counts as dry (m): a film thinner than this only wets the grains.
 pub const WET_M: f32 = 1e-4;
 /// Seconds for a wet surface to dry once no water stands on it.
-const DRY_S: f32 = 3600.0;
+pub const DRY_S: f32 = 3600.0;
+/// Wetness of open ground (0 to 1) after `dt` seconds of rain at `rain` (m/s), from `wet`: the
+/// cells' law where all the rain soaks in (dry desert soil takes these rates), so the ground
+/// outside the window darkens as the ground inside it does.
+pub fn open_wetness(wet: f32, rain: f32, dt: f32) -> f32 {
+    if rain > 0.0 { (wet + rain * dt / 0.002).min(1.0) } else { (wet - dt / DRY_S).max(0.0) }
+}
+
 /// Cells per side of an activity block: blocks with no water and no rain are skipped.
 const BLOCK: usize = 16;
 

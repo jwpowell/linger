@@ -204,3 +204,113 @@ vec3 rain_haze_radiance() {
     }
     return s / wsum;
 }
+
+// Rain rate where the eye is (mm/h), with the shafts rain_sigma draws.
+float rain_here() {
+    if (F.cloud.x >= 1e3 && F.cloud2.z <= 0.0) return 0.0;
+    float r = max(front_rain(front_s(vec2(0))), F.cloud.x >= 1e3 ? F.cloud2.z : 0.0);
+    float n = cfbm(F.cloud2.xy * 0.35, 2);
+    return r * csmooth(0.3, 0.7, n + 0.2);
+}
+
+uint rain_hash(ivec3 c, uint k) {
+    uint h = uint(c.x) * 73856093u ^ uint(c.y) * 19349663u ^ uint(c.z) * 83492791u ^ k * 2654435761u;
+    h ^= h >> 16; h *= 0x7feb352du; h ^= h >> 15; h *= 0x846ca68bu; h ^= h >> 16;
+    return h;
+}
+
+// Falling drops near the eye (W5 rain, drawn per frame after the temporal filter, so the history
+// never averages them into a haze). Each drop is a sphere falling at its terminal speed and
+// drifting with the wind; over the frame's exposure it sweeps a streak, and a point of the streak
+// is covered for only the time the drop takes to pass it, so a streak is faint, as in a photo at
+// that shutter (Garg and Nayar 2006). A drop is a wide-angle lens onto the sky above it: its
+// radiance is the mean sky (rain_haze_radiance) at the transmission of a water sphere.
+// Sizes follow Marshall-Palmer, N(D) = 8000 exp(-Λ D) per m³ per mm with Λ = 4.1 R^-0.21; drops
+// under 0.8 mm are left to the haze. Speeds follow Atlas et al. (1973): v = 9.65 - 10.3 exp(-0.6 D).
+// Returns (radiance to add over the scene, opacity), for drops nearer than `depth`.
+vec4 rain_streaks(vec3 dir, float depth) {
+    float R = rain_here();
+    if (R < 0.1) return vec4(0);
+    const float C = 0.35;            // cell (m)
+    const float DMIN = 0.8;          // smallest drawn diameter (mm)
+    float lam = 4.1 * pow(R, -0.21);
+    float n = 8000.0 / lam * exp(-lam * DMIN);           // drops per m³ with D > DMIN
+    float per = n * C * C * C;
+    int k = int(min(per, 24.0));
+    float kfrac = per - float(k);
+    float dt = max(F.eye.x, 1.0 / 240.0);
+    float time = F.wind.w;
+    vec3 wind = vec3(F.wind.x, 0.0, F.wind.y) * F.cloud2.w;
+    vec3 Ld = 0.92 * rain_haze_radiance();
+    // Direct light on the drops: a sphere much larger than the wavelength scatters its geometric
+    // cross-section, so over its disc it shows E p(θ), p the phase function per steradian (a
+    // strong forward lobe from refraction, a weak backward one from internal reflection). Sun and
+    // moon reach the drops only through the deck's holes; lamps light the drops around them,
+    // which is how rain is seen at night.
+    float r0 = cam_r();
+    vec3 Es = F.sun_dir.w > 0.0 ? sun_toa() * transmittance(r0, F.sun_dir.y) * cloud_shadow(vec3(0), F.sun_dir.xyz) : vec3(0);
+    vec3 Em = F.moon_dir.w > 0.0 ? moon_toa() * transmittance(r0, F.moon_dir.y) * cloud_shadow(vec3(0), F.moon_dir.xyz) : vec3(0);
+    float cs = dot(F.sun_dir.xyz, dir), cm = dot(F.moon_dir.xyz, dir);
+    vec3 Ldir = Es * (0.85 * phase_hg(cs, 0.85) + 0.15 * phase_hg(cs, -0.3))
+              + Em * (0.85 * phase_hg(cm, 0.85) + 0.15 * phase_hg(cm, -0.3));
+    float pix = F.stars_info.y;
+    vec3 o = F.cam_world.xyz;
+    float smax = min(depth, 9.0);
+    // Walk the cells the ray crosses (3D DDA), nearest first.
+    ivec3 cell = ivec3(floor(o / C));
+    vec3 stepv = sign(dir);
+    vec3 inv = 1.0 / max(abs(dir), vec3(1e-6));
+    vec3 tmax = ((vec3(cell) + max(stepv, 0.0)) * C - o) / dir;
+    tmax = mix(tmax, vec3(1e9), lessThan(abs(dir), vec3(1e-6)));
+    vec3 tdelta = C * inv;
+    float trans = 1.0;
+    vec3 add = vec3(0);
+    float s = 0.0;
+    for (int it = 0; it < 64 && s < smax && trans > 0.02; it++) {
+        int kk = k + (fract(float(rain_hash(cell, 999u) & 65535u) / 65536.0) < kfrac ? 1 : 0);
+        for (uint j = 0u; j < uint(kk); j++) {
+            uint h = rain_hash(cell, j);
+            float u1 = float(h & 1023u) / 1024.0, u2 = float((h >> 10) & 1023u) / 1024.0;
+            float u3 = float((h >> 20) & 1023u) / 1024.0;
+            uint h2 = rain_hash(cell, j + 4096u);
+            float u4 = float(h2 & 65535u) / 65536.0;
+            float D = DMIN - log(max(u4, 1e-6)) / lam;      // mm
+            float v = 9.65 - 10.3 * exp(-0.6 * D);           // m/s
+            vec3 vel = vec3(0.0, -v, 0.0) + wind;
+            // The drop's place now: the cell's column wraps as it falls, so each cell always
+            // holds its drops (world-anchored, so they stay put as the eye moves).
+            vec3 base = vec3(cell) * C;
+            vec3 p = base + C * fract(vec3(u1, u2, u3) + vel * (time / C));
+            vec3 q = p - vel * dt;                            // where it was at the frame's start
+            // Closest approach of the eye ray to the streak q..p.
+            vec3 a = q - o, b = p - q;
+            float bb = dot(b, b), ab = dot(a, b), ad = dot(a, dir), bd = dot(b, dir);
+            float den = bb - bd * bd;
+            float u = den > 1e-9 ? clamp((ad * bd - ab) / den, 0.0, 1.0) : 0.0;
+            vec3 x = a + b * u;
+            float sx = dot(x, dir);
+            if (sx <= 0.05 || sx >= smax) continue;
+            float d = length(x - dir * sx);
+            float r = 0.0005 * D;                              // radius (m)
+            float w = max(r, 0.5 * pix * sx);                  // half width a pixel can show
+            if (d >= w) continue;
+            // Share of the pixel's width the drop covers, times the share of the exposure it
+            // spends over any one point of its streak.
+            float alpha = (r / w) * (2.0 * r / (sqrt(bb) + 2.0 * r)) * (1.0 - smoothstep(0.6, 1.0, d / w));
+            vec3 lamp = vec3(0);
+            for (uint li = 0u; li < F.ints.z; li++) {
+                vec3 to = lights[li].pos_radius.xyz - (p - o);
+                float d2 = max(dot(to, to), 1e-4);
+                float c = dot(to * inversesqrt(d2), dir);
+                lamp += lights[li].intensity.rgb / d2 * (0.85 * phase_hg(c, 0.85) + 0.15 * phase_hg(c, -0.3));
+            }
+            add += trans * alpha * (Ld + Ldir + lamp);
+            trans *= 1.0 - alpha;
+        }
+        // Next cell.
+        if (tmax.x < tmax.y && tmax.x < tmax.z) { s = tmax.x; tmax.x += tdelta.x; cell.x += int(stepv.x); }
+        else if (tmax.y < tmax.z) { s = tmax.y; tmax.y += tdelta.y; cell.y += int(stepv.y); }
+        else { s = tmax.z; tmax.z += tdelta.z; cell.z += int(stepv.z); }
+    }
+    return vec4(add, 1.0 - trans);
+}

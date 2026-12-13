@@ -327,6 +327,8 @@ pub struct Engine {
     pub ground: crate::ground::Ground<crate::ground::WashBase>,
     /// Ground cells changed since the tiles and coarse mesh last caught up.
     ground_dirty: std::collections::BTreeSet<crate::ground::Cell>,
+    /// Wetness of the ground outside the water window (water::open_wetness).
+    open_wet: f32,
     /// Coarse mesh vertices lowered under dug ground, as last sent to the renderer.
     coarse_sent: BTreeMap<u32, f32>,
     pub spade: Spade,
@@ -704,6 +706,7 @@ impl Engine {
             stream: (0.0, 0),
             ground: crate::ground::Ground::new(crate::ground::WashBase { seed }),
             ground_dirty: Default::default(),
+            open_wet: 0.0,
             coarse_sent: Default::default(),
             spade: Spade::default(),
             stones: crate::stones::Stones::new(seed),
@@ -1021,6 +1024,7 @@ impl Engine {
         // under about 0.9 m).
         if self.tick.is_multiple_of(2) {
             self.surface_water.rain = (self.weather_now().rain_mm_h / 3.6e6) as f32;
+            self.open_wet = crate::water::open_wetness(self.open_wet, self.surface_water.rain, (2.0 * TICK_DT) as f32);
             self.update_stream();
             self.surface_water.step(2.0 * TICK_DT);
             // What the water cut and laid goes into the ground (I8) every two seconds; the
@@ -1526,7 +1530,7 @@ impl Engine {
                 self.weather_now().rain_mm_h as f32,
                 (self.tick as f64 * TICK_DT % 3600.0) as f32,
                 c[1] as f32,
-                0.0,
+                self.open_wet,
             ]);
         }
         let t_render = Instant::now();
@@ -1663,7 +1667,13 @@ impl Engine {
             },
             sand: [(4.0 * self.wind.ustar_at(self.camera.pos[0], self.camera.pos[2])) as f32, 0.05, 0.0, 0.0],
             cloud: self.cloud_uniforms()[0],
-            cloud2: self.cloud_uniforms()[1],
+            cloud2: {
+                // w: wind speed at 2 m (m/s), which slants the falling rain.
+                let w = self.wind.at(self.camera.pos[0], self.camera.pos[2], 2.0);
+                let mut c = self.cloud_uniforms()[1];
+                c[3] = (w.x * w.x + w.z * w.z).sqrt() as f32;
+                c
+            },
             // Motion and reference fields are filled in by render_and_finish.
             ..Default::default()
         }

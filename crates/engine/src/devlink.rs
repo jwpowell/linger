@@ -689,6 +689,8 @@ impl Engine {
                     .collect();
                 let mut v = json!({"load": load, "busy": self.spade.busy.map(|b| json!({"dig": b.0, "done_tick": b.3})),
                        "tick": self.tick, "settled": self.ground.is_settled(), "cells_disturbed": disturbed,
+                       "cells_touched": self.ground.touched().count(), "cells_awake": self.ground.awake(),
+                       "touched_box": self.ground.touched().fold([i32::MAX, i32::MAX, i32::MIN, i32::MIN], |b, (c, _)| [b[0].min(c.0), b[1].min(c.1), b[2].max(c.0), b[3].max(c.1)]),
                        "pos": [x, z], "surface_m": self.surface_height(x, z), "layers_here": layers,
                        "generated_m": crate::nearfield::base_height(self.seed, x, z)});
                 // Leave out what is absent rather than sending null, which scripts read as true.

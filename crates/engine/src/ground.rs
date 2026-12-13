@@ -233,7 +233,7 @@ impl Base for WashBase {
         use linger_planet::wash::{Deposit, Surface};
         let (x, z) = ((c.0 as f64 + 0.5) * CELL, (c.1 as f64 + 0.5) * CELL);
         let top = crate::nearfield::base_height(self.seed, x, z) as f32;
-        let (surface, _) = crate::nearfield::surface_at(self.seed, x, z);
+        let (surface, si) = crate::nearfield::surface_at(self.seed, x, z);
         let w = &crate::worldgen::world(self.seed).wash;
         // Layers from the top down as (material, thickness, moisture).
         let mut down: Vec<(Mat, f32, f32)> = Vec::new();
@@ -265,6 +265,13 @@ impl Base for WashBase {
                 down.push((Mat::Gravel, 0.3, 0.003));
                 down.push((Mat::Gravel, 0.2, 0.04));
                 down.push((Mat::Sand, DEPTH - 0.5, 0.06));
+            }
+            // A gentle bank the near field draws as fan surface (nearfield::surface_at_by): a thin
+            // lag of stones over the strata at the bank's depth, not the fan's soft Av silt, which
+            // wetted on that slope and slumped without end in the first real-time rain (OOM).
+            Surface::Pavement if w.surface[si] == Surface::Bank => {
+                down.push((Mat::Pavement, 0.03, 0.01));
+                strata(crate::nearfield::bank_depth(self.seed, x, z) + 0.03, &mut down);
             }
             Surface::Pavement => {
                 down.push((Mat::Pavement, 0.03, 0.01));
@@ -383,6 +390,11 @@ impl<B: Base> Ground<B> {
     /// Cells held because something changed them.
     pub fn touched(&self) -> impl Iterator<Item = (&Cell, &Column)> {
         self.cols.iter()
+    }
+
+    /// Cells awake for relaxation.
+    pub fn awake(&self) -> usize {
+        self.active.len()
     }
 
     pub fn is_settled(&self) -> bool {

@@ -45,7 +45,7 @@ layout(std140, set = 0, binding = 9) uniform Frame {
     vec4 wind;        // toward x, toward z, near-ground sand concentration (kg/m³), time (s)
     vec4 sand;        // grain speed (m/s), saltation scale height (m)
     vec4 cloud;       // W5 front: s at the site (km, 1e4 none), unit vector toward the front x, z, hand-set cover
-    vec4 cloud2;      // deck drift x, z (km), rain at the site (mm/h), 0
+    vec4 cloud2;      // deck drift x, z (km), rain at the site (mm/h), wind speed at 2 m (m/s)
 } F;
 
 struct Light { vec4 pos_radius; vec4 intensity; }; // intensity in candela per channel

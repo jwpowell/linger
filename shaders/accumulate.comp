@@ -60,7 +60,11 @@ void main() {
     if (pc.a.x == 1u) {
         // Second dispatch: publish the result. (Writing it in the first would race with the
         // neighbourhood reads of img_radiance.)
-        imageStore(img_radiance, px, vec4(publish(cur, px), 1.0));
+        vec3 L = publish(cur, px);
+        // Falling rain, over the filtered frame (W5): it changes every frame.
+        vec4 rain = rain_streaks(camera_ray(vec2(px) + 0.5), imageLoad(img_depth, px).r);
+        L = L * (1.0 - rain.a) + rain.rgb;
+        imageStore(img_radiance, px, vec4(L, 1.0));
         return;
     }
     vec3 L = imageLoad(img_radiance, px).rgb;
