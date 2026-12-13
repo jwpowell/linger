@@ -259,10 +259,13 @@ fn disturbed_albedo(seed: u64, g: &GroundCell, x: f64, z: f64) -> [f32; 3] {
     grain_albedo(seed, m, x, z).map(|v| v * wet)
 }
 
-/// Height and albedo where the ground was disturbed: the cell heights interpolated between cell
-/// centres (the generated surface standing in for untouched neighbours), and the nearest cell's
-/// material. None where no disturbed cell is near.
-fn edited(view: &GroundView, seed: u64, x: f64, z: f64) -> Option<(f64, [f32; 3])> {
+/// Where the ground was disturbed (dug, thrown, slumped or worked by water): how far its surface
+/// stands from the generated one (m), its colour, and how much of the point it covers (0 to 1).
+/// All three are blended between the cell centres, so a patch fades into the dressed ground
+/// around it over one cell instead of stepping at a cell's edge, and an untouched corner keeps
+/// its own relief and colour (the caller mixes them in by 1 − cover). None where no disturbed
+/// cell is near.
+fn edited(view: &GroundView, seed: u64, x: f64, z: f64) -> Option<(f64, [f32; 3], f64)> {
     use crate::ground::CELL;
     if view.is_empty() {
         return None;
@@ -271,27 +274,23 @@ fn edited(view: &GroundView, seed: u64, x: f64, z: f64) -> Option<(f64, [f32; 3]
     let (i, j) = (fx.floor() as i32, fz.floor() as i32);
     let (u, v) = (fx - i as f64, fz - j as f64);
     let corners = [(i, j), (i + 1, j), (i, j + 1), (i + 1, j + 1)];
-    if corners.iter().all(|c| !view.contains_key(c)) {
+    let wts = [(1.0 - u) * (1.0 - v), u * (1.0 - v), (1.0 - u) * v, u * v];
+    let (mut offset, mut cover, mut c) = (0.0, 0.0, [0.0f32; 3]);
+    for (k, cell) in corners.iter().enumerate() {
+        if let Some(g) = view.get(cell) {
+            let base = coarse_plane(seed, (cell.0 as f64 + 0.5) * CELL, (cell.1 as f64 + 0.5) * CELL);
+            offset += wts[k] * (g.top as f64 - base);
+            cover += wts[k];
+            let a = disturbed_albedo(seed, g, x, z);
+            for q in 0..3 {
+                c[q] += wts[k] as f32 * a[q];
+            }
+        }
+    }
+    if cover <= 0.0 {
         return None;
     }
-    let hc = |c: (i32, i32)| {
-        view.get(&c)
-            .map(|g| g.top as f64)
-            .unwrap_or_else(|| coarse_plane(seed, (c.0 as f64 + 0.5) * CELL, (c.1 as f64 + 0.5) * CELL))
-    };
-    let h = (hc(corners[0]) * (1.0 - u) + hc(corners[1]) * u) * (1.0 - v)
-        + (hc(corners[2]) * (1.0 - u) + hc(corners[3]) * u) * v;
-    let near = ((x / CELL).floor() as i32, (z / CELL).floor() as i32);
-    let c = match view.get(&near) {
-        Some(g) => disturbed_albedo(seed, g, x, z),
-        // On the edge of a disturbed patch, an untouched cell keeps its own colour; use the
-        // generated ground's matrix as a neutral stand-in.
-        None => {
-            let g = corners.iter().find_map(|c| view.get(c))?;
-            disturbed_albedo(seed, g, x, z)
-        }
-    };
-    Some((h, c))
+    Some((offset, c.map(|v| v / cover as f32), cover))
 }
 
 /// The vertices of tile (tx, tz), relative to its corner (tx·4 m, 0, tz·4 m).
@@ -312,8 +311,9 @@ pub fn tile_vertices(seed: u64, key: Key, n_quads: usize, view: &GroundView) -> 
     let sub = if n_quads >= 400 { 1 } else { 2 };
     let at = |x: f64, z: f64| -> (f64, [f32; 3], f32) {
         let (surface, si) = surface_at(seed, x, z);
-        if let Some(e) = edited(view, seed, x, z) {
-            return (e.0 - coarse_plane(seed, x, z), e.1, 0.05);
+        let ed = edited(view, seed, x, z);
+        if let Some((offset, c, 1.0)) = ed {
+            return (offset, c, 0.05);
         }
         let s = micro.sample(surface, x, z);
         let w = worldgen::world(seed);
@@ -330,7 +330,15 @@ pub fn tile_vertices(seed: u64, key: Key, n_quads: usize, view: &GroundView) -> 
             };
             grain_albedo(seed, m, x, z)
         };
-        (s.dh, c, s.edge.clamp(-0.05, 0.05) as f32)
+        match ed {
+            // At a disturbed patch's rim: its surface and colour over the dressed ground's.
+            Some((offset, dc, w)) => {
+                let k = w as f32;
+                let mixed = [0, 1, 2].map(|q| c[q] * (1.0 - k) + dc[q] * k);
+                (offset + s.dh * (1.0 - w), mixed, (s.edge * (1.0 - w) + 0.05 * w).clamp(-0.05, 0.05) as f32)
+            }
+            None => (s.dh, c, s.edge.clamp(-0.05, 0.05) as f32),
+        }
     };
     for j in 0..m {
         for i in 0..m {

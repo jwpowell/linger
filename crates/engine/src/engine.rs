@@ -330,6 +330,58 @@ pub struct Engine {
     pub spade: Spade,
     /// Surface water on the ground around the spawn point (G2).
     pub surface_water: crate::water::Water,
+    /// Where a stream coming down the wash enters the water window: cells and their shares.
+    stream_cells: Vec<((i32, i32), f32)>,
+    /// The stream's peak (L/s) as last set, and the tick it was set at: it recedes from there.
+    stream: (f64, u64),
+}
+
+/// IEEE half-precision bits of x (round to nearest; finite inputs in half range), for GLSL's
+/// unpackHalf2x16.
+fn f16_bits(x: f32) -> u16 {
+    let b = x.to_bits();
+    let sign = ((b >> 16) & 0x8000) as u16;
+    let e = ((b >> 23) & 0xff) as i32 - 127 + 15;
+    let m = b & 0x7f_ffff;
+    if e <= 0 {
+        if e < -10 {
+            return sign;
+        }
+        let m = (m | 0x80_0000) >> (1 - e);
+        return sign | ((m + 0x1000) >> 13) as u16;
+    }
+    if e >= 31 {
+        return sign | 0x7bff;
+    }
+    let h = ((e as u32) << 10) + ((m + 0x1000) >> 13);
+    sign | h.min(0x7bff) as u16
+}
+
+/// How fast a flood's tail recedes in a small desert wash (s): flow falls by e every half hour,
+/// the order of recession constants measured on ephemeral channels after a storm upstream.
+const STREAM_RECESSION_S: f64 = 1800.0;
+
+/// Where the water window sits and where a stream enters it (G2). The window is centred between
+/// the spawn and the nearest point of the channel's centreline, so it holds the fan the player
+/// starts on and the wash bed below it. A stream enters at the most up-fan centreline point inside
+/// the window, a body length in from its edge. Pure function of the seed (I1).
+pub fn water_site(seed: u64) -> ((f64, f64), (f64, f64)) {
+    let spawn = Camera::spawn(seed);
+    let (sx, sz) = (spawn.pos[0], spawn.pos[2]);
+    let wash = &crate::worldgen::world(seed).wash;
+    let d2 = |p: &[f64; 2]| (p[0] - sx).powi(2) + (p[1] - sz).powi(2);
+    let near = wash.centreline.iter().min_by(|a, b| d2(a).total_cmp(&d2(b))).copied().unwrap_or([sx, sz]);
+    let centre = ((sx + near[0]) * 0.5, (sz + near[1]) * 0.5);
+    let half = WATER_N as f64 * crate::water::CELL * 0.5 - 1.0;
+    let down = wash.flow.downslope;
+    let inflow = wash
+        .centreline
+        .iter()
+        .filter(|p| (p[0] - centre.0).abs() < half && (p[1] - centre.1).abs() < half)
+        .min_by(|a, b| (a[0] * down[0] + a[1] * down[1]).total_cmp(&(b[0] * down[0] + b[1] * down[1])))
+        .copied()
+        .unwrap_or(near);
+    (centre, (inflow[0], inflow[1]))
 }
 
 /// Water cells per side of the water window: 24 m at 5 cm (water::CELL).
@@ -343,14 +395,14 @@ pub struct WorldBed<'a> {
 }
 
 impl crate::water::Bed for WorldBed<'_> {
-    fn bed(&self, i: i32, j: i32) -> (f32, crate::water::Soak) {
+    fn bed(&self, i: i32, j: i32) -> (f32, crate::ground::Mat, bool) {
         use crate::ground::{Ground, Mat, WashBase};
         use linger_planet::wash::Surface;
         let (x, z) = ((i as f64 + 0.5) * crate::water::CELL, (j as f64 + 0.5) * crate::water::CELL);
         if let Some(h) = self.ground.disturbed_height(x, z) {
             let col = self.ground.column(Ground::<WashBase>::cell_at(x, z));
-            let m = col.surface().map(|s| s.mat).unwrap_or(Mat::Sand);
-            return (h, crate::water::Soak::of(m));
+            let (m, loose) = col.surface().map(|s| (s.mat, s.loose)).unwrap_or((Mat::Sand, true));
+            return (h, m, loose);
         }
         let m = match crate::nearfield::surface_at(self.seed, x, z).0 {
             Surface::BedSand => Mat::Sand,
@@ -358,7 +410,7 @@ impl crate::water::Bed for WorldBed<'_> {
             Surface::Pavement => Mat::Pavement,
             Surface::Bank => Mat::Silt,
         };
-        (crate::nearfield::coarse_plane(self.seed, x, z) as f32, crate::water::Soak::of(m))
+        (crate::nearfield::coarse_plane(self.seed, x, z) as f32, m, false)
     }
 }
 
@@ -389,6 +441,55 @@ pub struct ReferenceBuild {
 }
 
 impl Engine {
+    /// The stream's inflow now (m³/s): its peak receding since it was set (G2).
+    pub fn stream_now_m3s(&self) -> f64 {
+        let (peak, t0) = self.stream;
+        let t = self.tick.saturating_sub(t0) as f64 * TICK_DT;
+        let q = peak * 1e-3 * (-t / STREAM_RECESSION_S).exp();
+        // Below a tenth of a litre a second the bed sand takes it all within a metre.
+        if q < 1e-4 { 0.0 } else { q }
+    }
+
+    /// Feed the stream into the water window: find where it enters the first time, start the
+    /// recession when the peak is set, and spread the flow over the lowest cells there.
+    fn update_stream(&mut self) {
+        let peak = self.scene.weather.stream_l_s;
+        if peak != self.stream.0 {
+            self.stream = (peak, self.tick);
+        }
+        if peak > 0.0 && self.stream_cells.is_empty() {
+            // The cells within a metre of the entry point that lie within 8 cm of the lowest,
+            // each taking a share by how far it lies below that: the flow comes in across the
+            // thread of the channel, deepest where the bed is lowest, not as a jet into one cell.
+            let (_, at) = water_site(self.seed);
+            let w = &self.surface_water;
+            let c = crate::water::Water::cell_at(at.0, at.1);
+            let r = (1.0 / crate::water::CELL) as i32;
+            let mut cells = Vec::new();
+            for j in -r..=r {
+                for i in -r..=r {
+                    if i * i + j * j <= r * r
+                        && let Some(b) = w.bed_at((c.0 + i, c.1 + j))
+                    {
+                        cells.push(((c.0 + i, c.1 + j), b));
+                    }
+                }
+            }
+            let lo = cells.iter().map(|c| c.1).fold(f32::MAX, f32::min);
+            let mut shares: Vec<((i32, i32), f32)> =
+                cells.into_iter().filter(|c| c.1 < lo + 0.08).map(|(c, b)| (c, lo + 0.08 - b)).collect();
+            let total: f32 = shares.iter().map(|s| s.1).sum();
+            for s in &mut shares {
+                s.1 /= total.max(1e-9);
+            }
+            self.stream_cells = shares;
+        }
+        self.surface_water.inflow_load = crate::water::STREAM_LOAD;
+        let q = self.stream_now_m3s() as f32;
+        self.surface_water.inflows =
+            if q > 0.0 { self.stream_cells.iter().map(|&(c, s)| (c, q * s)).collect() } else { Vec::new() };
+    }
+
     pub fn new(ctx: Ctx, extent: vk::Extent2D, vsync: bool, opts: Options) -> Result<Self> {
         let replay = match &opts.replay {
             Some(p) => Some(Replay::load(p)?),
@@ -439,7 +540,6 @@ impl Engine {
         }
 
         let camera = replay.as_ref().map(|r| r.header.camera.clone()).unwrap_or_else(|| Camera::spawn(seed));
-        let spawn_xz = (camera.pos[0], camera.pos[2]);
         let orbit = {
             let w = crate::worldgen::world(seed);
             env::Orbit::new(&w.planet.astro, &w.planet.site)
@@ -583,16 +683,21 @@ impl Engine {
             surface_water: {
                 let t = Instant::now();
                 let g = crate::ground::Ground::new(crate::ground::WashBase { seed });
-                let (ci, cj) = crate::water::Water::cell_at(spawn_xz.0, spawn_xz.1);
+                let (centre, _) = water_site(seed);
+                let (ci, cj) = crate::water::Water::cell_at(centre.0, centre.1);
                 let half = (WATER_N / 2) as i32;
                 let w = crate::water::Water::new(WATER_N, (ci - half, cj - half), &WorldBed { ground: &g, seed });
                 log::info!(
-                    "water window {} m around the spawn, bed read in {:.0} ms",
+                    "water window {} m centred at ({:.1}, {:.1}), bed read in {:.0} ms",
                     WATER_N as f64 * crate::water::CELL,
+                    centre.0,
+                    centre.1,
                     t.elapsed().as_secs_f64() * 1e3
                 );
                 w
             },
+            stream_cells: Vec::new(),
+            stream: (0.0, 0),
             ground: crate::ground::Ground::new(crate::ground::WashBase { seed }),
             ground_dirty: Default::default(),
             spade: Spade::default(),
@@ -866,22 +971,50 @@ impl Engine {
                 self.ground.drop(x, z, SPADE_RADIUS_M * 1.5, &c);
             }
         }
+        let t0 = Instant::now();
         self.ground.settle(GROUND_SWEEPS);
+        let t_settle = t0.elapsed();
         // Water steps at 30 Hz (I7 budget; the pipe model is stable at this step for any depth
         // under about 0.9 m).
         if self.tick.is_multiple_of(2) {
             self.surface_water.rain = (self.scene.weather.rain_mm_h / 3.6e6) as f32;
+            self.update_stream();
             self.surface_water.step(2.0 * TICK_DT);
+            // What the water cut and laid goes into the ground (I8) every two seconds; the
+            // ground slumps around it.
+            let changes =
+                if self.tick.is_multiple_of(120) { self.surface_water.take_bed_changes() } else { Vec::new() };
+            for c in changes {
+                let cell = crate::water::CELL;
+                let lo = (c.cell.0 as f64 * cell, c.cell.1 as f64 * cell);
+                self.ground.water_work(lo, (lo.0 + cell, lo.1 + cell), c.cut, c.sand, c.silt);
+            }
             let w = &self.surface_water;
             // The shaders get the water level (bed + depth; far below anything where dry) so stones
             // stand out of a film thinner than they are tall.
-            self.r.set_water_cells(
-                w.depth.iter().zip(w.bed()).zip(&w.wet).map(|((&d, &b), &e)| [if d > 2e-4 { b + d } else { -1e6 }, e]),
-            );
+            let half2 = |a: f32, b: f32| f32::from_bits(f16_bits(a) as u32 | (f16_bits(b) as u32) << 16);
+            self.r.set_water_cells((0..w.depth.len()).map(|k| {
+                let d = w.depth[k];
+                if d <= 2e-4 {
+                    return [-1e6, half2(w.wet[k], 0.0), 0.0, 0.0];
+                }
+                let (ux, uz) = w.velocity(k);
+                [w.bed()[k] + d, half2(w.wet[k], w.silt_concentration(k)), half2(ux, uz), 0.0]
+            }));
         }
+        let t_water = t0.elapsed();
         self.ground_dirty.extend(self.ground.take_changed());
         if !self.ground_dirty.is_empty() && (self.tick.is_multiple_of(GROUND_PUSH_TICKS) || self.ground.is_settled()) {
             self.push_ground();
+        }
+        let t_all = t0.elapsed();
+        if t_all.as_secs_f64() > 0.02 {
+            log::info!(
+                "slow ground/water tick: settle {:.1} ms, water {:.1} ms, push {:.1} ms",
+                t_settle.as_secs_f64() * 1e3,
+                (t_water - t_settle).as_secs_f64() * 1e3,
+                (t_all - t_water).as_secs_f64() * 1e3
+            );
         }
         self.hud.status = self.spade_status();
     }
@@ -919,18 +1052,18 @@ impl Engine {
                 keys.insert(((x / TILE_M).floor() as i32, (z / TILE_M).floor() as i32));
             }
         }
-        // The water's bed follows the ground: re-read it over the changed cells' bounding box.
-        if let (Some(lo), Some(hi)) = (dirty.iter().map(|c| c.0).min(), dirty.iter().map(|c| c.0).max()) {
-            let (j_lo, j_hi) =
-                (dirty.iter().map(|c| c.1).min().unwrap_or(0), dirty.iter().map(|c| c.1).max().unwrap_or(0));
-            let to_w = |gi: i32| ((gi as f64 * CELL) / crate::water::CELL).floor() as i32;
+        // The water's bed follows the ground: re-read the water cells that hold a changed cell.
+        {
+            let to_w = |gi: i32| ((gi as f64 + 0.5) * CELL / crate::water::CELL).floor() as i32;
             let o = self.surface_water.origin;
+            let mut cells = std::collections::BTreeSet::new();
+            for &(i, j) in &dirty {
+                cells.insert((to_w(i) - o.0, to_w(j) - o.1));
+            }
             let bed = WorldBed { ground: &self.ground, seed: self.seed };
-            self.surface_water.refresh_bed(
-                &bed,
-                (to_w(lo) - o.0 - 1, to_w(j_lo) - o.1 - 1),
-                (to_w(hi) - o.0 + 2, to_w(j_hi) - o.1 + 2),
-            );
+            for (i, j) in cells {
+                self.surface_water.refresh_bed(&bed, (i, j), (i + 1, j + 1));
+            }
         }
         let frame = self.frame_index();
         for nf in &mut self.nearfield {
@@ -941,22 +1074,38 @@ impl Engine {
         let g = &crate::worldgen::world(self.seed).ground;
         let (n, half, sp) = (g.n as i64, g.half_extent(), g.spacing);
         let quad = |x: f64, z: f64| (((x + half) / sp).floor() as i64, ((z + half) / sp).floor() as i64);
-        let mut drop: BTreeMap<(i64, i64), f64> = BTreeMap::new();
-        for (&(i, j), c) in view.iter() {
-            let (x, z) = ((i as f64 + 0.5) * CELL, (j as f64 + 0.5) * CELL);
-            let need = crate::nearfield::coarse_plane(self.seed, x, z) - c.top as f64 + 0.02;
-            if need > 0.0 {
-                let (qi, qj) = quad(x, z);
-                for v in [(qi, qj), (qi + 1, qj), (qi, qj + 1), (qi + 1, qj + 1)] {
-                    let d = drop.entry(v).or_insert(0.0);
-                    *d = d.max(need);
-                }
-            }
-        }
         let mut verts = std::collections::BTreeSet::new();
         for &(i, j) in &dirty {
             let (qi, qj) = quad((i as f64 + 0.5) * CELL, (j as f64 + 0.5) * CELL);
             verts.extend([(qi, qj), (qi + 1, qj), (qi, qj + 1), (qi + 1, qj + 1)]);
+        }
+        // Only the quads around those vertices can change a vertex's drop: read the disturbed
+        // cells in them (row by row from the ordered view), not the whole view, which grows with
+        // everything the spade and the water have touched.
+        let mut quads = std::collections::BTreeSet::new();
+        for &(vi, vj) in &verts {
+            quads.extend([(vi - 1, vj - 1), (vi, vj - 1), (vi - 1, vj), (vi, vj)]);
+        }
+        let mut drop: BTreeMap<(i64, i64), f64> = BTreeMap::new();
+        let cell_of = |q: i64| ((q as f64 * sp - half) / CELL).floor() as i32;
+        for &(qi, qj) in &quads {
+            let (i0, i1) = (cell_of(qi), cell_of(qi + 1) + 1);
+            let (j0, j1) = (cell_of(qj), cell_of(qj + 1) + 1);
+            for i in i0..=i1 {
+                for (&(ci, cj), c) in view.range((i, j0)..=(i, j1)) {
+                    let (x, z) = ((ci as f64 + 0.5) * CELL, (cj as f64 + 0.5) * CELL);
+                    if quad(x, z) != (qi, qj) {
+                        continue;
+                    }
+                    let need = crate::nearfield::coarse_plane(self.seed, x, z) - c.top as f64 + 0.02;
+                    if need > 0.0 {
+                        for v in [(qi, qj), (qi + 1, qj), (qi, qj + 1), (qi + 1, qj + 1)] {
+                            let d = drop.entry(v).or_insert(0.0);
+                            *d = d.max(need);
+                        }
+                    }
+                }
+            }
         }
         let heights: Vec<(u32, f32)> = verts
             .into_iter()

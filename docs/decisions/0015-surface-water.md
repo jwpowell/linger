@@ -52,6 +52,39 @@ budget while rain falls on the whole near field (I7, B1).
   - With no mesh there is no acceleration-structure rebuild as water moves, and shadow rays pass
     through water.
 
+- **Sediment rides the flow and the flow cuts the ground.**
+  - Each cell carries sand and silt in suspension, as the thickness they would settle to. Loads
+    move with the pipe fluxes (upwind, so they are conserved) and settle at their fall speeds
+    (sand 0.05 m/s, silt 0.3 mm/s), implicitly.
+  - Bed shear from Manning, τ = ρ g n² u² / d^(1/3). Above a surface's critical shear the bed
+    lowers at rate × (τ/τc − 1)^1.5 (an erosion-deposition model in the manner of Hairsine and
+    Rose 1992). τc from the Shields curve for sand (0.3 Pa) and gravel (6 Pa), and from flume
+    tests on cohesive desert soils for the silts and crusts (1.5 to 8 Pa, Knapen et al. 2007).
+    Dug or thrown ground has a third of the critical stress and three times the rate.
+  - At most 2 mm a step, no deeper than a repose slope below the lowest neighbour, and never at
+    the window's edge cells (they hold the base level; without that a cut runs back up the window
+    without end, which the first dam test did: 8 m deep).
+  - Raindrops splash fines into the film on silty ground, a I² (Meyer 1981), which is what makes
+    a puddle on the pavement muddy.
+  - The load is capped at 10 cm of settled thickness a cell (a hyperconcentrated flow's limit),
+    and grains picked up again keep the mix they were laid with.
+  - Bed creep (a diffusion of 1e-4 m²/s, none on caliche) rounds the sharp scour a pipe model
+    cuts at a jet; without it the inlet dug a 47 cm pit.
+  - Cut and laid ground goes to the layered ground (I8) every two seconds, for cells whose net
+    change has reached 1 cm: cut off the top, laid as loose saturated sand and silt. Handing over
+    gross changes or every few millimetres stalled frames on relaxation and tile rebuilds. The ground then slumps the gully walls by its own rules,
+    and the water reads its bed back, keeping what it has not handed over yet.
+  - The renderer's turbidity is the carried silt: beam attenuation 0.1/m plus 0.3/m per mg/L of
+    suspended solids.
+- **A stream down the wash.** The tail of a flood from a storm upstream enters at the most
+  up-fan point of the channel's centreline inside the window, spread over the lowest cells within
+  a metre and 8 cm of the lowest bed, and recedes by e every half hour. Flood water is never
+  clear: it arrives carrying 4 cm of sand and 1 cm of silt a cell, so it does not scour a pit at
+  the inlet, and the inlet's 7 by 7 apron does not erode. 30 L/s by the playtest key. The window is
+  centred between the spawn and the channel, so it holds both.
+- **Flowing water roughens.** Wavelets a few centimetres long ride the simulated current, their
+  slopes growing with the speed; still water stays a mirror.
+
 ## Alternatives
 
 - A water mesh in the ray-tracing scene was rejected for this slice. It would refract and occlude
@@ -65,7 +98,5 @@ budget while rain falls on the whole near field (I7, B1).
 
 ## Still to do
 
-- Sediment carried and dropped by the flow, so a breach cuts a gully.
-- An inflow from the catchment for a running stream.
 - Moving the window with the player.
 - Coupling soaked water to the ground's moisture and cohesion, so wet walls hold and then slump.

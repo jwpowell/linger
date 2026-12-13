@@ -42,6 +42,14 @@ about 10 cm, which takes minutes a bite (true to life). Seen and fixed on the wa
 far from the origin (generator 9). Seen, not yet fixed: bank faces render as a sawtooth of big facets (0.5 m mesh);
 no ripples or stones on dug ground (correct for fresh spoil, but nothing yet rebuilds them).
 
+G2 first slice 2026-12-13 on `claude/water`: shallow water on 5 cm cells over a 24 m window at 30 Hz, with
+Manning friction, Green-Ampt infiltration, sediment carried and settled, excess-shear erosion handed to the layered
+ground (docs/decisions/0015). Rain pools in dug holes. Key G (scenario 8) starts the tail of a flood down the wash,
+30 L/s receding over half an hour; the water is drawn muddy from its carried silt and roughens with its speed. Test:
+a dammed stream backs up 11 cm, overtops, lowers the crest 13 to 34 cm and cuts below. Stream run, headless 1080p:
+60 fps, no frame over 50 ms, sim p99 14.1 ms, GPU p99 14.8 ms, deepest water 18 cm, deepest cut 25 cm. Not yet
+done: the window following the player, soaked water feeding the ground's cohesion, dug ground rebuilding its dressing.
+
 PG1 called 2026-12-13 on 4d7a9c4. Full verify passes: GPU p99 14.1 ms, 0 darkness violations, shimmer p95 0.0145,
 ΔE mean ≤ 0.59, replay 6/6 captures and 45/45 states. C1 still fails, with the judge at 9/9. The playtest goes ahead
 anyway, as agreed. In progress on `claude/sparse-angular-stones`: rare large slabs, sparser angular stones, and

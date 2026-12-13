@@ -38,7 +38,8 @@ pub const METHODS: &[(&str, &str)] = &[
         "env.time",
         "{hour? | planet_time_s? | offset_s?, settle?: true} Set planet time (dev overlay); settle adapts the eye at once",
     ),
-    ("env.weather", "{cloud_cover?, wind_speed?, wind_dir_deg?, rain_mm_h?}"),
+    ("water.line", "{from: [x, z], to: [x, z], n?} bed then and now, depth, speed, load along a line"),
+    ("env.weather", "{cloud_cover?, wind_speed?, wind_dir_deg?, rain_mm_h?, stream_l_s?}"),
     ("overlay.list", "Every dev change in the overlay"),
     ("overlay.remove", "{seq} Remove one overlay entry"),
     ("overlay.clear", "Remove the whole overlay"),
@@ -410,6 +411,7 @@ impl Engine {
                     wind_speed: f64_at(p, "wind_speed"),
                     wind_dir_deg: f64_at(p, "wind_dir_deg"),
                     rain_mm_h: f64_at(p, "rain_mm_h"),
+                    stream_l_s: f64_at(p, "stream_l_s"),
                 },
             },
             "overlay.remove" => {
@@ -607,10 +609,47 @@ impl Engine {
                 };
                 let c = crate::water::Water::cell_at(x, z);
                 let wet = w.depth.iter().filter(|&&d| d > crate::water::WET_M).count();
-                let max = w.depth.iter().cloned().fold(0.0f32, f32::max);
+                let (kmax, max) =
+                    w.depth.iter().cloned().enumerate().fold((0, 0.0f32), |a, (k, d)| if d > a.1 { (k, d) } else { a });
+                let at_max = [
+                    (w.origin.0 + (kmax % w.n) as i32) as f64 * crate::water::CELL,
+                    (w.origin.1 + (kmax / w.n) as i32) as f64 * crate::water::CELL,
+                ];
                 json!({"pos": [x, z], "depth_m": w.depth_at(c), "rain_mm_h": self.scene.weather.rain_mm_h,
                        "surface_m3": w.volume(), "soaked_m3": w.soaked_volume(), "left_window_m3": w.lost_m3,
-                       "wet_cells": wet, "max_depth_m": max, "tick": self.tick})
+                       "wet_cells": wet, "max_depth_m": max, "max_depth_at": at_max,
+                       "max_cut_m": -w.worked.iter().cloned().fold(0.0f32, f32::min),
+                       "deepest_lowering_m": w.bed0.iter().zip(w.bed()).map(|(a, b)| a - b).fold(0.0f32, f32::max),
+                       "highest_raising_m": w.bed0.iter().zip(w.bed()).map(|(a, b)| b - a).fold(0.0f32, f32::max),
+                       "max_laid_m": w.worked.iter().cloned().fold(0.0f32, f32::max), "sediment_m3": w.sed_volume(), "sediment_left_m3": w.sed_lost_m3, "tick": self.tick,
+                       "stream_m3s": self.stream_now_m3s(), "stream_at": crate::engine::water_site(self.seed).1})
+            }
+            "water.line" => {
+                // Bed then and now, depth, speed and load along a line, for looking at what the
+                // water did (G2).
+                let w = &self.surface_water;
+                let pt = |k: &str| -> Result<(f64, f64)> {
+                    let a = p.get(k).and_then(|v| v.as_array()).context("from and to are [x, z]")?;
+                    Ok((a[0].as_f64().unwrap_or(0.0), a[1].as_f64().unwrap_or(0.0)))
+                };
+                let (a, b) = (pt("from")?, pt("to")?);
+                let steps = p.get("n").and_then(|v| v.as_u64()).unwrap_or(20).max(2);
+                let mut out = Vec::new();
+                for i in 0..steps {
+                    let t = i as f64 / (steps - 1) as f64;
+                    let (x, z) = (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t);
+                    let c = crate::water::Water::cell_at(x, z);
+                    let (ci, cj) = (c.0 - w.origin.0, c.1 - w.origin.1);
+                    if ci < 0 || cj < 0 || ci as usize >= w.n || cj as usize >= w.n {
+                        continue;
+                    }
+                    let k = cj as usize * w.n + ci as usize;
+                    let (ux, uz) = w.velocity(k);
+                    out.push(json!({"x": x, "z": z, "bed0": w.bed0[k], "bed": w.bed()[k], "depth": w.depth[k],
+                                    "speed": (ux * ux + uz * uz).sqrt(), "sand": w.sed[k][0], "silt": w.sed[k][1],
+                                    "worked": w.worked[k]}));
+                }
+                json!(out)
             }
             "ground.state" => {
                 let pos = p.get("pos").and_then(|v| v.as_array());

@@ -202,9 +202,17 @@ impl Column {
 
 pub type Cell = (i32, i32);
 
+/// Most cells one relaxation sweep visits.
+const RELAX_BUDGET: usize = 1500;
+
 /// The generated ground at a cell: what a column starts as before anything touches it.
 pub trait Base {
     fn column(&self, cell: Cell) -> Column;
+    /// The generated surface height at a cell; the same as column(cell).top(), which a base may
+    /// answer without building the column (relaxation asks it for every neighbour).
+    fn top(&self, cell: Cell) -> f32 {
+        self.column(cell).top()
+    }
 }
 
 /// The generated ground of the seed-1 style wash: what each surface lies on (W2's strata). Bed
@@ -216,6 +224,11 @@ pub struct WashBase {
 }
 
 impl Base for WashBase {
+    fn top(&self, c: Cell) -> f32 {
+        // column() lays DEPTH of strata over a datum DEPTH below this, so its top is this.
+        crate::nearfield::coarse_plane(self.seed, (c.0 as f64 + 0.5) * CELL, (c.1 as f64 + 0.5) * CELL) as f32
+    }
+
     fn column(&self, c: Cell) -> Column {
         use linger_planet::wash::{Deposit, Surface};
         let (x, z) = ((c.0 as f64 + 0.5) * CELL, (c.1 as f64 + 0.5) * CELL);
@@ -347,7 +360,7 @@ impl<B: Base> Ground<B> {
     }
 
     pub fn height(&self, c: Cell) -> f32 {
-        self.cols.get(&c).map(Column::top).unwrap_or_else(|| self.base.column(c).top())
+        self.cols.get(&c).map(Column::top).unwrap_or_else(|| self.base.top(c))
     }
 
     /// Height of the over-steep face that falls from cell c toward (di, dj): the drop to the
@@ -442,6 +455,25 @@ impl<B: Base> Ground<B> {
         }
     }
 
+    /// Flowing water's work on the ground (G2, I8): over the cells whose centres lie in the
+    /// rectangle [x0, x1) × [z0, z1), take `cut` metres off the top, then lay `sand` and `silt`
+    /// metres of waterlaid grains: loose and saturated.
+    pub fn water_work(&mut self, (x0, z0): (f64, f64), (x1, z1): (f64, f64), cut: f32, sand: f32, silt: f32) {
+        let (i0, j0) = (((x0 / CELL) - 0.5).ceil() as i32, ((z0 / CELL) - 0.5).ceil() as i32);
+        let (i1, j1) = (((x1 / CELL) - 0.5).ceil() as i32, ((z1 / CELL) - 0.5).ceil() as i32);
+        for j in j0..j1 {
+            for i in i0..i1 {
+                let col = self.col_mut((i, j));
+                col.disturbed = true;
+                col.take(cut);
+                // Waterlaid grains are as wet as they can hold (about a fifth by mass).
+                col.put(Seg { mat: Mat::Sand, thick: sand, moisture: 0.2, loose: true });
+                col.put(Seg { mat: Mat::Silt, thick: silt, moisture: 0.2, loose: true });
+                self.wake((i, j));
+            }
+        }
+    }
+
     /// Cells whose surface changed since the last call.
     pub fn take_changed(&mut self) -> BTreeSet<Cell> {
         std::mem::take(&mut self.changed)
@@ -482,7 +514,13 @@ impl<B: Base> Ground<B> {
     /// half its excess from the higher cell's top. Returns the volume moved (m³).
     pub fn relax(&mut self) -> f32 {
         let area = (CELL * CELL) as f32;
-        let cells: Vec<Cell> = std::mem::take(&mut self.active).into_iter().collect();
+        // At most RELAX_BUDGET cells a sweep, in cell order; the rest stay awake for the next
+        // (I7: under load spatial work is cut, never time).
+        let mut cells: Vec<Cell> = Vec::with_capacity(self.active.len().min(RELAX_BUDGET));
+        while cells.len() < RELAX_BUDGET {
+            let Some(c) = self.active.pop_first() else { break };
+            cells.push(c);
+        }
         let mut moved = 0.0;
         const N: [(i32, i32, f32); 8] = [
             (1, 0, 1.0),
@@ -611,6 +649,16 @@ mod tests {
                 col.disturbed = true;
                 g.wake(c);
             }
+        }
+    }
+
+    #[test]
+    fn the_wash_base_top_matches_its_column() {
+        // Base::top is a shortcut for column().top(); relaxation relies on them agreeing.
+        let b = WashBase { seed: 1 };
+        for c in [(0, 0), (-400, 300), (-870, 700), (123, -456), (-600, 250)] {
+            let (a, t) = (b.top(c), b.column(c).top());
+            assert!((a - t).abs() < 1e-5, "cell {c:?}: top {a}, column {t}");
         }
     }
 

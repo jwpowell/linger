@@ -7,11 +7,13 @@
 // sun, sky, moon or lamp light arriving by reflection or scattering.
 
 const float WATER_F0 = 0.02;          // normal-incidence reflectance of water (n = 1.33)
-// Runoff off a desert fan carries silt: a few g/L of suspended sediment gives a beam attenuation
-// of tens per metre (visibility of centimetres). Single-scattering albedo of silt in water is high;
-// its colour is the silt's.
-const float WATER_SIGMA = 25.0;       // 1/m
-const vec3 WATER_SILT = vec3(0.42, 0.34, 0.25);
+// The water's turbidity comes from the silt the simulation carries (water_sigma). Single-scattering
+// albedo of silt in water is high; its colour is the silt's.
+// Reflectance of deep, very turbid water (irradiance reflectance at a few g/L of suspended silt:
+// it saturates near 0.15 in the red and falls toward the blue, where water and the silt's iron
+// oxides absorb; Doxaran et al. 2002 for turbid estuaries). Muddy runoff is darker than the dry
+// ground it came from, and browner.
+const vec3 WATER_SILT = vec3(0.16, 0.11, 0.07);
 const float WATER_SHOW_M = 2e-4;      // thinner films only wet the grains
 
 // Cell lookup for camera-relative p: (index, fractional position); false outside the window.
@@ -25,9 +27,43 @@ bool water_cell(vec3 p, out ivec2 c, out vec2 f) {
     return c.x >= 0 && c.y >= 0 && c.x < n - 1 && c.y < n - 1;
 }
 
-vec2 water_at(ivec2 c) {
+// A cell: x = water level (or -1e6 where dry), y = wetness, z = silt (volume concentration).
+vec3 water_cell_data(ivec2 c) {
     int n = int(water_head[0].w);
-    return water_cells[c.y * n + c.x];
+    vec4 v = water_cells[c.y * n + c.x];
+    vec2 ws = unpackHalf2x16(floatBitsToUint(v.y));
+    return vec3(v.x, ws.x, ws.y);
+}
+
+vec2 water_at(ivec2 c) {
+    return water_cell_data(c).xy;
+}
+
+vec2 water_velocity_at(ivec2 c) {
+    int n = int(water_head[0].w);
+    return unpackHalf2x16(floatBitsToUint(water_cells[c.y * n + c.x].z));
+}
+
+// Silt concentration and flow velocity (x east, y north = +z) at p, blended between cell centres.
+void water_flow(vec3 p, out float silt, out vec2 vel) {
+    silt = 0.0;
+    vel = vec2(0);
+    ivec2 c;
+    vec2 f;
+    if (!water_cell(p, c, f)) return;
+    float w[4] = float[4]((1.0 - f.x) * (1.0 - f.y), f.x * (1.0 - f.y), (1.0 - f.x) * f.y, f.x * f.y);
+    ivec2 o[4] = ivec2[4](ivec2(0), ivec2(1, 0), ivec2(0, 1), ivec2(1, 1));
+    for (int k = 0; k < 4; k++) {
+        silt += w[k] * water_cell_data(c + o[k]).z;
+        vel += w[k] * water_velocity_at(c + o[k]);
+    }
+}
+
+// Beam attenuation of the water (1/m) for a silt volume concentration: pure water's own (about
+// 0.1/m in the visible) plus the silt's, about 0.3/m per mg/L of suspended fine sediment
+// (beam attenuation against total suspended solids in turbid rivers; grains at 2650 kg/m³).
+float water_sigma(float silt) {
+    return 0.1 + 0.3 * silt * 2.65e6;
 }
 
 // Water at camera-relative p: x = depth of water over the point p itself (the level, blended
@@ -53,10 +89,23 @@ vec2 water_sample(vec3 p) {
     return vec2(max(level - p.y, 0.0), wet);
 }
 
-// Water level (camera-relative height) at p, or -1e6 where dry.
+// Water level (camera-relative height) over p's position, or -1e6 where dry. It does not depend
+// on p's height: the surface normal samples it at the surface itself, where a test against the
+// height would fall either side of the level by rounding and tear the gradient apart.
 float water_level(vec3 p) {
-    vec2 s = water_sample(p);
-    return s.x > 0.0 ? p.y + s.x : -1e6;
+    ivec2 c;
+    vec2 f;
+    if (!water_cell(p, c, f)) return -1e6;
+    vec2 v[4] = vec2[4](water_at(c), water_at(c + ivec2(1, 0)), water_at(c + ivec2(0, 1)), water_at(c + ivec2(1, 1)));
+    float w[4] = float[4]((1.0 - f.x) * (1.0 - f.y), f.x * (1.0 - f.y), (1.0 - f.x) * f.y, f.x * f.y);
+    float lw = 0.0, l = 0.0;
+    for (int k = 0; k < 4; k++) {
+        if (v[k].x > -1e5) {
+            l += w[k] * v[k].x;
+            lw += w[k];
+        }
+    }
+    return lw > 0.0 ? l / lw - water_head[1].z : -1e6;
 }
 
 // Surface normal of the water at p from the level's gradient, with raindrop rings when it rains.
@@ -69,6 +118,23 @@ vec3 water_normal(vec3 p) {
     lx0 = lx0 < -1e5 ? c0 : lx0; lx1 = lx1 < -1e5 ? c0 : lx1;
     lz0 = lz0 < -1e5 ? c0 : lz0; lz1 = lz1 < -1e5 ? c0 : lz1;
     vec3 n = normalize(vec3(-(lx1 - lx0) / (2.0 * cell), 1.0, -(lz1 - lz0) / (2.0 * cell)));
+    // Flowing water roughens: wavelets a few centimetres long ride the current and change as
+    // they go, their slopes growing with the speed (sheet flow over sand at 0.2 to 0.5 m/s shows
+    // a wrinkled, glinting surface; still water stays a mirror).
+    float silt;
+    vec2 vel;
+    water_flow(p, silt, vel);
+    float sp = length(vel);
+    if (sp > 0.01) {
+        float t = water_head[1].y;
+        vec2 q = (p.xz - water_head[0].xy - vel * t) / 0.035;
+        float tq = t * (1.0 + 4.0 * sp);
+        const float e = 0.25;
+        float h0 = sand_noise(vec3(q, tq));
+        float hx = sand_noise(vec3(q + vec2(e, 0), tq)), hz = sand_noise(vec3(q + vec2(0, e), tq));
+        float amp = clamp(0.6 * sp, 0.0, 0.3);
+        n = normalize(n + vec3(-(hx - h0) / e, 0.0, -(hz - h0) / e) * amp);
+    }
     float rain = water_head[1].x;
     if (rain > 0.0) {
         // Drops land at random points on a 6 cm lattice, each cell once per period set by the

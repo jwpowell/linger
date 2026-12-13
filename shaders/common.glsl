@@ -93,7 +93,7 @@ layout(std430, set = 0, binding = 26) readonly buffer Hud { uvec4 hud_info; uint
 // Surface water near the player (G2, water.rs): a grid of cells, each (depth m, surface wetness 0-1).
 // head[0] = south-west corner relative to the camera (x, z), cell size, cells per side;
 // head[1] = rain (mm/h), time (s).
-layout(std430, set = 0, binding = 27) readonly buffer Water { vec4 water_head[2]; vec2 water_cells[]; };
+layout(std430, set = 0, binding = 27) readonly buffer Water { vec4 water_head[2]; vec4 water_cells[]; };
 
 layout(push_constant) uniform PC { uvec4 a; uvec4 b; } pc;
 

@@ -55,8 +55,17 @@ void main() {
             vec3 lr = water_reflection(pw + nw * 1e-3, reflect(dir, nw));
             // Light down to the bed and back up through the silt: path length in the water.
             float path = (t - tw) + wat.x;
-            float tr = exp(-WATER_SIGMA * path);
-            vec3 inscatter = WATER_SILT / PI * (es + ek + el + em + ind) * (1.0 - tr);
+            float silt;
+            vec2 vel;
+            water_flow(pw, silt, vel);
+            float tr = exp(-water_sigma(silt) * path);
+            // Light scattered back by the silt arrives through the surface, so it is lit as the
+            // surface is (a separate direct-light call at the water surface; the bed's own relief
+            // must not print through opaque water). The sky and bounce light stay the bed's.
+            vec3 ws, wk, wl, wm;
+            uint sw = s ^ 0x9e37u;
+            illuminance(pw + nw * 1e-3, nw, sw, 0u, ws, wk, wl, wm);
+            vec3 inscatter = WATER_SILT / PI * (ws + wk + wl + wm + ind) * (1.0 - tr);
             L = fr * lr + (1.0 - fr) * (L * tr + inscatter);
             n = nw;
             tv = tw;

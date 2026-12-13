@@ -306,7 +306,7 @@ pub struct Renderer {
     /// HUD text for the post pass: [cols, rows, scale, on] then the characters, four to a word.
     hud_data: Vec<u32>,
     /// Surface water grid as the shaders see it, and a counter bumped when it changes.
-    water_cells: Vec<[f32; 2]>,
+    water_cells: Vec<[f32; 4]>,
     water_ver: u64,
     water_head: [f32; 8],
     vertices: Buffer,
@@ -512,7 +512,7 @@ impl Renderer {
             pipelines: HashMap::new(),
             retired: Vec::new(),
             hud_data: vec![0; 4 + HUD_COLS * HUD_ROWS / 4],
-            water_cells: vec![[0.0; 2]; WATER_CELLS],
+            water_cells: vec![[0.0; 4]; WATER_CELLS],
             water_ver: 1,
             water_head: [0.0; 8],
             vertices,
@@ -551,9 +551,10 @@ impl Renderer {
         self.materials.write(id as usize * 16, &[[rgb[0], rgb[1], rgb[2], m.2]]);
     }
 
-    /// Surface water cells, (water level m or -1e6 where dry, wetness 0-1) row by row (G2); copied
-    /// to each frame slot once.
-    pub fn set_water_cells(&mut self, cells: impl Iterator<Item = [f32; 2]>) {
+    /// Surface water cells row by row (G2): water level (m, or -1e6 where dry); wetness 0-1 and
+    /// silt concentration as two halves; flow velocity east and north (m/s) as two halves; spare.
+    /// Copied to each frame slot once.
+    pub fn set_water_cells(&mut self, cells: impl Iterator<Item = [f32; 4]>) {
         for (d, c) in self.water_cells.iter_mut().zip(cells) {
             *d = c;
         }
@@ -801,7 +802,7 @@ impl Renderer {
         )?;
         let hud =
             ctx.create_buffer(((4 + HUD_COLS * HUD_ROWS / 4) * 4) as u64, ssbo, MemoryLocation::CpuToGpu, "hud")?;
-        let water = ctx.create_buffer((32 + WATER_CELLS * 8) as u64, ssbo, MemoryLocation::CpuToGpu, "water")?;
+        let water = ctx.create_buffer((32 + WATER_CELLS * 16) as u64, ssbo, MemoryLocation::CpuToGpu, "water")?;
         let sls = [self.set_layout];
         let set = unsafe {
             d.allocate_descriptor_sets(

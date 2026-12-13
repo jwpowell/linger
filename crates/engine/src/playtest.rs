@@ -21,10 +21,20 @@ pub struct Scenario {
     pub pitch_deg: f64,
     pub hour: f64,
     pub lamp: bool,
+    /// Send a flood's tail down the wash on arrival (G2).
+    pub stream: bool,
 }
 
-pub const SCENARIOS: [Scenario; 7] = [
-    Scenario { name: "Spawn at noon", offset: [0.0, 0.0], yaw_deg: 0.0, pitch_deg: -5.0, hour: 12.0, lamp: false },
+pub const SCENARIOS: [Scenario; 8] = [
+    Scenario {
+        name: "Spawn at noon",
+        offset: [0.0, 0.0],
+        yaw_deg: 0.0,
+        pitch_deg: -5.0,
+        hour: 12.0,
+        lamp: false,
+        stream: false,
+    },
     Scenario {
         name: "Pavement close-up, mid-morning",
         offset: [-2.0, 3.0],
@@ -32,6 +42,7 @@ pub const SCENARIOS: [Scenario; 7] = [
         pitch_deg: -55.0,
         hour: 10.0,
         lamp: false,
+        stream: false,
     },
     Scenario {
         name: "Across the wash, late afternoon",
@@ -40,10 +51,35 @@ pub const SCENARIOS: [Scenario; 7] = [
         pitch_deg: -3.0,
         hour: 16.5,
         lamp: false,
+        stream: false,
     },
-    Scenario { name: "Shrubs at dusk", offset: [6.0, 8.0], yaw_deg: 75.0, pitch_deg: -12.0, hour: 19.25, lamp: false },
-    Scenario { name: "Lamp at night", offset: [0.0, 0.0], yaw_deg: 0.0, pitch_deg: -15.0, hour: 22.0, lamp: true },
-    Scenario { name: "Dawn over the wash", offset: [6.0, 8.0], yaw_deg: 90.0, pitch_deg: -2.0, hour: 6.0, lamp: false },
+    Scenario {
+        name: "Shrubs at dusk",
+        offset: [6.0, 8.0],
+        yaw_deg: 75.0,
+        pitch_deg: -12.0,
+        hour: 19.25,
+        lamp: false,
+        stream: false,
+    },
+    Scenario {
+        name: "Lamp at night",
+        offset: [0.0, 0.0],
+        yaw_deg: 0.0,
+        pitch_deg: -15.0,
+        hour: 22.0,
+        lamp: true,
+        stream: false,
+    },
+    Scenario {
+        name: "Dawn over the wash",
+        offset: [6.0, 8.0],
+        yaw_deg: 90.0,
+        pitch_deg: -2.0,
+        hour: 6.0,
+        lamp: false,
+        stream: false,
+    },
     // Bed sand in the wash, morning sun low enough to model a hole (G1).
     Scenario {
         name: "Dig in the wash sand",
@@ -52,6 +88,18 @@ pub const SCENARIOS: [Scenario; 7] = [
         pitch_deg: -55.0,
         hour: 9.5,
         lamp: false,
+        stream: false,
+    },
+    // On the bank above the wash where a flood's tail comes down it (G2): watch it, dig in its
+    // path, dam it with thrown spoil.
+    Scenario {
+        name: "A stream in the wash",
+        offset: [-12.4, 3.4],
+        yaw_deg: 290.0,
+        pitch_deg: -30.0,
+        hour: 15.0,
+        lamp: false,
+        stream: true,
     },
 ];
 
@@ -59,7 +107,8 @@ pub const HELP: &[&str] = &[
     "WASD / arrows  walk     Shift  brisk walk     click  capture mouse to look (Esc frees it)",
     "[ / ]  time -/+ 30 min (Shift: 5 min)     T  next time of day",
     "F (or click while looking)  spade: dig where you look, F again throws the load     R  rain on/off",
-    "1-7  scenarios (below)     L  lamp     N  write a note     H  hide this help",
+    "G  a flood's tail comes down the wash (it dwindles over the next hour); G again stops it",
+    "1-8  scenarios (below)     L  lamp     N  write a note     H  hide this help",
 ];
 
 impl Engine {
@@ -87,6 +136,17 @@ impl Engine {
         self.commit(Change::Camera { camera: c })?;
         if self.camera.lamp != s.lamp {
             self.commit(Change::Lamp { on: s.lamp })?;
+        }
+        if s.stream && self.scene.weather.stream_l_s == 0.0 {
+            self.commit(Change::Dev {
+                op: DevOp::Weather {
+                    cloud_cover: None,
+                    wind_speed: None,
+                    wind_dir_deg: None,
+                    rain_mm_h: None,
+                    stream_l_s: Some(30.0),
+                },
+            })?;
         }
         self.set_hour(s.hour)
     }
@@ -161,6 +221,8 @@ pub enum Control {
     Spade,
     /// Start or stop a desert thunderstorm's rain (G2), until the weather front (W5) brings it.
     Rain,
+    /// Send the tail of a flood down the wash from a storm upstream (G2).
+    Stream,
 }
 
 impl Control {
@@ -174,6 +236,7 @@ impl Control {
             "KeyH" => Control::Help,
             "KeyF" => Control::Spade,
             "KeyR" => Control::Rain,
+            "KeyG" => Control::Stream,
             d if d.len() == 6 && d.starts_with("Digit") => {
                 let n: usize = d[5..].parse().ok()?;
                 if !(1..=SCENARIOS.len()).contains(&n) {
@@ -215,6 +278,26 @@ impl Engine {
                         wind_speed: None,
                         wind_dir_deg: None,
                         rain_mm_h: Some(rain_mm_h),
+                        stream_l_s: None,
+                    },
+                })?;
+            }
+            Control::Stream => {
+                // A storm over the mountain front sends a flood down the wash; what reaches the
+                // site an hour later is its tail, tens of litres a second and receding.
+                let on = self.scene.weather.stream_l_s == 0.0;
+                self.hud.toast(if on {
+                    "A flood's tail comes down the wash: 30 L/s and dwindling"
+                } else {
+                    "The stream stops"
+                });
+                self.commit(Change::Dev {
+                    op: DevOp::Weather {
+                        cloud_cover: None,
+                        wind_speed: None,
+                        wind_dir_deg: None,
+                        rain_mm_h: None,
+                        stream_l_s: Some(if on { 30.0 } else { 0.0 }),
                     },
                 })?;
             }

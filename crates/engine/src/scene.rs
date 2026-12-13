@@ -85,6 +85,10 @@ pub enum DevOp {
         /// Rain rate at the ground (mm/h); 0 stops it.
         #[serde(default)]
         rain_mm_h: Option<f64>,
+        /// Peak of a flood's tail coming down the wash (L/s) from a storm upstream; it recedes
+        /// from the moment it is set. 0 stops it.
+        #[serde(default)]
+        stream_l_s: Option<f64>,
     },
 }
 
@@ -118,6 +122,8 @@ pub struct Weather {
     pub wind_set: bool,
     /// Rain at the ground (mm/h), until the weather front (W5) brings its own.
     pub rain_mm_h: f64,
+    /// Peak of the stream coming down the wash (L/s) as last set (G2).
+    pub stream_l_s: f64,
 }
 
 pub struct Scene {
@@ -146,6 +152,7 @@ impl Scene {
                 wind_dir_deg: 270.0,
                 wind_set: false,
                 rain_mm_h: 0.0,
+                stream_l_s: 0.0,
             },
             overlay: Vec::new(),
             next_seq: 1,
@@ -176,8 +183,14 @@ impl Scene {
             .collect();
         self.lights.clear();
         self.time_offset_s = 0.0;
-        self.weather =
-            Weather { cloud_cover: 0.0, wind_speed: 2.0, wind_dir_deg: 270.0, wind_set: false, rain_mm_h: 0.0 };
+        self.weather = Weather {
+            cloud_cover: 0.0,
+            wind_speed: 2.0,
+            wind_dir_deg: 270.0,
+            wind_set: false,
+            rain_mm_h: 0.0,
+            stream_l_s: 0.0,
+        };
     }
 
     fn rebuild(&mut self) {
@@ -216,7 +229,13 @@ impl Scene {
                 }
             }
             DevOp::Time { .. } => {}
-            DevOp::Weather { cloud_cover, rain_mm_h, .. } => {
+            DevOp::Weather { cloud_cover, rain_mm_h, stream_l_s, .. } => {
+                // A wash this size carries metres a second in flood; the tail of one is litres.
+                if let Some(q) = stream_l_s
+                    && !(0.0..=200.0).contains(q)
+                {
+                    bail!("stream_l_s must be 0..200");
+                }
                 if let Some(c) = cloud_cover
                     && !(0.0..=1.0).contains(c)
                 {
@@ -273,7 +292,10 @@ impl Scene {
                 self.lights.insert(id, Light { pos: DVec3::from(pos), lumens, kelvin, radius });
             }
             DevOp::Time { offset_s } => self.time_offset_s = offset_s,
-            DevOp::Weather { cloud_cover, wind_speed, wind_dir_deg, rain_mm_h } => {
+            DevOp::Weather { cloud_cover, wind_speed, wind_dir_deg, rain_mm_h, stream_l_s } => {
+                if let Some(q) = stream_l_s {
+                    self.weather.stream_l_s = q;
+                }
                 if let Some(c) = cloud_cover {
                     self.weather.cloud_cover = c;
                 }
@@ -344,7 +366,7 @@ impl Scene {
             .collect();
         json!({"objects": objects, "lights": lights,
                "weather": {"cloud_cover": self.weather.cloud_cover, "wind_speed": self.weather.wind_speed,
-                           "wind_dir_deg": self.weather.wind_dir_deg, "rain_mm_h": self.weather.rain_mm_h},
+                           "wind_dir_deg": self.weather.wind_dir_deg, "rain_mm_h": self.weather.rain_mm_h, "stream_l_s": self.weather.stream_l_s},
                "time_offset_s": self.time_offset_s})
     }
 
@@ -374,6 +396,7 @@ impl Scene {
         h.f64(self.weather.wind_speed);
         h.f64(self.weather.wind_dir_deg);
         h.f64(self.weather.rain_mm_h);
+        h.f64(self.weather.stream_l_s);
     }
 }
 
@@ -419,7 +442,13 @@ mod tests {
         assert!(s.apply(DevOp::Remove { id: "nope".into() }, 0).is_err());
         assert!(
             s.apply(
-                DevOp::Weather { cloud_cover: Some(2.0), wind_speed: None, wind_dir_deg: None, rain_mm_h: None },
+                DevOp::Weather {
+                    cloud_cover: Some(2.0),
+                    wind_speed: None,
+                    wind_dir_deg: None,
+                    rain_mm_h: None,
+                    stream_l_s: None
+                },
                 0
             )
             .is_err()
