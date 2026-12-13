@@ -21,7 +21,7 @@ connector to read them, not web fetch:
 cargo build --release                  # first build compiles shaderc and Luau from source (~1 min)
 scripts/check.sh                       # the gate: fmt, clippy -D warnings, unit tests. Must pass before every commit
 scripts/check-live.sh                  # GPU checks for the T1 to T4 done-when lines; report in captures/checks/
-scripts/verify.py [--quick]            # F2 suites (budget, darkness, appearance, determinism); see cadence below
+scripts/verify.py [--quick]            # F2 suites (budget, darkness, appearance, determinism); merge gate only, see below
 cargo run --release -p linger          # windowed dev build; live link on 127.0.0.1:47800
 cargo run --release -p linger -- --headless --frames 600   # offscreen, no window
 cargo run --release -p linger -- --replay sessions/<dir>   # replay a session log and verify capture hashes
@@ -57,8 +57,8 @@ These come from the architecture spec. Cite the id in a code comment where a rul
 
 ## How Claude works here
 
-- Work in short-lived branches (`claude/<topic>`). Merge to `main` when `scripts/check.sh` passes and the
-  milestone's done-when checks have been run and recorded. Push `main` and branches to `origin` freely.
+- Work in short-lived branches (`claude/<topic>`). Merge to `main` only with Jeremy's OK (see verify rule below), after `scripts/check.sh`
+  passes and the milestone's done-when checks have been run and recorded. Push `main` and branches to `origin` freely.
 - Make small, focused commits with imperative subjects (`Add clip capture to the live link`). Say why in the body when it isn't obvious.
 - Prove a milestone with its done-when line from the plan. Turn that line into a test or a `scripts/` check,
   and record the measured numbers in STATUS.md. Never weaken or delete a test to make it pass.
@@ -69,10 +69,10 @@ These come from the architecture spec. Cite the id in a code comment where a rul
 - Checkpoints are status, never a stop (Jeremy's rule). Post a checkpoint or answer a side question, then keep
   working in the same turn. Only stop for the playtest itself or for something only Jeremy can do. While a long
   check runs (verify), do work that doesn't touch the binary or shaders it is using.
-- Verify cadence (Jeremy, 2026-12-13): verify never blocks work. While iterating, run `scripts/check.sh` plus the
-  probe being tuned. Run the full verify only in the background against a snapshot of a commit (a git worktree under
-  `.verify/`, gitignored), and only while nothing else of mine uses the GPU, so it never skews probes or timings.
-  At a large stopping point, close out with one final full run, then push.
+- Verify and main (Jeremy, 2026-12-13, replaces earlier cadence rules): never run `scripts/verify.py` while
+  iterating. Quick checks (`scripts/check.sh`, a targeted probe) on commits, pushes and milestones are fine. The full
+  verify runs only as the gate for a merge to `main`, and nothing merges to `main` without Jeremy's explicit OK,
+  which he usually gives only at the end of a working session. Work lands on `claude/<topic>` branches until then.
 - While Jeremy has the game open, leave `shaders/` and the built binary in this folder alone: the game hot-reloads
   shaders from here, so an edit lands in his session (2026-12-13). Keep that work on a branch (a worktree under
   `.verify/` if he agrees) and resume in this folder when his game closes.
