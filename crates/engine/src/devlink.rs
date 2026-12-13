@@ -67,7 +67,15 @@ pub const METHODS: &[(&str, &str)] = &[
     ("player.input", "{keys: [forward|back|left|right|brisk]} Hold these keys as the player would (empty releases)"),
     ("eye.settle", "Adapt the eye to the current view at once (env.time does this itself)"),
     ("hud.show", "{on?} Show or hide the playtest HUD (headless it is drawn into captures, to check it)"),
-    ("hud.key", "{key, shift?} Press a playtest key as the player would: BracketLeft/Right, KeyT, KeyH, Digit1-6"),
+    (
+        "hud.key",
+        "{key, shift?} Press a playtest key as the player would: BracketLeft/Right, KeyT, KeyH, KeyF (spade), Digit1-7",
+    ),
+    ("spade.use", "Work the spade where the player looks, as the F key does; replies with the effort or why not"),
+    (
+        "ground.state",
+        "{pos?: [x, z]} The spade's load and work, the dug ground, and the surface at pos (default: the last bite)",
+    ),
     ("audio.state", "Sound levels by group (dB SPL), the device, and the traced propagation"),
     ("audio.clip", "{seconds?: 5, path?} Record what the listener hears to a float WAV; replies when done"),
     (
@@ -588,6 +596,36 @@ impl Engine {
         Ok(match method {
             "help" => json!(METHODS.iter().map(|(m, d)| json!({"method": m, "params": d})).collect::<Vec<_>>()),
             "ping" => json!({"frame": self.r.frame_index(), "tick": self.tick}),
+            "spade.use" => self.spade_use()?,
+            "ground.state" => {
+                let pos = p.get("pos").and_then(|v| v.as_array());
+                let (x, z) = match pos {
+                    Some(a) => (a[0].as_f64().unwrap_or(0.0), a[1].as_f64().unwrap_or(0.0)),
+                    None => self.spade.last_dig.unwrap_or((self.camera.pos[0], self.camera.pos[2])),
+                };
+                let load = self.spade.load.as_ref().map(|c| {
+                    json!({"litres": c.volume() * 1000.0, "kg": c.mass(),
+                           "materials": c.taken.keys().map(|m| m.name()).collect::<Vec<_>>()})
+                });
+                let disturbed = self.ground.touched().filter(|c| c.1.disturbed).count();
+                let col = self.ground.column(crate::ground::Ground::<crate::ground::WashBase>::cell_at(x, z));
+                let layers: Vec<Value> = col
+                    .segs
+                    .iter()
+                    .rev()
+                    .take(4)
+                    .map(|s| json!({"mat": s.mat.name(), "cm": s.thick * 100.0, "moisture": s.moisture}))
+                    .collect();
+                let mut v = json!({"load": load, "busy": self.spade.busy.map(|b| json!({"dig": b.0, "done_tick": b.3})),
+                       "tick": self.tick, "settled": self.ground.is_settled(), "cells_disturbed": disturbed,
+                       "pos": [x, z], "surface_m": self.surface_height(x, z), "layers_here": layers,
+                       "generated_m": crate::nearfield::coarse_plane(self.seed, x, z)});
+                // Leave out what is absent rather than sending null, which scripts read as true.
+                if let Value::Object(m) = &mut v {
+                    m.retain(|_, x| !x.is_null());
+                }
+                v
+            }
             "state" => {
                 let pt = self.planet_time();
                 let (day, hour) = self.clock(pt);

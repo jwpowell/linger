@@ -323,7 +323,32 @@ pub struct Engine {
     pub drop_history: bool,
     /// Near-field tile rings, fine then mid (nearfield::LEVELS).
     pub nearfield: Vec<crate::nearfield::NearField>,
+    /// The layered ground where tools have touched it (G1, S5 owns it: I8).
+    pub ground: crate::ground::Ground<crate::ground::WashBase>,
+    /// Ground cells changed since the tiles and coarse mesh last caught up.
+    ground_dirty: std::collections::BTreeSet<crate::ground::Cell>,
+    pub spade: Spade,
 }
+
+/// The spade (G1): what it holds, and the work under way.
+#[derive(Default)]
+pub struct Spade {
+    pub load: Option<crate::ground::Cut>,
+    /// (dig, x, z, tick the work is done).
+    pub busy: Option<(bool, f64, f64, u64)>,
+    /// Where the last bite was taken.
+    pub last_dig: Option<(f64, f64)>,
+}
+
+/// A spade's blade cuts about a 20 cm disc 10 cm deep per bite (a round-point shovel's blade is
+/// about 22 by 30 cm, driven in part way); it reaches a metre past the feet, 2.2 m from the eye.
+pub const SPADE_RADIUS_M: f64 = 0.098;
+pub const SPADE_DEPTH_M: f32 = 0.1;
+pub const SPADE_REACH_M: f64 = 2.2;
+/// Relaxation sweeps per tick: a slump settles over a few ticks, and the cost stays bounded (I7).
+const GROUND_SWEEPS: usize = 4;
+/// Ticks between pushes of the changed ground to the tiles while it is still moving.
+const GROUND_PUSH_TICKS: u64 = 12;
 
 pub struct ReferenceBuild {
     pub total: u32,
@@ -522,6 +547,9 @@ impl Engine {
             host_keys: 0,
             drop_history: true,
             nearfield: crate::nearfield::LEVELS.iter().map(|l| crate::nearfield::NearField::new(seed, *l)).collect(),
+            ground: crate::ground::Ground::new(crate::ground::WashBase { seed }),
+            ground_dirty: Default::default(),
+            spade: Spade::default(),
         })
     }
 
@@ -618,6 +646,7 @@ impl Engine {
                 self.hud.visible = *visible;
                 json!({"hud": visible})
             }
+            Change::Spade { dig, x, z } => self.spade_start(*dig, *x, *z),
         })
     }
 
@@ -728,7 +757,11 @@ impl Engine {
     fn step_tick(&mut self) {
         let input = self.input;
         let before = DVec3::from(self.camera.pos);
-        self.camera.tick(&input, TICK_DT, self.seed, &self.params, &self.pp);
+        let ground = &self.ground;
+        self.camera.tick(&input, TICK_DT, self.seed, &self.params, &self.pp, |x, z| {
+            ground.disturbed_height(x, z).map(f64::from)
+        });
+        self.ground_tick();
         // Wind and plants (G4).
         let t = self.planet_time();
         let w = &self.scene.weather;
@@ -742,6 +775,159 @@ impl Engine {
         crate::wind::step(&mut self.shrubs, &self.wind, TICK_DT);
         self.audio_tick(before);
         self.tick += 1;
+    }
+
+    /// Begin spade work at (x, z): a bite when the spade is empty, a drop when it is full. The
+    /// ground changes when the work is done, its effort time later (C8).
+    fn spade_start(&mut self, dig: bool, x: f64, z: f64) -> Value {
+        use crate::ground::Ground;
+        if self.spade.busy.is_some() {
+            return json!({"busy": true});
+        }
+        let (effort, volume) = if dig {
+            if self.spade.load.is_some() {
+                return json!({"error": "the spade is full"});
+            }
+            let c = self.ground.preview_dig(x, z, SPADE_RADIUS_M, SPADE_DEPTH_M);
+            (c.effort_s, c.volume())
+        } else {
+            match &self.spade.load {
+                Some(c) => (c.drop_effort_s(), c.volume()),
+                None => return json!({"error": "the spade is empty"}),
+            }
+        };
+        if volume < 1e-6 {
+            return json!({"error": "nothing to dig"});
+        }
+        let ticks = (effort as f64 / TICK_DT).ceil().max(1.0) as u64;
+        self.spade.busy = Some((dig, x, z, self.tick + ticks));
+        let (i, j) = Ground::<crate::ground::WashBase>::cell_at(x, z);
+        json!({"dig": dig, "effort_s": effort, "litres": volume * 1000.0, "cell": [i, j]})
+    }
+
+    /// Ground for this tick (S5): finish spade work that is due, relax slopes a bounded number of
+    /// sweeps (I7), and pass changed ground to the tiles and the coarse mesh.
+    fn ground_tick(&mut self) {
+        if let Some((dig, x, z, done)) = self.spade.busy
+            && self.tick >= done
+        {
+            self.spade.busy = None;
+            if dig {
+                self.spade.load = Some(self.ground.dig(x, z, SPADE_RADIUS_M, SPADE_DEPTH_M));
+                self.spade.last_dig = Some((x, z));
+            } else if let Some(c) = self.spade.load.take() {
+                // Spoil is thrown, so it lands a little wider than the blade.
+                self.ground.drop(x, z, SPADE_RADIUS_M * 1.5, &c);
+            }
+        }
+        self.ground.settle(GROUND_SWEEPS);
+        self.ground_dirty.extend(self.ground.take_changed());
+        if !self.ground_dirty.is_empty() && (self.tick.is_multiple_of(GROUND_PUSH_TICKS) || self.ground.is_settled()) {
+            self.push_ground();
+        }
+        self.hud.status = self.spade_status();
+    }
+
+    fn spade_status(&self) -> Vec<String> {
+        let load = self.spade.load.as_ref().map(|c| {
+            let names: Vec<&str> = c.taken.keys().map(|m| m.name()).collect();
+            format!("spade: {:.1} L of {}, {:.1} kg", c.volume() * 1000.0, names.join(" and "), c.mass())
+        });
+        let busy = self.spade.busy.map(|(dig, _, _, done)| {
+            let left = done.saturating_sub(self.tick) as f64 * TICK_DT;
+            format!("{} ({left:.0} s)", if dig { "digging" } else { "throwing" })
+        });
+        load.into_iter().chain(busy).collect()
+    }
+
+    /// Hand the changed ground to the tiles (rebuilt in place) and lower the coarse mesh under it.
+    fn push_ground(&mut self) {
+        use crate::ground::CELL;
+        use crate::nearfield::{GroundCell, TILE_M};
+        let dirty = std::mem::take(&mut self.ground_dirty);
+        let view: crate::nearfield::GroundView = std::sync::Arc::new(
+            self.ground
+                .touched()
+                .filter(|(_, c)| c.disturbed)
+                .filter_map(|(k, c)| {
+                    c.surface().map(|s| (*k, GroundCell { top: c.top(), mat: s.mat, moisture: s.moisture }))
+                })
+                .collect(),
+        );
+        let mut keys = std::collections::BTreeSet::new();
+        for &(i, j) in &dirty {
+            for (di, dj) in [(-1, -1), (1, -1), (-1, 1), (1, 1)] {
+                let (x, z) = ((i + di) as f64 * CELL, (j + dj) as f64 * CELL);
+                keys.insert(((x / TILE_M).floor() as i32, (z / TILE_M).floor() as i32));
+            }
+        }
+        let frame = self.frame_index();
+        for nf in &mut self.nearfield {
+            nf.ground_changed(frame, &view, &keys);
+        }
+        // Coarse mesh: every quad must lie under the fine surface, so each vertex drops by the
+        // most any cell in its four quads needs (bilinear weights sum to one).
+        let g = &crate::worldgen::world(self.seed).ground;
+        let (n, half, sp) = (g.n as i64, g.half_extent(), g.spacing);
+        let quad = |x: f64, z: f64| (((x + half) / sp).floor() as i64, ((z + half) / sp).floor() as i64);
+        let mut drop: BTreeMap<(i64, i64), f64> = BTreeMap::new();
+        for (&(i, j), c) in view.iter() {
+            let (x, z) = ((i as f64 + 0.5) * CELL, (j as f64 + 0.5) * CELL);
+            let need = crate::nearfield::coarse_plane(self.seed, x, z) - c.top as f64 + 0.02;
+            if need > 0.0 {
+                let (qi, qj) = quad(x, z);
+                for v in [(qi, qj), (qi + 1, qj), (qi, qj + 1), (qi + 1, qj + 1)] {
+                    let d = drop.entry(v).or_insert(0.0);
+                    *d = d.max(need);
+                }
+            }
+        }
+        let mut verts = std::collections::BTreeSet::new();
+        for &(i, j) in &dirty {
+            let (qi, qj) = quad((i as f64 + 0.5) * CELL, (j as f64 + 0.5) * CELL);
+            verts.extend([(qi, qj), (qi + 1, qj), (qi, qj + 1), (qi + 1, qj + 1)]);
+        }
+        let heights: Vec<(u32, f32)> = verts
+            .into_iter()
+            .filter(|&(i, j)| (0..n).contains(&i) && (0..n).contains(&j))
+            .map(|(i, j)| {
+                let y = g.heights[(j * n + i) as usize] - drop.get(&(i, j)).copied().unwrap_or(0.0);
+                ((j * n + i) as u32, y as f32)
+            })
+            .collect();
+        if let Err(e) = self.r.set_ground_heights(&heights) {
+            log::error!("ground mesh: {e:#}");
+        }
+    }
+
+    /// Height of the ground surface the player sees at (x, z): the dug ground where there is
+    /// some, else the generated surface.
+    pub fn surface_height(&self, x: f64, z: f64) -> f64 {
+        self.ground
+            .disturbed_height(x, z)
+            .map(f64::from)
+            .unwrap_or_else(|| crate::nearfield::coarse_plane(self.seed, x, z))
+    }
+
+    /// Work the spade where the player looks, within reach: logged as a change (S8).
+    pub fn spade_use(&mut self) -> Result<Value> {
+        let eye = DVec3::from(self.camera.pos);
+        let f = self.camera.forward();
+        let mut t = 0.0;
+        while t < SPADE_REACH_M {
+            t += 0.02;
+            let p = eye + f * t;
+            if p.y <= self.surface_height(p.x, p.z) {
+                let dig = self.spade.load.is_none();
+                let v = self.commit(Change::Spade { dig, x: p.x, z: p.z })?;
+                if let Some(err) = v.get("error").and_then(Value::as_str) {
+                    self.hud.toast(err.to_string());
+                }
+                return Ok(v);
+            }
+        }
+        self.hud.toast("out of reach: look at the ground at your feet");
+        Ok(json!({"error": "out of reach"}))
     }
 
     /// Sound for this tick (S11): footfalls from the walked distance, the wind and plants around the

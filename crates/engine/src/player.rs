@@ -110,7 +110,17 @@ impl Camera {
     }
 
     /// Advance one simulation tick.
-    pub fn tick(&mut self, input: &Input, dt: f64, seed: u64, params: &Params, pp: &PlayerParams) {
+    /// `foot` gives the surface of disturbed ground (G1) where there is some; elsewhere the player
+    /// stands on the generated ground.
+    pub fn tick(
+        &mut self,
+        input: &Input,
+        dt: f64,
+        seed: u64,
+        params: &Params,
+        pp: &PlayerParams,
+        foot: impl Fn(f64, f64) -> Option<f64>,
+    ) {
         let mut mv = DVec3::ZERO;
         let f = DVec3::new(self.yaw.sin(), 0.0, -self.yaw.cos());
         let r = DVec3::new(self.yaw.cos(), 0.0, self.yaw.sin());
@@ -134,7 +144,9 @@ impl Camera {
             self.pos[2] += step.z;
         }
         if !self.free {
-            self.pos[1] = worldgen::ground_height(seed, self.pos[0], self.pos[2]) + params.f32(pp.eye) as f64;
+            let (x, z) = (self.pos[0], self.pos[2]);
+            let g = foot(x, z).unwrap_or_else(|| worldgen::ground_height(seed, x, z));
+            self.pos[1] = g + params.f32(pp.eye) as f64;
         }
     }
 }

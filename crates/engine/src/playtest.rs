@@ -23,7 +23,7 @@ pub struct Scenario {
     pub lamp: bool,
 }
 
-pub const SCENARIOS: [Scenario; 6] = [
+pub const SCENARIOS: [Scenario; 7] = [
     Scenario { name: "Spawn at noon", offset: [0.0, 0.0], yaw_deg: 0.0, pitch_deg: -5.0, hour: 12.0, lamp: false },
     Scenario {
         name: "Pavement close-up, mid-morning",
@@ -44,12 +44,22 @@ pub const SCENARIOS: [Scenario; 6] = [
     Scenario { name: "Shrubs at dusk", offset: [6.0, 8.0], yaw_deg: 75.0, pitch_deg: -12.0, hour: 19.25, lamp: false },
     Scenario { name: "Lamp at night", offset: [0.0, 0.0], yaw_deg: 0.0, pitch_deg: -15.0, hour: 22.0, lamp: true },
     Scenario { name: "Dawn over the wash", offset: [6.0, 8.0], yaw_deg: 90.0, pitch_deg: -2.0, hour: 6.0, lamp: false },
+    // Bed sand in the wash, morning sun low enough to model a hole (G1).
+    Scenario {
+        name: "Dig in the wash sand",
+        offset: [-8.0, -5.0],
+        yaw_deg: 200.0,
+        pitch_deg: -55.0,
+        hour: 9.5,
+        lamp: false,
+    },
 ];
 
 pub const HELP: &[&str] = &[
     "WASD / arrows  walk     Shift  brisk walk     click  capture mouse to look (Esc frees it)",
     "[ / ]  time -/+ 30 min (Shift: 5 min)     T  next time of day",
-    "1-6  scenarios (below)     L  lamp     N  write a note     H  hide this help",
+    "F (or click while looking)  spade: dig where you look, F again throws the load",
+    "1-7  scenarios (below)     L  lamp     N  write a note     H  hide this help",
 ];
 
 impl Engine {
@@ -92,13 +102,15 @@ pub struct Hud {
     /// A confirmation and the frame it was posted; shown for TOAST_FRAMES. Counted in frames, not
     /// wall time, so a replay draws the same HUD.
     toast: Option<(String, Option<u64>)>,
+    /// Lines the game keeps current under the clock (the spade's state).
+    pub status: Vec<String>,
 }
 
 const TOAST_FRAMES: u64 = 240;
 
 impl Hud {
     pub fn new(visible: bool) -> Self {
-        Self { visible, help: true, note: None, toast: None }
+        Self { visible, help: true, note: None, toast: None, status: Vec::new() }
     }
 
     pub fn toast(&mut self, text: impl Into<String>) {
@@ -112,6 +124,7 @@ impl Hud {
         }
         let h = hour.rem_euclid(24.0);
         let mut out = vec![format!("{:02}:{:02}", h.floor() as u32, ((h.fract() * 60.0).floor() as u32).min(59))];
+        out.extend(self.status.iter().cloned());
         if let Some((id, text)) = &self.note {
             out.push(String::new());
             out.push(format!("NOTE {id}: {text}_"));
@@ -144,6 +157,8 @@ pub enum Control {
     NextTime,
     Help,
     Scenario(usize),
+    /// Work the spade where the player looks (G1).
+    Spade,
 }
 
 impl Control {
@@ -155,6 +170,7 @@ impl Control {
             "BracketRight" => Control::Time(step),
             "KeyT" => Control::NextTime,
             "KeyH" => Control::Help,
+            "KeyF" => Control::Spade,
             d if d.len() == 6 && d.starts_with("Digit") => {
                 let n: usize = d[5..].parse().ok()?;
                 if !(1..=SCENARIOS.len()).contains(&n) {
@@ -181,6 +197,9 @@ impl Engine {
                 self.set_hour(next.1)?;
             }
             Control::Help => self.hud.help = !self.hud.help,
+            Control::Spade => {
+                self.spade_use()?;
+            }
             Control::Scenario(i) => {
                 let s = &SCENARIOS[i];
                 self.hud.toast(format!("Scenario {}: {}", i + 1, s.name));

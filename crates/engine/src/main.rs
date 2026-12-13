@@ -389,6 +389,11 @@ impl ApplicationHandler for App {
             {
                 self.capture_mouse(true);
             }
+            WindowEvent::MouseInput { button: MouseButton::Left, state: ElementState::Pressed, .. } => {
+                if let Err(err) = e.control(playtest::Control::Spade) {
+                    log::error!("spade: {err:#}");
+                }
+            }
             WindowEvent::MouseInput { button: MouseButton::Right, state, .. } if !self.captured => {
                 // Drag to look while the mouse is free.
                 self.looking = state == ElementState::Pressed;

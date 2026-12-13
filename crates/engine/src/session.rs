@@ -61,6 +61,13 @@ pub enum Change {
     Hud {
         visible: bool,
     },
+    /// The player works the spade at (x, z) (S8 → IF8 → S5): a cut when it is empty, dropping its
+    /// load when it is full. The ground changes when the work is done, after its effort time (C8).
+    Spade {
+        dig: bool,
+        x: f64,
+        z: f64,
+    },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

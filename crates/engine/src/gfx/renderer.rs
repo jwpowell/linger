@@ -312,6 +312,9 @@ pub struct Renderer {
     blas: HashMap<MeshKey, Blas>,
     /// Near-field tile storage: first vertex of slot 0, the shared index block, triangles per tile.
     tiles: Vec<(u32, u32, u32)>,
+    /// The coarse ground mesh's (vertex offset, index offset, vertices, triangles), for lowering it
+    /// under dug ground.
+    ground_geo: (u32, u32, u32, u32),
     slots: Vec<Slot>,
     targets: Option<Targets>,
     pub swap: Option<SwapTarget>,
@@ -415,6 +418,8 @@ impl Renderer {
             vo += m.vertices.len();
             io += m.indices.len();
         }
+        let ground_geo =
+            offs.iter().find(|o| o.0 == MeshKey::Ground).map(|o| (o.1, o.2, o.3, o.4)).expect("ground mesh");
         let mut tiles = Vec::new();
         for (l, idx) in levels.iter().zip(&tile_idx) {
             indices.write(io * 4, idx);
@@ -507,6 +512,7 @@ impl Renderer {
             star_stats,
             blas: HashMap::new(),
             tiles,
+            ground_geo,
             slots: Vec::new(),
             targets: None,
             swap: None,
@@ -530,6 +536,25 @@ impl Renderer {
     pub fn set_albedo(&mut self, id: u32, rgb: [f32; 3]) {
         let m = worldgen::MATERIALS[id as usize];
         self.materials.write(id as usize * 16, &[[rgb[0], rgb[1], rgb[2], m.2]]);
+    }
+
+    /// Set the heights of coarse ground vertices, (index in the mesh, height), and rebuild its BLAS:
+    /// dug ground lowers the coarse surface so it never lids a hole (G1). Waits for the GPU.
+    pub fn set_ground_heights(&mut self, heights: &[(u32, f32)]) -> Result<()> {
+        if heights.is_empty() {
+            return Ok(());
+        }
+        unsafe { self.ctx.device.device_wait_idle()? };
+        let (vo, io, nv, nt) = self.ground_geo;
+        for &(i, y) in heights {
+            self.vertices.write((vo + i) as usize * size_of::<Vertex>() + 4, &[y]);
+        }
+        let b = self.build_blas(vo, io, nv, nt)?;
+        if let Some(mut old) = self.blas.insert(MeshKey::Ground, b) {
+            unsafe { self.ctx.accel.destroy_acceleration_structure(old.accel, None) };
+            self.ctx.destroy_buffer(&mut old.buf);
+        }
+        Ok(())
     }
 
     /// Put a near-field tile's vertices in its slot and build its BLAS. Waits for the GPU, since

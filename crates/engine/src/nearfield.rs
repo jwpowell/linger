@@ -71,11 +71,14 @@ pub type Key = (i32, i32);
 enum State {
     /// Asked for; due by frame `due`. `seq` is the order it was asked in, which is the order the
     /// workers build in, so uploads follow it and never wait on a tile queued behind others.
-    Pending { due: u64, seq: u64 },
+    Pending { due: u64, seq: u64, build: u64 },
     Ready {
         slot: usize,
         /// Frame it went in, for its fade-in.
         since: u64,
+        /// A rebuild asked for because the ground under it changed (G1): (due, seq, build). It goes
+        /// into the same slot when due; the old one is drawn until then.
+        redo: Option<(u64, u64, u64)>,
     },
 }
 
@@ -83,9 +86,12 @@ pub struct NearField {
     level: Level,
     tiles: BTreeMap<Key, State>,
     free: BTreeSet<usize>,
-    done: HashMap<Key, Vec<Vertex>>,
-    job_tx: Sender<Key>,
-    res_rx: Receiver<(Key, Vec<Vertex>)>,
+    /// Built tiles by key, with the request generation they were built for.
+    done: HashMap<Key, (u64, Vec<Vertex>)>,
+    job_tx: Sender<(Key, u64, GroundView)>,
+    res_rx: Receiver<(Key, u64, Vec<Vertex>)>,
+    /// The layered ground's disturbed cells, as of the last change (G1).
+    view: GroundView,
     /// Uploads waiting for the renderer this frame: (slot, vertices).
     pub uploads: Vec<(usize, Vec<Vertex>)>,
     /// Requests made so far.
@@ -93,7 +99,7 @@ pub struct NearField {
 }
 
 /// Height of the coarse ground mesh (the planar triangles mesh::ground builds) at a point.
-fn coarse_plane(seed: u64, x: f64, z: f64) -> f64 {
+pub(crate) fn coarse_plane(seed: u64, x: f64, z: f64) -> f64 {
     let g = &worldgen::world(seed).ground;
     let n = g.n as i64;
     let half = g.half_extent();
@@ -204,8 +210,92 @@ pub(crate) fn pack_albedo(c: [f32; 3]) -> f32 {
     -((q(c[0]) | q(c[1]) << 8 | q(c[2]) << 16) as f32 + 1.0)
 }
 
+/// Which surface the dressing puts at (x, z), and its dressing sample: the nearest sample, from a
+/// slightly wandering point so the boundaries between sand, gravel and pavement don't follow the
+/// 0.5 m grid. The tiles and the layered ground (G1) both use it.
+pub fn surface_at(seed: u64, x: f64, z: f64) -> (Surface, usize) {
+    let w = worldgen::world(seed);
+    let wx = linger_planet::det::value3(seed, 0x4e46_5758, [x * 1.7, z * 1.7, 0.0]) * 0.3;
+    let wz = linger_planet::det::value3(seed, 0x4e46_575a, [x * 1.7, z * 1.7, 0.0]) * 0.3;
+    let si = worldgen::surface_index(seed, x + wx, z + wz);
+    let mut surface = w.wash.surface[si];
+    // A lag of flat-lying stones can't stay on a face steeper than about 30°: there the bank's
+    // silt shows (PG1 note 1: pavement wrapping over the bank edge). The dressing samples are
+    // 0.5 m apart, so a crest sample's surface otherwise runs down the face below it.
+    if matches!(surface, Surface::Pavement | Surface::BarGravel) {
+        let gx = coarse_plane(seed, x + 0.25, z) - coarse_plane(seed, x - 0.25, z);
+        let gz = coarse_plane(seed, x, z + 0.25) - coarse_plane(seed, x, z - 0.25);
+        // Rise over 0.5 m: 0.3 m is a slope of 0.6, about 31°.
+        if gx * gx + gz * gz > 0.3 * 0.3 {
+            surface = Surface::Bank;
+        }
+    }
+    (surface, si)
+}
+
+/// The disturbed cells of the layered ground (G1) as the tiles see them: surface height and top
+/// material. Shared with the tile workers; a new one goes out whenever the ground changes.
+pub type GroundView = std::sync::Arc<BTreeMap<(i32, i32), GroundCell>>;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GroundCell {
+    pub top: f32,
+    pub mat: crate::ground::Mat,
+    pub moisture: f32,
+}
+
+/// Linear albedo of disturbed ground: its material's grains, darker when damp (water fills the
+/// pores and light is trapped; wet sand reflects about half as much as dry).
+fn disturbed_albedo(seed: u64, g: &GroundCell, x: f64, z: f64) -> [f32; 3] {
+    use crate::ground::Mat;
+    let m = match g.mat {
+        Mat::Sand | Mat::Sheetflood => worldgen::MAT_SAND,
+        Mat::Gravel => worldgen::MAT_GRAVEL,
+        Mat::Pavement | Mat::Silt => worldgen::MAT_SILT,
+        Mat::Caliche => worldgen::MAT_CALICHE,
+        Mat::DebrisFlow => worldgen::MAT_DEBRIS_FLOW,
+    };
+    let wet = 1.0 - 0.5 * (g.moisture / 0.1).clamp(0.0, 1.0);
+    grain_albedo(seed, m, x, z).map(|v| v * wet)
+}
+
+/// Height and albedo where the ground was disturbed: the cell heights interpolated between cell
+/// centres (the generated surface standing in for untouched neighbours), and the nearest cell's
+/// material. None where no disturbed cell is near.
+fn edited(view: &GroundView, seed: u64, x: f64, z: f64) -> Option<(f64, [f32; 3])> {
+    use crate::ground::CELL;
+    if view.is_empty() {
+        return None;
+    }
+    let (fx, fz) = (x / CELL - 0.5, z / CELL - 0.5);
+    let (i, j) = (fx.floor() as i32, fz.floor() as i32);
+    let (u, v) = (fx - i as f64, fz - j as f64);
+    let corners = [(i, j), (i + 1, j), (i, j + 1), (i + 1, j + 1)];
+    if corners.iter().all(|c| !view.contains_key(c)) {
+        return None;
+    }
+    let hc = |c: (i32, i32)| {
+        view.get(&c)
+            .map(|g| g.top as f64)
+            .unwrap_or_else(|| coarse_plane(seed, (c.0 as f64 + 0.5) * CELL, (c.1 as f64 + 0.5) * CELL))
+    };
+    let h = (hc(corners[0]) * (1.0 - u) + hc(corners[1]) * u) * (1.0 - v)
+        + (hc(corners[2]) * (1.0 - u) + hc(corners[3]) * u) * v;
+    let near = ((x / CELL).floor() as i32, (z / CELL).floor() as i32);
+    let c = match view.get(&near) {
+        Some(g) => disturbed_albedo(seed, g, x, z),
+        // On the edge of a disturbed patch, an untouched cell keeps its own colour; use the
+        // generated ground's matrix as a neutral stand-in.
+        None => {
+            let g = corners.iter().find_map(|c| view.get(c))?;
+            disturbed_albedo(seed, g, x, z)
+        }
+    };
+    Some((h, c))
+}
+
 /// The vertices of tile (tx, tz), relative to its corner (tx·4 m, 0, tz·4 m).
-pub fn tile_vertices(seed: u64, key: Key, n_quads: usize) -> Vec<Vertex> {
+pub fn tile_vertices(seed: u64, key: Key, n_quads: usize, view: &GroundView) -> Vec<Vertex> {
     let w = worldgen::world(seed);
     let micro = Micro::new(seed, PREVAILING_TOWARD, &w.wash.flow, &w.wash.placements);
     let (x0, z0) = (key.0 as f64 * TILE_M, key.1 as f64 * TILE_M);
@@ -221,24 +311,12 @@ pub fn tile_vertices(seed: u64, key: Key, n_quads: usize) -> Vec<Vertex> {
     // 2 cm spacing on 2 cm stones drew them flat and blotchy (PG1 notes 3 and 4).
     let sub = if n_quads >= 400 { 1 } else { 2 };
     let at = |x: f64, z: f64| -> (f64, [f32; 3], f32) {
-        // Which surface: the nearest dressing sample, from a slightly wandering point so the
-        // boundaries between sand, gravel and pavement don't follow the 0.5 m grid.
-        let wx = linger_planet::det::value3(seed, 0x4e46_5758, [x * 1.7, z * 1.7, 0.0]) * 0.3;
-        let wz = linger_planet::det::value3(seed, 0x4e46_575a, [x * 1.7, z * 1.7, 0.0]) * 0.3;
-        let si = worldgen::surface_index(seed, x + wx, z + wz);
-        let mut surface = w.wash.surface[si];
-        // A lag of flat-lying stones can't stay on a face steeper than about 30°: there the bank's
-        // silt shows (PG1 note 1: pavement wrapping over the bank edge). The dressing samples are
-        // 0.5 m apart, so a crest sample's surface otherwise runs down the face below it.
-        if matches!(surface, Surface::Pavement | Surface::BarGravel) {
-            let gx = coarse_plane(seed, x + 0.25, z) - coarse_plane(seed, x - 0.25, z);
-            let gz = coarse_plane(seed, x, z + 0.25) - coarse_plane(seed, x, z - 0.25);
-            // Rise over 0.5 m: 0.3 m is a slope of 0.6, about 31°.
-            if gx * gx + gz * gz > 0.3 * 0.3 {
-                surface = Surface::Bank;
-            }
+        let (surface, si) = surface_at(seed, x, z);
+        if let Some(e) = edited(view, seed, x, z) {
+            return (e.0 - coarse_plane(seed, x, z), e.1, 0.05);
         }
         let s = micro.sample(surface, x, z);
+        let w = worldgen::world(seed);
         let c = if s.clast {
             stone_texture(seed, s.clast_id, clast_kind(surface, s.clast_id).1, x, z)
         } else {
@@ -367,7 +445,7 @@ fn tile_distance(key: Key, p: DVec3) -> f64 {
 
 impl NearField {
     pub fn new(seed: u64, level: Level) -> NearField {
-        let (job_tx, job_rx) = unbounded::<Key>();
+        let (job_tx, job_rx) = unbounded::<(Key, u64, GroundView)>();
         let (res_tx, res_rx) = unbounded();
         let workers = level.workers;
         for k in 0..workers {
@@ -375,8 +453,8 @@ impl NearField {
             std::thread::Builder::new()
                 .name(format!("nearfield-{}-{k}", level.n))
                 .spawn(move || {
-                    while let Ok(key) = rx.recv() {
-                        if tx.send((key, tile_vertices(seed, key, level.n))).is_err() {
+                    while let Ok((key, build, view)) = rx.recv() {
+                        if tx.send((key, build, tile_vertices(seed, key, level.n, &view))).is_err() {
                             break;
                         }
                     }
@@ -390,6 +468,7 @@ impl NearField {
             done: HashMap::new(),
             job_tx,
             res_rx,
+            view: GroundView::default(),
             uploads: Vec::new(),
             asked: 0,
         }
@@ -426,49 +505,95 @@ impl NearField {
         let pending = self.tiles.values().filter(|s| matches!(s, State::Pending { .. })).count();
         let capacity = self.level.slots.saturating_sub(self.tiles.len().max(pending));
         for (_, k) in want.into_iter().take(capacity) {
-            let _ = self.job_tx.send(k);
-            self.tiles.insert(k, State::Pending { due: frame + DELAY_FRAMES, seq: self.asked });
+            let build = self.asked;
+            let _ = self.job_tx.send((k, build, self.view.clone()));
+            self.tiles.insert(k, State::Pending { due: frame + DELAY_FRAMES, seq: self.asked, build });
             self.asked += 1;
         }
         // Tiles go in earliest due first, in request order, once due or done, up to a fixed vertex
         // budget per frame (one fine tile, or many small ones).
-        while let Ok((k, v)) = self.res_rx.try_recv() {
-            self.done.insert(k, v);
+        while let Ok((k, g, v)) = self.res_rx.try_recv() {
+            self.keep(k, g, v);
         }
         let per_frame = if frame.is_multiple_of(self.level.every) { self.level.per_frame } else { 0 };
         for _ in 0..per_frame {
             let next = self
                 .tiles
                 .iter()
-                .filter_map(|(k, s)| if let State::Pending { due, seq } = s { Some((*due, *seq, *k)) } else { None })
+                .filter_map(|(k, s)| match s {
+                    State::Pending { due, seq, build } => Some((*due, *seq, *k, *build)),
+                    State::Ready { redo: Some((due, seq, build)), .. } => Some((*due, *seq, *k, *build)),
+                    State::Ready { .. } => None,
+                })
                 .min();
-            let Some((due, _, k)) = next else { break };
+            let Some((due, _, k, build)) = next else { break };
             if due > frame {
                 break;
             }
-            let Some(&slot) = self.free.iter().next() else { break };
+            // A rebuild reuses its slot; a new tile takes a free one.
+            let slot = match self.tiles.get(&k) {
+                Some(State::Ready { slot, .. }) => *slot,
+                _ => match self.free.iter().next() {
+                    Some(&s) => s,
+                    None => break,
+                },
+            };
             // Due now: wait for the worker if it is late, so the frame it appears on never varies.
             let verts = loop {
-                if let Some(v) = self.done.remove(&k) {
-                    break v;
+                if let Some((g, _)) = self.done.get(&k)
+                    && *g == build
+                {
+                    break self.done.remove(&k).map(|d| d.1).unwrap_or_default();
                 }
                 match self.res_rx.recv() {
-                    Ok((k2, v)) => {
-                        self.done.insert(k2, v);
-                    }
+                    Ok((k2, g2, v)) => self.keep(k2, g2, v),
                     Err(_) => return,
                 }
             };
             self.free.remove(&slot);
-            self.tiles.insert(k, State::Ready { slot, since: frame });
+            let since = match self.tiles.get(&k) {
+                Some(State::Ready { since, .. }) => *since,
+                _ => frame,
+            };
+            self.tiles.insert(k, State::Ready { slot, since, redo: None });
             self.uploads.push((slot, verts));
+        }
+    }
+
+    /// Keep a built tile if it is the one its key is waiting for; older builds are dropped.
+    fn keep(&mut self, k: Key, g: u64, v: Vec<Vertex>) {
+        let want = match self.tiles.get(&k) {
+            Some(State::Pending { build, .. }) => Some(*build),
+            Some(State::Ready { redo: Some((_, _, build)), .. }) => Some(*build),
+            _ => None,
+        };
+        if want == Some(g) {
+            self.done.insert(k, (g, v));
+        }
+    }
+
+    /// The layered ground changed under `keys` (G1): rebuild those tiles with the new view.
+    /// Decided by the frame counter like every other request, so replays match.
+    pub fn ground_changed(&mut self, frame: u64, view: &GroundView, keys: &BTreeSet<Key>) {
+        self.view = view.clone();
+        for k in keys {
+            let build = self.asked;
+            let due = frame + DELAY_FRAMES;
+            match self.tiles.get_mut(k) {
+                Some(State::Ready { redo, .. }) => *redo = Some((due, build, build)),
+                Some(State::Pending { build: g, .. }) => *g = build,
+                None => continue,
+            }
+            self.done.remove(k);
+            let _ = self.job_tx.send((*k, build, view.clone()));
+            self.asked += 1;
         }
     }
 
     /// Ready tiles as (key, slot, corner position, frame it went in).
     pub fn ready(&self) -> impl Iterator<Item = (Key, usize, DVec3, u64)> + '_ {
         self.tiles.iter().filter_map(|(k, s)| match s {
-            State::Ready { slot, since } => {
+            State::Ready { slot, since, .. } => {
                 Some((*k, *slot, DVec3::new(k.0 as f64 * TILE_M, 0.0, k.1 as f64 * TILE_M), *since))
             }
             State::Pending { .. } => None,
@@ -540,7 +665,7 @@ mod tests {
     #[test]
     fn the_fine_ground_never_dips_under_the_coarse_mesh() {
         let n = LEVELS[0].n;
-        let v = tile_vertices(1, (0, 1), n);
+        let v = tile_vertices(1, (0, 1), n, &GroundView::default());
         let step = TILE_M / n as f64;
         for (k, p) in v.iter().enumerate().step_by(97) {
             let (i, j) = (k % (n + 1), k / (n + 1));
@@ -551,8 +676,8 @@ mod tests {
 
     #[test]
     fn tiles_are_a_pure_function_of_the_seed() {
-        let a = tile_vertices(3, (-2, 5), LEVELS[1].n);
-        let b = tile_vertices(3, (-2, 5), LEVELS[1].n);
+        let a = tile_vertices(3, (-2, 5), LEVELS[1].n, &GroundView::default());
+        let b = tile_vertices(3, (-2, 5), LEVELS[1].n, &GroundView::default());
         assert!(a.iter().zip(&b).all(|(x, y)| x.pos == y.pos && x.nrm == y.nrm));
     }
 
@@ -566,11 +691,11 @@ mod tests {
         // R3 (B11): a coarser level must show what the fine level shows, averaged to its own
         // spacing, or it aliases (PG1: moiré in the sand, flat blotchy stones in the mid ring).
         let key = (3, -4);
-        let fine = tile_vertices(1, key, LEVELS[0].n);
+        let fine = tile_vertices(1, key, LEVELS[0].n, &GroundView::default());
         let nf = LEVELS[0].n + 1;
         for (level, lv) in LEVELS.iter().enumerate().skip(1) {
             let n = lv.n;
-            let coarse = tile_vertices(1, key, n);
+            let coarse = tile_vertices(1, key, n, &GroundView::default());
             let r = LEVELS[0].n / n; // fine quads per coarse quad
             let (mut err, mut var, mut mean) = (0.0, 0.0, 0.0);
             let mut k = 0.0;

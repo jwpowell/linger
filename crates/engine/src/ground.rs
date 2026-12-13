@@ -13,20 +13,16 @@
 //! Deterministic: fixed sweep order over a BTreeMap and single-threaded f32 arithmetic, so a replay
 //! of the same tool actions gives the same ground (P1, I1 for the base).
 
-#![allow(dead_code, reason = "G1 model first; the engine, tiles and spade use it next")]
-
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Cell size (m): the spec's Z1 range is 2 to 5 cm; 2 cm keeps a spade's cut sharp.
 pub const CELL: f64 = 0.02;
-/// Cells per chunk side (a chunk is 1 m).
-pub const CHUNK: i32 = 50;
 /// How far below the generated surface a column describes (m); below it the base is unchanged.
 pub const DEPTH: f32 = 1.2;
 const G: f32 = 9.81;
 
 /// Ground materials (S2 atoms for the wash). Values are typical soil-mechanics figures; the
-/// sources are in docs/decisions/0015-layered-ground.md.
+/// sources are in docs/decisions/0014-layered-ground.md.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 #[repr(u8)]
 pub enum Mat {
@@ -60,6 +56,18 @@ pub struct Props {
 }
 
 impl Mat {
+    pub fn name(self) -> &'static str {
+        match self {
+            Mat::Sand => "sand",
+            Mat::Gravel => "gravel",
+            Mat::Pavement => "pavement",
+            Mat::Silt => "silt",
+            Mat::Caliche => "caliche",
+            Mat::DebrisFlow => "debris-flow beds",
+            Mat::Sheetflood => "sheetflood beds",
+        }
+    }
+
     pub fn props(self) -> Props {
         match self {
             Mat::Sand => {
@@ -189,6 +197,92 @@ pub trait Base {
     fn column(&self, cell: Cell) -> Column;
 }
 
+/// The generated ground of the seed-1 style wash: what each surface lies on (W2's strata). Bed
+/// sand is dry in its top 15 cm and damp below, where the last flood's water is held; bars are
+/// gravel over sand; the fan is the pavement lag over the Av silt, caliche and the older beds; a
+/// bank face exposes the strata at its depth.
+pub struct WashBase {
+    pub seed: u64,
+}
+
+impl Base for WashBase {
+    fn column(&self, c: Cell) -> Column {
+        use linger_planet::wash::{Deposit, Surface};
+        let (x, z) = ((c.0 as f64 + 0.5) * CELL, (c.1 as f64 + 0.5) * CELL);
+        let top = crate::nearfield::coarse_plane(self.seed, x, z) as f32;
+        let (surface, si) = crate::nearfield::surface_at(self.seed, x, z);
+        let w = &crate::worldgen::world(self.seed).wash;
+        // Layers from the top down as (material, thickness, moisture).
+        let mut down: Vec<(Mat, f32, f32)> = Vec::new();
+        let strata = |from: f64, down: &mut Vec<(Mat, f32, f32)>| {
+            let mut d = from;
+            let end = from + DEPTH as f64;
+            while d < end - 1e-6 {
+                let l = w.layer_at(d);
+                let bottom = (l.top + l.thickness).max(d + 0.01).min(end);
+                let m = match l.deposit {
+                    Deposit::AvHorizon => Mat::Silt,
+                    Deposit::Caliche => Mat::Caliche,
+                    Deposit::DebrisFlow => Mat::DebrisFlow,
+                    Deposit::Sheetflood => Mat::Sheetflood,
+                };
+                // Desert subsoil holds a few percent water by mass.
+                down.push((m, (bottom - d) as f32, 0.02));
+                d = bottom;
+            }
+        };
+        match surface {
+            // Air-dry desert sand holds a few tenths of a percent of water: enough for a crumbling
+            // edge a few centimetres high, not for a wall (the damp sand below holds one).
+            Surface::BedSand => {
+                down.push((Mat::Sand, 0.15, 0.003));
+                down.push((Mat::Sand, DEPTH - 0.15, 0.06));
+            }
+            Surface::BarGravel => {
+                down.push((Mat::Gravel, 0.3, 0.003));
+                down.push((Mat::Gravel, 0.2, 0.04));
+                down.push((Mat::Sand, DEPTH - 0.5, 0.06));
+            }
+            Surface::Pavement => {
+                down.push((Mat::Pavement, 0.03, 0.01));
+                strata(0.03, &mut down);
+            }
+            Surface::Bank => strata(w.depth[si].max(0.0), &mut down),
+        }
+        // Clip to DEPTH and turn bottom-up.
+        let mut left = DEPTH;
+        let mut segs = Vec::new();
+        for (m, t, w) in down {
+            let t = t.min(left);
+            if t > 0.0 {
+                segs.push(Seg { mat: m, thick: t, moisture: w });
+                left -= t;
+            }
+        }
+        if left > 1e-6
+            && let Some(s) = segs.last_mut()
+        {
+            s.thick += left;
+        }
+        segs.reverse();
+        // Merge equal neighbours (same material and moisture) so columns stay short.
+        let mut merged: Vec<Seg> = Vec::new();
+        for s in segs {
+            match merged.last_mut() {
+                Some(t) if t.mat == s.mat && t.moisture == s.moisture => t.thick += s.thick,
+                _ => merged.push(s),
+            }
+        }
+        Column { datum: top - DEPTH, segs: merged, disturbed: false }
+    }
+}
+
+impl<B: Base> Base for &B {
+    fn column(&self, c: Cell) -> Column {
+        (*self).column(c)
+    }
+}
+
 /// What a cut took out and what it cost.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Cut {
@@ -205,6 +299,10 @@ impl Cut {
     pub fn volume(&self) -> f32 {
         self.taken.values().map(|v| v.0).sum()
     }
+    /// Time to swing the load off the spade: the lift again, and at least a second (C8).
+    pub fn drop_effort_s(&self) -> f32 {
+        (self.mass() * G * LIFT_M / POWER_W).max(1.0)
+    }
 }
 
 /// Useful mechanical power a person keeps up while digging (W), and the lift per shovelful (m).
@@ -216,11 +314,13 @@ pub struct Ground<B: Base> {
     cols: BTreeMap<Cell, Column>,
     /// Cells whose neighbourhood may be unstable.
     active: BTreeSet<Cell>,
+    /// Cells whose surface changed since the last take_changed (for the tiles and meshes).
+    changed: BTreeSet<Cell>,
 }
 
 impl<B: Base> Ground<B> {
     pub fn new(base: B) -> Self {
-        Ground { base, cols: BTreeMap::new(), active: BTreeSet::new() }
+        Ground { base, cols: BTreeMap::new(), active: BTreeSet::new(), changed: BTreeSet::new() }
     }
 
     pub fn cell_at(x: f64, z: f64) -> Cell {
@@ -332,7 +432,35 @@ impl<B: Base> Ground<B> {
         }
     }
 
+    /// Cells whose surface changed since the last call.
+    pub fn take_changed(&mut self) -> BTreeSet<Cell> {
+        std::mem::take(&mut self.changed)
+    }
+
+    /// Surface height of a disturbed cell at (x, z), if there is one (the player stands on it).
+    pub fn disturbed_height(&self, x: f64, z: f64) -> Option<f32> {
+        self.cols.get(&Self::cell_at(x, z)).filter(|c| c.disturbed).map(Column::top)
+    }
+
+    /// What a cut would take and cost, without making it.
+    pub fn preview_dig(&self, x: f64, z: f64, radius: f64, depth: f32) -> Cut {
+        let mut probe =
+            Ground { base: &self.base, cols: BTreeMap::new(), active: BTreeSet::new(), changed: BTreeSet::new() };
+        let r = (radius / CELL).ceil() as i32 + 1;
+        let (ci, cj) = Self::cell_at(x, z);
+        for j in -r..=r {
+            for i in -r..=r {
+                let c = (ci + i, cj + j);
+                if let Some(col) = self.cols.get(&c) {
+                    probe.cols.insert(c, col.clone());
+                }
+            }
+        }
+        probe.dig(x, z, radius, depth)
+    }
+
     fn wake(&mut self, c: Cell) {
+        self.changed.insert(c);
         for j in -1..=1 {
             for i in -1..=1 {
                 self.active.insert((c.0 + i, c.1 + j));
