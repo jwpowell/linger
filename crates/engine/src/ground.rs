@@ -1,0 +1,561 @@
+//! G1 (S5): layered ground near the player. Each 2 cm cell is a column of material layers over a
+//! datum; only cells something has touched are held, the rest are the generated base. Material
+//! moves only by physics (I8): tools take and drop volumes, and granular relaxation lets slopes
+//! fail until each one stands at what its material allows (C7). Digging costs time from the mass
+//! lifted and the material's resistance (C8).
+//!
+//! Stability of a step between two cells. A cohesionless slope stands up to its angle of repose. A
+//! cohesive one can also stand steeper, up to Culmann's critical height for a vertical cut,
+//! H = 4c/γ · tan(45° + φ/2): damp sand holds a wall a few decimetres high, the silty Av horizon
+//! more, caliche far more. Beyond that, the excess slides to the lower cell, top layer first, so
+//! what slumps carries its material (C7).
+//!
+//! Deterministic: fixed sweep order over a BTreeMap and single-threaded f32 arithmetic, so a replay
+//! of the same tool actions gives the same ground (P1, I1 for the base).
+
+#![allow(dead_code, reason = "G1 model first; the engine, tiles and spade use it next")]
+
+use std::collections::{BTreeMap, BTreeSet};
+
+/// Cell size (m): the spec's Z1 range is 2 to 5 cm; 2 cm keeps a spade's cut sharp.
+pub const CELL: f64 = 0.02;
+/// Cells per chunk side (a chunk is 1 m).
+pub const CHUNK: i32 = 50;
+/// How far below the generated surface a column describes (m); below it the base is unchanged.
+pub const DEPTH: f32 = 1.2;
+const G: f32 = 9.81;
+
+/// Ground materials (S2 atoms for the wash). Values are typical soil-mechanics figures; the
+/// sources are in docs/decisions/0015-layered-ground.md.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+#[repr(u8)]
+pub enum Mat {
+    /// Loose bed sand.
+    Sand = 0,
+    /// Bar gravel: sandy pebble gravel.
+    Gravel = 1,
+    /// Desert pavement: the stone lag one stone thick, on its silt.
+    Pavement = 2,
+    /// Av horizon: vesicular silt with clay, crusted when dry, sticky when wet.
+    Silt = 3,
+    /// Pedogenic carbonate: cemented, nearly rock to a shovel.
+    Caliche = 4,
+    /// Debris-flow beds: gravel and boulders in a muddy matrix.
+    DebrisFlow = 5,
+    /// Sheetflood beds: laminated sand and fine gravel.
+    Sheetflood = 6,
+}
+
+pub struct Props {
+    /// Bulk density in place (kg/m³).
+    pub density: f32,
+    /// Angle of repose, dry (degrees).
+    pub repose_deg: f32,
+    /// Cohesion (Pa) when dry, and the most moisture adds (apparent cohesion from water bridges).
+    pub cohesion_dry: f32,
+    pub cohesion_damp: f32,
+    /// Digging rate for one person with a shovel (m³ of material in place per hour), from
+    /// excavation handbooks; its inverse sets the work a cut takes beyond lifting (C8).
+    pub dig_m3_per_h: f32,
+}
+
+impl Mat {
+    pub fn props(self) -> Props {
+        match self {
+            Mat::Sand => {
+                Props { density: 1600.0, repose_deg: 33.0, cohesion_dry: 0.0, cohesion_damp: 1500.0, dig_m3_per_h: 1.8 }
+            }
+            Mat::Gravel => {
+                Props { density: 1900.0, repose_deg: 38.0, cohesion_dry: 0.0, cohesion_damp: 300.0, dig_m3_per_h: 1.0 }
+            }
+            Mat::Pavement => Props {
+                density: 1800.0,
+                repose_deg: 36.0,
+                cohesion_dry: 2000.0,
+                cohesion_damp: 3000.0,
+                dig_m3_per_h: 0.8,
+            },
+            Mat::Silt => Props {
+                density: 1500.0,
+                repose_deg: 30.0,
+                cohesion_dry: 8000.0,
+                cohesion_damp: 12000.0,
+                dig_m3_per_h: 0.6,
+            },
+            Mat::Caliche => Props {
+                density: 2100.0,
+                repose_deg: 40.0,
+                cohesion_dry: 300_000.0,
+                cohesion_damp: 250_000.0,
+                dig_m3_per_h: 0.03,
+            },
+            Mat::DebrisFlow => Props {
+                density: 2000.0,
+                repose_deg: 40.0,
+                cohesion_dry: 4000.0,
+                cohesion_damp: 6000.0,
+                dig_m3_per_h: 0.4,
+            },
+            Mat::Sheetflood => Props {
+                density: 1700.0,
+                repose_deg: 34.0,
+                cohesion_dry: 200.0,
+                cohesion_damp: 2000.0,
+                dig_m3_per_h: 1.4,
+            },
+        }
+    }
+
+    /// The tallest vertical face this material holds at this moisture (m): Culmann's critical height.
+    pub fn critical_height(self, moisture: f32) -> f32 {
+        let p = self.props();
+        let c = p.cohesion_dry + (p.cohesion_damp - p.cohesion_dry) * damp_factor(moisture);
+        let phi = p.repose_deg.to_radians();
+        4.0 * c / (p.density * G) * (std::f32::consts::FRAC_PI_4 + phi * 0.5).tan()
+    }
+}
+
+/// How much of a material's damp cohesion its moisture gives (0 dry, 1 at the optimum). Water
+/// bridges between grains peak at a few percent water by mass and vanish when dry.
+fn damp_factor(moisture: f32) -> f32 {
+    (moisture / 0.05).clamp(0.0, 1.0)
+}
+
+/// One layer of a column.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Seg {
+    pub mat: Mat,
+    /// Thickness (m).
+    pub thick: f32,
+    /// Water content by mass (0.05 is damp sand).
+    pub moisture: f32,
+}
+
+/// A column: layers bottom to top over a datum DEPTH below the generated surface.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Column {
+    pub datum: f32,
+    pub segs: Vec<Seg>,
+    /// Touched by a tool or a slump: its surface no longer carries the generated dressing.
+    pub disturbed: bool,
+}
+
+impl Column {
+    pub fn top(&self) -> f32 {
+        self.datum + self.segs.iter().map(|s| s.thick).sum::<f32>()
+    }
+
+    pub fn surface(&self) -> Option<&Seg> {
+        self.segs.last()
+    }
+
+    /// Take `h` metres off the top; returns what came off, top first.
+    fn take(&mut self, mut h: f32) -> Vec<Seg> {
+        let mut out = Vec::new();
+        while h > 1e-7 {
+            let Some(s) = self.segs.last_mut() else { break };
+            let t = s.thick.min(h);
+            out.push(Seg { thick: t, ..*s });
+            s.thick -= t;
+            h -= t;
+            if s.thick <= 1e-7 {
+                self.segs.pop();
+            }
+        }
+        out
+    }
+
+    /// Lay material on top, merging with a top layer of the same material.
+    fn put(&mut self, s: Seg) {
+        if s.thick <= 0.0 {
+            return;
+        }
+        if let Some(t) = self.segs.last_mut()
+            && t.mat == s.mat
+        {
+            let th = t.thick + s.thick;
+            t.moisture = (t.moisture * t.thick + s.moisture * s.thick) / th;
+            t.thick = th;
+            return;
+        }
+        self.segs.push(s);
+    }
+}
+
+pub type Cell = (i32, i32);
+
+/// The generated ground at a cell: what a column starts as before anything touches it.
+pub trait Base {
+    fn column(&self, cell: Cell) -> Column;
+}
+
+/// What a cut took out and what it cost.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Cut {
+    /// Material removed, by material: (volume m³, mass kg, mean moisture).
+    pub taken: BTreeMap<Mat, (f32, f32, f32)>,
+    /// Time a person needs for it (s): lifting the mass plus working the material (C8).
+    pub effort_s: f32,
+}
+
+impl Cut {
+    pub fn mass(&self) -> f32 {
+        self.taken.values().map(|v| v.1).sum()
+    }
+    pub fn volume(&self) -> f32 {
+        self.taken.values().map(|v| v.0).sum()
+    }
+}
+
+/// Useful mechanical power a person keeps up while digging (W), and the lift per shovelful (m).
+const POWER_W: f32 = 60.0;
+const LIFT_M: f32 = 0.6;
+
+pub struct Ground<B: Base> {
+    base: B,
+    cols: BTreeMap<Cell, Column>,
+    /// Cells whose neighbourhood may be unstable.
+    active: BTreeSet<Cell>,
+}
+
+impl<B: Base> Ground<B> {
+    pub fn new(base: B) -> Self {
+        Ground { base, cols: BTreeMap::new(), active: BTreeSet::new() }
+    }
+
+    pub fn cell_at(x: f64, z: f64) -> Cell {
+        ((x / CELL).floor() as i32, (z / CELL).floor() as i32)
+    }
+
+    pub fn column(&self, c: Cell) -> Column {
+        self.cols.get(&c).cloned().unwrap_or_else(|| self.base.column(c))
+    }
+
+    fn col_mut(&mut self, c: Cell) -> &mut Column {
+        let base = &self.base;
+        self.cols.entry(c).or_insert_with(|| base.column(c))
+    }
+
+    pub fn height(&self, c: Cell) -> f32 {
+        self.cols.get(&c).map(Column::top).unwrap_or_else(|| self.base.column(c).top())
+    }
+
+    /// Height of the over-steep face that falls from cell c toward (di, dj): the drop to the
+    /// first step that is no steeper than `tan` (a cohesive face stands only if all of it is
+    /// within the material's critical height, not each 2 cm step of it).
+    fn face_height(&self, c: Cell, di: i32, dj: i32, run: f32, tan: f32) -> f32 {
+        let h0 = self.height(c);
+        let mut prev = h0;
+        let mut k = 1;
+        loop {
+            let h = self.height((c.0 + di * k, c.1 + dj * k));
+            if prev - h <= tan * run || k >= 200 {
+                return h0 - prev;
+            }
+            prev = h;
+            k += 1;
+        }
+    }
+
+    /// Cells held because something changed them.
+    pub fn touched(&self) -> impl Iterator<Item = (&Cell, &Column)> {
+        self.cols.iter()
+    }
+
+    pub fn is_settled(&self) -> bool {
+        self.active.is_empty()
+    }
+
+    /// Cut the ground in a disc of `radius` around (x, z) down by up to `depth` metres below its
+    /// current surface, as a spade does. Returns what came out and the effort it took.
+    pub fn dig(&mut self, x: f64, z: f64, radius: f64, depth: f32) -> Cut {
+        let mut cut = Cut::default();
+        let area = (CELL * CELL) as f32;
+        let r = (radius / CELL).ceil() as i32;
+        let (ci, cj) = Self::cell_at(x, z);
+        let mut work = 0.0;
+        for j in -r..=r {
+            for i in -r..=r {
+                let c = (ci + i, cj + j);
+                let (cx, cz) = ((c.0 as f64 + 0.5) * CELL - x, (c.1 as f64 + 0.5) * CELL - z);
+                if cx * cx + cz * cz > radius * radius {
+                    continue;
+                }
+                let col = self.col_mut(c);
+                col.disturbed = true;
+                for s in col.take(depth) {
+                    let p = s.mat.props();
+                    let v = s.thick * area;
+                    let m = v * p.density * (1.0 + s.moisture);
+                    let e = cut.taken.entry(s.mat).or_insert((0.0, 0.0, 0.0));
+                    e.2 = (e.2 * e.0 + s.moisture * v) / (e.0 + v);
+                    e.0 += v;
+                    e.1 += m;
+                    // Working the material: the handbook rate is for a whole cycle at about
+                    // POWER_W, so its inverse is energy per volume; the lift is counted on its own.
+                    work += v * (POWER_W * 3600.0 / p.dig_m3_per_h);
+                    work += m * G * LIFT_M;
+                }
+                self.wake(c);
+            }
+        }
+        cut.effort_s = work / POWER_W;
+        cut
+    }
+
+    /// Drop material in a disc around (x, z), loosened: it bulks by a quarter and lands dry-side up
+    /// as it fell. It then slumps by relaxation.
+    pub fn drop(&mut self, x: f64, z: f64, radius: f64, what: &Cut) {
+        let r = (radius / CELL).ceil() as i32;
+        let (ci, cj) = Self::cell_at(x, z);
+        let mut cells = Vec::new();
+        for j in -r..=r {
+            for i in -r..=r {
+                let cx = ((ci + i) as f64 + 0.5) * CELL - x;
+                let cz = ((cj + j) as f64 + 0.5) * CELL - z;
+                if cx * cx + cz * cz <= radius * radius {
+                    cells.push((ci + i, cj + j));
+                }
+            }
+        }
+        let area = (CELL * CELL) as f32 * cells.len().max(1) as f32;
+        for &c in &cells {
+            let col = self.col_mut(c);
+            col.disturbed = true;
+            for (&mat, &(v, _, moist)) in &what.taken {
+                // A pavement's stones and silt come apart when dug: they land as silt with
+                // gravel in it; kept as one loose layer here.
+                let mat = if mat == Mat::Pavement { Mat::Silt } else { mat };
+                col.put(Seg { mat, thick: v / area * 1.25, moisture: moist });
+            }
+            self.wake(c);
+        }
+    }
+
+    fn wake(&mut self, c: Cell) {
+        for j in -1..=1 {
+            for i in -1..=1 {
+                self.active.insert((c.0 + i, c.1 + j));
+            }
+        }
+    }
+
+    /// One relaxation sweep over the active cells. Every unstable step to a lower neighbour sheds
+    /// half its excess from the higher cell's top. Returns the volume moved (m³).
+    pub fn relax(&mut self) -> f32 {
+        let area = (CELL * CELL) as f32;
+        let cells: Vec<Cell> = std::mem::take(&mut self.active).into_iter().collect();
+        let mut moved = 0.0;
+        const N: [(i32, i32, f32); 8] = [
+            (1, 0, 1.0),
+            (-1, 0, 1.0),
+            (0, 1, 1.0),
+            (0, -1, 1.0),
+            (1, 1, std::f32::consts::SQRT_2),
+            (-1, 1, std::f32::consts::SQRT_2),
+            (1, -1, std::f32::consts::SQRT_2),
+            (-1, -1, std::f32::consts::SQRT_2),
+        ];
+        for c in cells {
+            let h = self.height(c);
+            let top = match self.cols.get(&c) {
+                Some(col) => col.surface().copied(),
+                None => self.base.column(c).surface().copied(),
+            };
+            let Some(top) = top else { continue };
+            let p = top.mat.props();
+            let tan = p.repose_deg.to_radians().tan();
+            let hc = top.mat.critical_height(top.moisture);
+            // Every lower neighbour the step to is unstable takes a share of the excess, in
+            // proportion to it (thermal-erosion style), so slumps spread in a few sweeps.
+            let mut out: Vec<(Cell, f32)> = Vec::new();
+            let mut sum = 0.0;
+            let mut most: f32 = 0.0;
+            for (di, dj, w) in N {
+                let n = (c.0 + di, c.1 + dj);
+                let dh = h - self.height(n);
+                let run = CELL as f32 * w;
+                let allowed = tan * run;
+                // A tenth of a millimetre is settled: below that, rounding keeps cells awake.
+                if dh <= allowed + 1e-4 {
+                    continue;
+                }
+                // A cohesive face stands steeper than repose up to its critical height.
+                if hc > 0.0 && self.face_height(c, di, dj, run, tan) <= hc {
+                    continue;
+                }
+                let excess = dh - allowed;
+                out.push((n, excess));
+                sum += excess;
+                most = most.max(excess);
+            }
+            if out.is_empty() {
+                continue;
+            }
+            // Shed half the largest excess, so no step overshoots past stable.
+            let shed = most * 0.5;
+            let segs = {
+                let col = self.col_mut(c);
+                col.disturbed = true;
+                col.take(shed)
+            };
+            let got: f32 = segs.iter().map(|s| s.thick).sum();
+            for (n, e) in out {
+                let share = got * e / sum;
+                let to = self.col_mut(n);
+                to.disturbed = true;
+                // The shed material, top layer first, split by share.
+                let mut left = share;
+                for s in segs.iter().rev() {
+                    let t = (s.thick * e / sum).min(left);
+                    left -= t;
+                    to.put(Seg { thick: t, ..*s });
+                    moved += t * area;
+                }
+                self.wake(n);
+            }
+            self.wake(c);
+        }
+        moved
+    }
+
+    /// Relax until settled or `max_sweeps` pass; returns the sweeps used.
+    pub fn settle(&mut self, max_sweeps: usize) -> usize {
+        for k in 0..max_sweeps {
+            if self.active.is_empty() {
+                return k;
+            }
+            self.relax();
+        }
+        max_sweeps
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Flat ground of one material, 1.2 m deep.
+    struct Flat(Mat, f32);
+    impl Base for Flat {
+        fn column(&self, _c: Cell) -> Column {
+            Column { datum: -DEPTH, segs: vec![Seg { mat: self.0, thick: DEPTH, moisture: self.1 }], disturbed: false }
+        }
+    }
+
+    /// Volume above the undisturbed surface (m³), and how many cells hold it.
+    fn total(g: &Ground<Flat>) -> (f64, usize) {
+        let v: f64 = g.touched().map(|(_, c)| c.segs.iter().map(|s| s.thick as f64).sum::<f64>() - DEPTH as f64).sum();
+        (v * CELL * CELL, g.touched().count())
+    }
+
+    /// Steepest settled slope (degrees) along +x through row j, over cells that were touched.
+    fn steepest(g: &Ground<Flat>, j: i32, i0: i32, i1: i32) -> f32 {
+        let mut m: f32 = 0.0;
+        for i in i0..i1 {
+            let dh = (g.height((i, j)) - g.height((i + 1, j))).abs();
+            m = m.max((dh / CELL as f32).atan().to_degrees());
+        }
+        m
+    }
+
+    /// Cut a straight trench of the given depth: cells x in [0, w) for rows -r..r.
+    fn trench(g: &mut Ground<Flat>, depth: f32) {
+        for j in -15..15 {
+            for i in 0..15 {
+                let c = (i, j);
+                let col = g.col_mut(c);
+                col.take(depth);
+                col.disturbed = true;
+                g.wake(c);
+            }
+        }
+    }
+
+    #[test]
+    fn dry_sand_slumps_to_its_angle_of_repose() {
+        // C7: a vertical cut in dry sand does not stand; it fails back to about 33°.
+        let mut g = Ground::new(Flat(Mat::Sand, 0.0));
+        trench(&mut g, 0.3);
+        let sweeps = g.settle(20_000);
+        assert!(g.is_settled(), "still moving after {sweeps} sweeps");
+        let a = steepest(&g, 0, -20, 20);
+        assert!((a - 33.0).abs() < 4.0, "settled face {a:.1}°");
+    }
+
+    #[test]
+    fn damp_sand_holds_a_wall() {
+        // C7: the same cut in damp sand stands vertical (Culmann height about 0.6 m).
+        let mut g = Ground::new(Flat(Mat::Sand, 0.06));
+        trench(&mut g, 0.3);
+        g.settle(20_000);
+        let a = steepest(&g, 0, -20, 20);
+        assert!(a > 80.0, "damp sand face {a:.1}°");
+        assert!(Mat::Sand.critical_height(0.06) > 0.3 && Mat::Sand.critical_height(0.0) == 0.0);
+    }
+
+    #[test]
+    fn silt_with_clay_stands_and_gravel_slides() {
+        // C7: the clay-bearing Av silt holds a dry cut; bar gravel runs down to its repose angle.
+        let mut g = Ground::new(Flat(Mat::Silt, 0.01));
+        trench(&mut g, 0.4);
+        g.settle(20_000);
+        assert!(steepest(&g, 0, -20, 20) > 80.0);
+        let mut g = Ground::new(Flat(Mat::Gravel, 0.0));
+        trench(&mut g, 0.3);
+        g.settle(20_000);
+        let a = steepest(&g, 0, -20, 20);
+        assert!((a - 38.0).abs() < 4.0, "gravel face {a:.1}°");
+    }
+
+    #[test]
+    fn a_dropped_heap_spreads_into_a_cone_and_keeps_its_mass() {
+        let mut g = Ground::new(Flat(Mat::Sand, 0.0));
+        let cut = g.dig(0.0, 0.0, 0.1, 0.1);
+        let v0 = cut.volume();
+        g.drop(0.5, 0.0, 0.03, &cut);
+        let (before, _) = total(&g);
+        g.settle(50_000);
+        assert!(g.is_settled());
+        let (after, n) = total(&g);
+        // Relaxation moves material and never makes or loses it, to f32 rounding in each column
+        // (about 1e-7 m on 1.2 m).
+        let tol = n as f64 * 2e-7 * CELL * CELL;
+        assert!((before - after).abs() < tol, "volume changed by relaxation: {before} -> {after} (tolerance {tol})");
+        // Bulking: what was dropped is a quarter more than what was cut.
+        assert!((before - v0 as f64 * 0.25).abs() < 1e-6, "{before} vs {}", v0 * 0.25);
+        // The heap sits at cell (25, 0); its flanks stand at the repose angle, not flatter.
+        let a = steepest(&g, 0, 10, 40);
+        assert!(a > 28.0 && a < 37.0, "heap flank {a:.1}°");
+    }
+
+    #[test]
+    fn effort_follows_mass_and_hardness() {
+        // C8: twice the volume of the same material takes twice as long; caliche takes far longer
+        // than sand for the same volume.
+        let mut sand = Ground::new(Flat(Mat::Sand, 0.0));
+        let a = sand.dig(0.0, 0.0, 0.1, 0.05);
+        let b = sand.dig(1.0, 0.0, 0.1, 0.1);
+        assert!((b.effort_s / a.effort_s - 2.0).abs() < 0.05, "{} vs {}", a.effort_s, b.effort_s);
+        let mut cal = Ground::new(Flat(Mat::Caliche, 0.0));
+        let c = cal.dig(0.0, 0.0, 0.1, 0.05);
+        assert!(c.effort_s > 30.0 * a.effort_s, "caliche {} s, sand {} s", c.effort_s, a.effort_s);
+        // A spadeful of sand (about 3 litres) takes a few seconds, as in life.
+        let mut s = Ground::new(Flat(Mat::Sand, 0.0));
+        let one = s.dig(0.0, 0.0, 0.098, 0.1);
+        assert!(one.volume() > 0.0025 && one.volume() < 0.0035, "{} m³", one.volume());
+        assert!(one.effort_s > 3.0 && one.effort_s < 10.0, "{} s", one.effort_s);
+    }
+
+    #[test]
+    fn relaxation_is_deterministic() {
+        let run = || {
+            let mut g = Ground::new(Flat(Mat::Sand, 0.0));
+            let cut = g.dig(0.0, 0.0, 0.15, 0.2);
+            g.drop(0.3, 0.1, 0.05, &cut);
+            g.settle(50_000);
+            g.touched().map(|(c, col)| (*c, col.top().to_bits())).collect::<Vec<_>>()
+        };
+        assert_eq!(run(), run());
+    }
+}

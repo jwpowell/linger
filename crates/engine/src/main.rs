@@ -6,6 +6,7 @@ mod devlink;
 mod engine;
 mod env;
 mod gfx;
+mod ground;
 mod hash;
 mod nearfield;
 mod notes;
