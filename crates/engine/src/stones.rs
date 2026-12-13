@@ -46,6 +46,18 @@ const HF_MAX_M: f64 = 10.0;
 /// A stone gathers the scenery around it only while it moves faster than this (m/s, rad/s).
 const GATHER_SPEED: f32 = 0.05;
 const GATHER_SPIN: f32 = 0.5;
+/// A stone slower than this (m/s, rad/s) for REST_TICKS in a row goes back to scenery on its own,
+/// whatever the stones touching it do. The physics only sleeps a whole touching group at once, and
+/// a hundred stones settling against each other on the 2 cm heightfield never all stopped: they
+/// stayed simulated at 50 ms a step (PG-G dry run, 2026-12-13).
+const REST_SPEED: f32 = 0.01;
+const REST_SPIN: f32 = 0.1;
+const REST_TICKS: u32 = 30;
+/// I7: at most this many stones are simulated at once; the ground's changes and moving stones
+/// bring no more to life past it (a stone in hand always comes). A stony fan undermined at the
+/// player's feet brought a hundred into the world at about 0.5 ms a step each, and the game fell
+/// seconds behind (PG-G dry run, 2026-12-13).
+pub const MAX_BODIES: usize = 24;
 /// Angular rock on rock and gravel: friction about 0.85 at low normal stress (Byerlee 1978), so a
 /// stone rests up to about 40°; little bounce off sand or stone. At 0.6 every stone woken on a
 /// generated range slope crept off its seat (PG-G dry run, 2026-12-13).
@@ -81,13 +93,19 @@ struct Body {
     /// released (its walls may fail) once no part of the stone is left in its hole.
     socket: Vec<(Cell, f32)>,
     mass: f32,
+    /// Ticks in a row it has been at rest (see REST_TICKS).
+    still: u32,
 }
 
 struct Field {
     handle: ColliderHandle,
-    /// Cells [lo, hi) it samples.
+    /// Cells [lo, hi) it samples, and its heights (rows along z), kept so a change rewrites only
+    /// its own cells: reading every cell from the ground again took 50 to 120 ms a rebuild, every
+    /// tick while sockets slumped (PG-G dry run, 2026-12-13).
     lo: Cell,
     hi: Cell,
+    heights: Array2<f32>,
+    scale: RV,
 }
 
 /// What the hands did, for the HUD and the live link.
@@ -107,7 +125,8 @@ pub struct Stones {
     origin: DVec3,
     bodies: BTreeMap<String, Body>,
     field: Option<Field>,
-    field_stale: bool,
+    /// Ground cells changed under the field since it was last brought up to date.
+    stale: BTreeSet<Cell>,
     held: Option<String>,
     /// Ground cells this module changed itself (sockets), not to be read back as undermining.
     own: BTreeSet<Cell>,
@@ -117,6 +136,9 @@ pub struct Stones {
     /// Socket cells cut, and socket cells released (the stone moved off them).
     pub socket_cut: u64,
     pub socket_released: u64,
+    /// Heightfields built (each reads the ground under every body), and updated in place.
+    pub field_builds: u64,
+    pub field_updates: u64,
 }
 
 /// Whether any of a stone is still in a socket cell's hole: on the vertical through the cell's
@@ -141,19 +163,32 @@ impl Stones {
             origin: DVec3::ZERO,
             bodies: BTreeMap::new(),
             field: None,
-            field_stale: false,
+            stale: BTreeSet::new(),
             held: None,
             own: BTreeSet::new(),
             ticks: 0,
             promoted: 0,
             socket_cut: 0,
             socket_released: 0,
+            field_builds: 0,
+            field_updates: 0,
             demoted: 0,
         }
     }
 
     pub fn active(&self) -> usize {
         self.bodies.len()
+    }
+
+    /// Bodies moving faster than the gather threshold.
+    pub fn fast(&self) -> usize {
+        self.bodies
+            .values()
+            .filter(|b| {
+                let rb = &self.world.bodies[b.handle];
+                !rb.is_sleeping() && (rb.linvel().length() > GATHER_SPEED || rb.angvel().length() > GATHER_SPIN)
+            })
+            .count()
     }
 
     pub fn awake(&self) -> usize {
@@ -230,7 +265,7 @@ impl Stones {
             .restitution(RESTITUTION)
             .build();
         let (handle, collider) = self.world.insert(body, collider);
-        self.bodies.insert(id.to_string(), Body { handle, collider, socket, mass });
+        self.bodies.insert(id.to_string(), Body { handle, collider, socket, mass, still: 0 });
         self.promoted += 1;
     }
 
@@ -262,9 +297,7 @@ impl Stones {
         // The heightfield must take the socket too: ground_changed skips the stone's own cells,
         // so without this a stone joining under an existing field sat inside uncut ground and
         // was pushed out of it, centimetres, as if it had left its seat (PG-G dry run, 2026-12-13).
-        if !out.is_empty() {
-            self.field_stale = true;
-        }
+        self.stale.extend(out.iter().map(|(c, _)| *c));
         self.socket_cut += out.len() as u64;
         out
     }
@@ -293,7 +326,8 @@ impl Stones {
             && lo.1 < f.hi.1
             && hi.1 >= f.lo.1
         {
-            self.field_stale = true;
+            self.stale
+                .extend(cells.iter().filter(|c| (f.lo.0..f.hi.0).contains(&c.0) && (f.lo.1..f.hi.1).contains(&c.1)));
         }
         let set: BTreeSet<Cell> = cells.iter().copied().collect();
         let over = |x0: f64, z0: f64, x1: f64, z1: f64| {
@@ -340,14 +374,17 @@ impl Stones {
             .map(|(id, o)| (id.clone(), o.clone()))
             .collect();
         for (id, o) in hit {
+            if self.bodies.len() >= MAX_BODIES {
+                break;
+            }
             self.promote(&id, &o, true, ground);
         }
     }
 
     /// Bring scenery rocks near moving stones into the world asleep, so a moving stone meets them.
-    fn gather<B: Base>(&mut self, objects: &BTreeMap<String, Object>, ground: &mut Ground<B>) {
-        let moving: Vec<(DVec3, f64)> = self
-            .bodies
+    /// The stones moving, each as the centre and reach of the room it may sweep soon.
+    fn moving(&self) -> Vec<(DVec3, f64)> {
+        self.bodies
             .values()
             // Moving, not merely awake: a stone settling into its seat at millimetres a second
             // meets nothing, and gathering for it made each newcomer gather its neighbours, a
@@ -363,7 +400,11 @@ impl Stones {
                 let speed = self.world.bodies[b.handle].linvel().length() as f64;
                 (centre, 0.5 * dv(aabb.maxs - aabb.mins).length() + 0.3 + speed * 0.5)
             })
-            .collect();
+            .collect()
+    }
+
+    fn gather<B: Base>(&mut self, objects: &BTreeMap<String, Object>, ground: &mut Ground<B>) {
+        let moving = self.moving();
         if moving.is_empty() {
             return;
         }
@@ -379,6 +420,9 @@ impl Stones {
             .map(|(id, o)| (id.clone(), o.clone()))
             .collect();
         for (id, o) in near {
+            if self.bodies.len() >= MAX_BODIES {
+                break;
+            }
             self.promote(&id, &o, false, ground);
         }
     }
@@ -394,15 +438,30 @@ impl Stones {
         }
         let need0 = Ground::<B>::cell_at(lo.x - 0.2, lo.z - 0.2);
         let need1 = Ground::<B>::cell_at(hi.x + 0.2, hi.z + 0.2);
-        if let Some(f) = &self.field
-            && !self.field_stale
+        let oy = self.origin.y as f32;
+        if let Some(f) = &mut self.field
             && need0.0 >= f.lo.0
             && need0.1 >= f.lo.1
             && need1.0 < f.hi.0
             && need1.1 < f.hi.1
         {
+            // It still covers every body: rewrite the changed cells only.
+            let stale = std::mem::take(&mut self.stale);
+            let mut any = false;
+            for c in stale {
+                if (f.lo.0..f.hi.0).contains(&c.0) && (f.lo.1..f.hi.1).contains(&c.1) {
+                    f.heights[((c.1 - f.lo.1) as usize, (c.0 - f.lo.0) as usize)] = ground.height(c) - oy;
+                    any = true;
+                }
+            }
+            if any {
+                let shape = SharedShape::heightfield(f.heights.clone(), f.scale);
+                self.world.colliders[f.handle].set_shape(shape);
+                self.field_updates += 1;
+            }
             return;
         }
+        self.stale.clear();
         let max_cells = (HF_MAX_M / CELL) as i32;
         let mut c0 = Ground::<B>::cell_at(lo.x - HF_MARGIN_M, lo.z - HF_MARGIN_M);
         let mut c1 = Ground::<B>::cell_at(hi.x + HF_MARGIN_M, hi.z + HF_MARGIN_M);
@@ -415,7 +474,6 @@ impl Stones {
             }
         }
         let (nx, nz) = ((c1.0 - c0.0 + 1) as usize, (c1.1 - c0.1 + 1) as usize);
-        let oy = self.origin.y as f32;
         // Rows advance along z, columns along x (parry's heightfield layout).
         let heights = Array2::from_fn(nz, nx, |r, c| ground.height((c0.0 + c as i32, c0.1 + r as i32)) - oy);
         let scale = RV::new(((nx - 1) as f64 * CELL) as f32, 1.0, ((nz - 1) as f64 * CELL) as f32);
@@ -424,7 +482,7 @@ impl Stones {
             0.0,
             (c0.1 as f64 + 0.5 + (nz - 1) as f64 * 0.5) * CELL - self.origin.z,
         );
-        let collider = ColliderBuilder::heightfield(heights, scale)
+        let collider = ColliderBuilder::heightfield(heights.clone(), scale)
             .translation(rv(centre))
             .friction(FRICTION)
             .restitution(0.0)
@@ -433,8 +491,8 @@ impl Stones {
             self.world.remove_collider(f.handle);
         }
         let handle = self.world.insert_collider(collider, None);
-        self.field = Some(Field { handle, lo: c0, hi: (c1.0 + 1, c1.1 + 1) });
-        self.field_stale = false;
+        self.field_builds += 1;
+        self.field = Some(Field { handle, lo: c0, hi: (c1.0 + 1, c1.1 + 1), heights, scale });
     }
 
     /// One tick of the stones. `eye` and `ahead` (horizontal unit) place a carried stone. Returns
@@ -478,6 +536,7 @@ impl Stones {
         for (id, b) in self.bodies.iter_mut() {
             let rb = &self.world.bodies[b.handle];
             if rb.is_sleeping() {
+                b.still = REST_TICKS;
                 continue;
             }
             let p = dv(rb.translation()) + origin;
@@ -497,10 +556,45 @@ impl Stones {
                 });
                 self.socket_released += (before - b.socket.len()) as u64;
             }
+            if rb.linvel().length() < REST_SPEED && rb.angvel().length() < REST_SPIN {
+                b.still += 1;
+            } else {
+                b.still = 0;
+            }
             moved.push((id.clone(), p, dq(*rb.rotation())));
         }
         if !stir.is_empty() {
             ground.stir(&stir);
+        }
+        // Stones at rest go back to scenery one by one, where they lie (their last pose went out
+        // with `moved`); the one in hand stays.
+        // Not while a moving stone could reach it, nor while one still settling touches it: as
+        // scenery it would no longer stop or hold that stone.
+        let mut moving = self.moving();
+        for b in self.bodies.values().filter(|b| b.still < REST_TICKS) {
+            let aabb = self.world.colliders[b.collider].compute_aabb();
+            let centre = dv((aabb.mins + aabb.maxs) * 0.5) + self.origin;
+            moving.push((centre, 0.5 * dv(aabb.maxs - aabb.mins).length() + 0.02));
+        }
+        let rested: Vec<String> = self
+            .bodies
+            .iter()
+            .filter(|(id, b)| {
+                if b.still < REST_TICKS || self.held.as_deref() == Some(id.as_str()) {
+                    return false;
+                }
+                let aabb = self.world.colliders[b.collider].compute_aabb();
+                let centre = dv((aabb.mins + aabb.maxs) * 0.5) + self.origin;
+                let r = 0.5 * dv(aabb.maxs - aabb.mins).length();
+                !moving.iter().any(|(c, reach)| c.distance(centre) < reach + r)
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in rested {
+            if let Some(b) = self.bodies.remove(&id) {
+                self.world.remove_body(b.handle);
+                self.demoted += 1;
+            }
         }
         // All at rest and nothing in hand: back to scenery.
         if self.held.is_none() && self.bodies.values().all(|b| self.world.bodies[b.handle].is_sleeping()) {
@@ -674,6 +768,37 @@ mod tests {
             let pose = Pose::from_parts(rv(o.pos), rq(o.rotation()));
             s.compute_aabb(&pose).mins.y as f64
         }
+    }
+
+    #[test]
+    fn a_field_of_undermined_stones_brings_no_more_than_the_cap_to_life() {
+        // 100 seated cobbles on a 50 cm grid, and the ground dug out under every one at once.
+        let names: Vec<String> = (0..100).map(|k| format!("r{k}")).collect();
+        let rocks: Vec<(&str, Object)> = names
+            .iter()
+            .enumerate()
+            .map(|(k, n)| {
+                let (x, z) = ((k % 10) as f64 * 0.5 - 2.25, (k / 10) as f64 * 0.5 - 2.25);
+                (n.as_str(), rock([x, worldgen::seat_y(0.0), z], 0.2, worldgen::MAT_BASALT))
+            })
+            .collect();
+        let mut w = World::new(&rocks);
+        for (_, o) in &rocks {
+            let c = Ground::<Flat>::cell_at(o.pos.x, o.pos.z);
+            for (di, dj) in [(0, 0), (1, 0), (0, 1), (-1, 0), (0, -1)] {
+                w.ground.carve((c.0 + di, c.1 + dj), -0.05);
+            }
+        }
+        let mut most = 0;
+        for _ in 0..120 {
+            w.ground.settle(4);
+            let changed = w.ground.take_changed();
+            w.stones.ground_changed(&changed, &w.objects, &mut w.ground);
+            w.stones.tick(DVec3::new(0.0, 1.65, 1.0), DVec3::new(0.0, 0.0, -1.0), &w.objects, &mut w.ground);
+            most = most.max(w.stones.active());
+        }
+        assert!(most > 0, "the dug ground woke no stone");
+        assert!(most <= MAX_BODIES, "{most} stones simulated at once");
     }
 
     #[test]
