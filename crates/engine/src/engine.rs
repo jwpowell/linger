@@ -1032,6 +1032,8 @@ impl Engine {
             }
         }
         let t0 = Instant::now();
+        // I7: the ground moves in a square around the player; the rest waits for them.
+        self.ground.set_focus(self.camera.pos[0], self.camera.pos[2]);
         self.ground.settle(GROUND_SWEEPS);
         let t_settle = t0.elapsed();
         // Water steps at 30 Hz (I7 budget; the pipe model is stable at this step for any depth
@@ -1074,8 +1076,13 @@ impl Engine {
         let t_all = t0.elapsed();
         if t_all.as_secs_f64() > 0.02 {
             log::info!(
-                "slow ground/water tick: settle {:.1} ms, water {:.1} ms, push {:.1} ms",
+                "slow ground/water tick: settle {:.1} ms ({} awake, {} dormant, {} touched; stones promoted {} demoted {}), water {:.1} ms, push {:.1} ms",
                 t_settle.as_secs_f64() * 1e3,
+                self.ground.awake(),
+                self.ground.dormant(),
+                self.ground.touched().count(),
+                self.stones.promoted,
+                self.stones.demoted,
                 (t_water - t_settle).as_secs_f64() * 1e3,
                 (t_all - t_water).as_secs_f64() * 1e3
             );

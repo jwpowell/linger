@@ -346,11 +346,77 @@ pub struct Ground<B: Base> {
     active: BTreeSet<Cell>,
     /// Cells whose surface changed since the last take_changed (for the tiles and meshes).
     changed: BTreeSet<Cell>,
+    /// The base's top by cell, remembered: relaxation asks for it a few dozen times a cell, and a
+    /// generated region's ground costs microseconds a sample (a pure function of the cell, so
+    /// remembering changes nothing; cleared past TOPS_MAX).
+    tops: std::cell::RefCell<std::collections::HashMap<Cell, f32>>,
+    /// The square of cells around the player where the ground moves: (centre, half-width).
+    /// None moves everywhere (tests, previews).
+    focus: Option<(Cell, i32)>,
+    /// Cells woken outside the focus. They keep their state and wake when the focus reaches them.
+    dormant: BTreeSet<Cell>,
 }
+
+const TOPS_MAX: usize = 1 << 20;
+
+/// Half-width of the square around the player where the ground relaxes and stones come to life
+/// (I7: spatial work is cut, never time). Outside it a slump waits, unchanged, for the player to
+/// return. Without a bound one step on a generated range slope set off slump after slump down
+/// and across it, each undermining stones whose sockets slumped in turn (PG-G dry run,
+/// 2026-12-13: 400k cells, 1,100 stones, then out of memory).
+pub const ACTIVE_RADIUS_M: f64 = 8.0;
 
 impl<B: Base> Ground<B> {
     pub fn new(base: B) -> Self {
-        Ground { base, cols: BTreeMap::new(), active: BTreeSet::new(), changed: BTreeSet::new() }
+        Ground {
+            base,
+            cols: BTreeMap::new(),
+            active: BTreeSet::new(),
+            changed: BTreeSet::new(),
+            tops: Default::default(),
+            focus: None,
+            dormant: BTreeSet::new(),
+        }
+    }
+
+    /// Centre the active square on (x, z) (I7). Dormant cells inside it wake; awake cells outside
+    /// it go dormant. Cheap when the player stays within the same metre.
+    pub fn set_focus(&mut self, x: f64, z: f64) {
+        let centre = Self::cell_at(x, z);
+        let half = (ACTIVE_RADIUS_M / CELL) as i32;
+        // Re-sort only when the centre has moved a metre, so a walk does not rescan every tick.
+        let step = (1.0 / CELL) as i32;
+        if let Some((c, _)) = self.focus
+            && (c.0 - centre.0).abs() < step
+            && (c.1 - centre.1).abs() < step
+        {
+            return;
+        }
+        self.focus = Some((centre, half));
+        let inside = |c: &Cell| (c.0 - centre.0).abs() <= half && (c.1 - centre.1).abs() <= half;
+        let (wake, keep): (Vec<Cell>, Vec<Cell>) = self.dormant.iter().partition(|c| inside(c));
+        let (stay, sleep): (Vec<Cell>, Vec<Cell>) = self.active.iter().partition(|c| inside(c));
+        self.dormant = keep.into_iter().chain(sleep).collect();
+        self.active = stay.into_iter().chain(wake).collect();
+    }
+
+    /// Whether cell c lies where the ground moves.
+    pub fn in_focus(&self, c: Cell) -> bool {
+        match self.focus {
+            None => true,
+            Some((f, half)) => (c.0 - f.0).abs() <= half && (c.1 - f.1).abs() <= half,
+        }
+    }
+
+    /// Whether cell c has lost ground: its surface stands more than 2 mm below what the generator
+    /// made (a dig, a slump's source, a footprint). Material laid on it is not a loss.
+    pub fn lowered(&self, c: Cell) -> bool {
+        self.height(c) < self.base_top(c) - 0.002
+    }
+
+    /// Cells waiting outside the active square.
+    pub fn dormant(&self) -> usize {
+        self.dormant.len()
     }
 
     pub fn cell_at(x: f64, z: f64) -> Cell {
@@ -367,19 +433,35 @@ impl<B: Base> Ground<B> {
     }
 
     pub fn height(&self, c: Cell) -> f32 {
-        self.cols.get(&c).map(Column::top).unwrap_or_else(|| self.base.top(c))
+        self.cols.get(&c).map(Column::top).unwrap_or_else(|| self.base_top(c))
+    }
+
+    /// The base's top at c, remembered.
+    fn base_top(&self, c: Cell) -> f32 {
+        if let Some(t) = self.tops.borrow().get(&c) {
+            return *t;
+        }
+        let t = self.base.top(c);
+        let mut m = self.tops.borrow_mut();
+        if m.len() >= TOPS_MAX {
+            m.clear();
+        }
+        m.insert(c, t);
+        t
     }
 
     /// Height of the over-steep face that falls from cell c toward (di, dj): the drop to the
     /// first step that is no steeper than `tan` (a cohesive face stands only if all of it is
-    /// within the material's critical height, not each 2 cm step of it).
-    fn face_height(&self, c: Cell, di: i32, dj: i32, run: f32, tan: f32) -> f32 {
+    /// within the material's critical height, not each 2 cm step of it). The walk stops once the
+    /// face passes `limit`, since the caller only asks whether it is within it (on a generated
+    /// slope steeper than repose the face runs to the foot of the range otherwise).
+    fn face_height(&self, c: Cell, di: i32, dj: i32, run: f32, tan: f32, limit: f32) -> f32 {
         let h0 = self.height(c);
         let mut prev = h0;
         let mut k = 1;
         loop {
             let h = self.height((c.0 + di * k, c.1 + dj * k));
-            if prev - h <= tan * run || k >= 200 {
+            if prev - h <= tan * run || k >= 200 || h0 - prev > limit {
                 return h0 - prev;
             }
             prev = h;
@@ -627,8 +709,7 @@ impl<B: Base> Ground<B> {
 
     /// What a cut would take and cost, without making it.
     pub fn preview_dig(&self, x: f64, z: f64, radius: f64, depth: f32) -> Cut {
-        let mut probe =
-            Ground { base: &self.base, cols: BTreeMap::new(), active: BTreeSet::new(), changed: BTreeSet::new() };
+        let mut probe = Ground::new(&self.base);
         let r = (radius / CELL).ceil() as i32 + 1;
         let (ci, cj) = Self::cell_at(x, z);
         for j in -r..=r {
@@ -646,7 +727,12 @@ impl<B: Base> Ground<B> {
         self.changed.insert(c);
         for j in -1..=1 {
             for i in -1..=1 {
-                self.active.insert((c.0 + i, c.1 + j));
+                let n = (c.0 + i, c.1 + j);
+                if self.in_focus(n) {
+                    self.active.insert(n);
+                } else {
+                    self.dormant.insert(n);
+                }
             }
         }
     }
@@ -688,7 +774,7 @@ impl<B: Base> Ground<B> {
             let mut out: Vec<(Cell, f32)> = Vec::new();
             let mut sum = 0.0;
             let mut most: f32 = 0.0;
-            let base_c = self.base.top(c);
+            let base_c = self.base_top(c);
             for (di, dj, w) in N {
                 let n = (c.0 + di, c.1 + dj);
                 let dh = h - self.height(n);
@@ -697,13 +783,13 @@ impl<B: Base> Ground<B> {
                 // is cemented and rooted): only what a change adds to it is unstable. Without
                 // this one footprint beside a bank woke the whole bank, cell by cell, until the
                 // game ran out of memory (49 GB, 2026-12-13).
-                let allowed = (tan * run).max(base_c - self.base.top(n));
+                let allowed = (tan * run).max(base_c - self.base_top(n));
                 // A tenth of a millimetre is settled: below that, rounding keeps cells awake.
                 if dh <= allowed + 1e-4 {
                     continue;
                 }
                 // A cohesive face stands steeper than repose up to its critical height.
-                if hc > 0.0 && self.face_height(c, di, dj, run, tan) <= hc {
+                if hc > 0.0 && self.face_height(c, di, dj, run, tan, hc) <= hc {
                     continue;
                 }
                 let excess = dh - allowed;
@@ -830,6 +916,60 @@ mod tests {
         assert!(g.is_settled(), "still moving after {sweeps} sweeps");
         let n = g.touched().count();
         assert!(n < 400, "{n} cells touched");
+    }
+
+    /// Sand generated as a 45° slope falling toward +x, 40 m long: steeper than sand's repose, as
+    /// a generated range's slopes are (they stand because the generator made them, not the sand).
+    struct Slope(f32);
+    impl Base for Slope {
+        fn column(&self, c: Cell) -> Column {
+            let top = self.0 - (c.0.clamp(-1000, 1000) as f32) * CELL as f32;
+            Column {
+                datum: top - DEPTH,
+                segs: vec![Seg { mat: Mat::Sand, thick: DEPTH, moisture: 0.0, loose: false }],
+                disturbed: false,
+            }
+        }
+    }
+
+    #[test]
+    fn a_footprint_on_a_generated_slope_steeper_than_repose_stays_local() {
+        // PG-G dry run, 2026-12-13: one step on a generated range slope woke cell after cell
+        // down and across it (a tick of 19.6 s, then the machine ran out of memory).
+        // At sea level and at a range's real height (f32 steps are 6e-5 m at 1 km).
+        for lift in [1000.0, 0.0] {
+            let mut g = Ground::new(Slope(lift));
+            g.press(0.15, 0.0, 0.0, 0.27, 0.10);
+            let sweeps = g.settle(2_000);
+            assert!(g.is_settled(), "at {lift} m still moving after {sweeps} sweeps, {} awake", g.awake());
+            // The rim's loose sand trickles down the face, as real sand does on rock steeper than
+            // its repose, then stops: about 1,200 cells (measured), not the whole slope.
+            let n = g.touched().count();
+            assert!(n < 2_000, "at {lift} m {n} cells touched");
+        }
+    }
+
+    #[test]
+    fn a_slump_outside_the_active_square_waits_then_ends_as_if_it_never_had() {
+        // I7: ground away from the player keeps its state, and moves on when they come near.
+        let mut free = Ground::new(Slope(1000.0));
+        free.press(20.15, 0.0, 0.0, 0.27, 0.10);
+        free.settle(2_000);
+
+        let mut g = Ground::new(Slope(1000.0));
+        g.set_focus(0.0, 0.0);
+        g.press(20.15, 0.0, 0.0, 0.27, 0.10);
+        g.settle(2_000);
+        assert!(g.is_settled() && g.dormant() > 0, "{} awake, {} dormant", g.awake(), g.dormant());
+        let waiting = g.touched().count();
+        assert!(waiting < 300, "{waiting} cells touched while out of focus");
+
+        g.set_focus(20.0, 0.0);
+        let sweeps = g.settle(2_000);
+        assert!(g.is_settled() && g.dormant() == 0, "{} awake, {} dormant after {sweeps}", g.awake(), g.dormant());
+        let a: Vec<_> = g.touched().map(|(c, col)| (*c, col.top().to_bits())).collect();
+        let b: Vec<_> = free.touched().map(|(c, col)| (*c, col.top().to_bits())).collect();
+        assert_eq!(a, b, "the waited slump ended differently");
     }
 
     #[test]
