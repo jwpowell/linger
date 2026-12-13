@@ -1,8 +1,24 @@
 # Status
 
-Updated 2026-12-13.
+Updated 2026-12-13 (evening).
 
 ## Now
+
+2026-12-13, after PG2: direction changed. Near-field polish (desert floor, scrub, rain) stops. The next work is the
+generator: process-based, hydrology-first, handing state down from 10 km to 1 m with no site-specific code, judged in a
+plain clay form view (design: https://claude.ai/artifact/4jX3NLcbtWrXpHkSUsuTot, being revised; the source docs follow
+it). Existing water and dig code gets no protection where it conflicts with generation. `claude/water` (playtest-4 and
+the post-PG2 work below) merged to main at 0b551f7 without verify, on Jeremy's word. Claude's plan for the first proof
+is `docs/plans/generator-first-proof.md`; work starts when the docs are final.
+
+What landed after PG2, before the stop: the pool seam grid and the rain-haze streaks fixed; footprints patch the fine
+tile on the main thread (visible 4 frames after the step, sim max 17 ms); the fan floor of young gravel and old
+pavement with gravel thinning into the bed sand (generator 10, decision 0019); creosote and bursage from stems and real
+leaves (13.5 ms GPU at 60 fps, decision 0020); rain drawn as physical streaks near the eye; open ground wets under rain.
+Open bug: after about 3.5 minutes of real-time 50 mm/h rain on scenario 2 the ground settle grows without bound
+(settle ticks of seconds) and the game reaches its 12 GB cap. Water work waking bank cells is the suspect;
+`ground.state` now reports touched and awake cells, and /tmp lua `rainground` traces it. Not pursued, since the ground
+will be regenerated from the new fields.
 
 PG2 played 2026-12-13 (playtest-4). Touching the place works (rendering, water reworking sand, a flooded footprint
 praised). Jeremy's direction: PG3 walking and streaming waits until the 10 m radius is truly believable. Order: PG2
