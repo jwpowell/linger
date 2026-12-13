@@ -29,6 +29,11 @@ ghosting on movement, occlusion artifacts, and stones evenly spread in one size 
 - PG-G dry run (headless release, all six stops by their keys): 53.6 fps over 4,459 frames, frame interval p50
   16.7 ms, p95 18.4, p99 23.7; 16 frames over 50 ms, all at stop jumps waiting for tiles (worst 2.7 s, known);
   GPU p99 17.8 ms. Not driven windowed with real input (no input tool installed). Tagged playtest-6.
+- Ghosting on rocks while walking (Jeremy, after playtest-6's report): every camera.set drops the history,
+  so motion_smear never saw a real walk's history. New probe scripts/luau/walk_ghost.luau walks as the
+  player (tick-timed, pose error 0). History cap while moving 12-to-4 frames became 4-to-2: pixels over
+  ΔE 2 just after stopping 3.3% -> 1.8% (fresh 4-frame noise 1.8%), at 0.25 s 1.2% -> 0.6%. Tagged playtest-7.
+- Ideas, only if needed: a 2D map of the region for examining the generator (Jeremy: don't stray).
 
 PG-G dry runs, 2026-12-13 night (`scripts/luau/pgg_dry_run.luau`, all six stops by their keys, headless, uncontended).
 - A ground runaway on generated slopes OOMed the machine (19.6 s ticks, 400k cells, 1,100 stones). Fixed: the ground

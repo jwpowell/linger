@@ -5,6 +5,8 @@
 -- 1, 6 and 24 frames at M give the noise floor for a short history: a moving frame worse than
 -- fresh_6 carries stale image. After the walk ends at M's far side, the camera comes back to M and
 -- stays, and "settle" shows how fast the frame recovers. Returns numbers only.
+-- Caveat: every camera.set starts the history afresh, so the walk here never builds the history a
+-- real walk does; walk_ghost.luau walks as the player and measures that.
 -- Arguments (args table): hour (default 10), turn_only (turn in place, no walking).
 --   lingerctl script scripts/luau/motion_smear.luau --wait
 local args = ARGS or {}
