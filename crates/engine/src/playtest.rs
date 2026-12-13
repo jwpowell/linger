@@ -132,6 +132,7 @@ pub const HELP: &[&str] = &[
     "F (or click while looking)  spade: dig where you look, F again throws the load     R  rain on/off",
     "G  a flood's tail comes down the wash (it dwindles over the next hour); G again stops it",
     "E  hands: lift a stone you look at (E again sets it down where you look); too heavy, and you shove it",
+    "V  switches between the realistic view and the clay form view (T6)",
     "C  a storm front comes in from upwind (half an hour away; ] moves the clock on); C again clears it",
     "1-9  scenarios (below)     L  lamp     N  write a note     H  hide this help",
 ];
@@ -262,6 +263,8 @@ pub enum Control {
     Hand,
     /// Bring a storm front in from upwind, or clear it (W5).
     Front,
+    /// Switch between the realistic view and the clay form view (T6).
+    View,
 }
 
 impl Control {
@@ -278,6 +281,7 @@ impl Control {
             "KeyG" => Control::Stream,
             "KeyE" => Control::Hand,
             "KeyC" => Control::Front,
+            "KeyV" => Control::View,
             d if d.len() == 6 && d.starts_with("Digit") => {
                 let n: usize = d[5..].parse().ok()?;
                 if !(1..=SCENARIOS.len()).contains(&n) {
@@ -304,6 +308,14 @@ impl Engine {
                 self.set_hour(next.1)?;
             }
             Control::Help => self.hud.help = !self.hud.help,
+            Control::View => {
+                let form = self.params.i32(self.rp.view_mode) != 4;
+                self.hud.toast(if form { "Form view: clay and sun shadows" } else { "Realistic view" });
+                self.commit(Change::Param {
+                    name: "render.view_mode".into(),
+                    value: serde_json::json!(if form { 4 } else { 0 }),
+                })?;
+            }
             Control::Spade => {
                 self.spade_use()?;
             }

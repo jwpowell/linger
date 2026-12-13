@@ -31,7 +31,26 @@ void main() {
             hit = trace_surface(vec3(0), dir, 0.0, 1e5, t, n, albedo);
         }
     }
-    if (hit) {
+    if (hit && F.view.x > 3.5) {
+        // T6 form view (dev): plain clay under a white sun and an occluded uniform sky, normalised so
+        // the display needs no eye; no water, haze or rain, so feedback lands on form and cause.
+        vec3 p = dir * t;
+        float y = dot(albedo, LUMA);
+        vec3 clay = mix(vec3(0.34), 0.34 * albedo / max(y, 1e-3), 0.4);
+        clay = clamp(clay, 0.05, 0.9);
+        vec3 sd = F.sun_dir.xyz;
+        sd = normalize(vec3(sd.x, max(sd.y, 0.08), sd.z));
+        vec3 o = p + n * 2e-3;
+        float e = 0.0;
+        float ndl = dot(n, sd);
+        if (ndl > 0.0 && visible(o, sd, 1e5)) e = ndl;
+        uint s = uint(px.x) * 1973u + uint(px.y) * 9277u + F.ints.x * 26699u;
+        float sky = visible(o, cosine_dir(n, s), 200.0) ? 0.18 : 0.0;
+        L = clay * (e + sky);
+        amax = max(clay.r, max(clay.g, clay.b));
+        depth = t;
+        prev = previous_pixel(p, false);
+    } else if (hit) {
         vec3 p = dir * t;
         // Surface water and wet ground (G2): only on the ground, not on rocks and plants.
         vec2 wat = (g_hit_flags & 1u) != 0u ? water_sample(p) : vec2(0);
@@ -106,6 +125,8 @@ void main() {
         } else {
             L = sky_radiance(dir) + discs_radiance(dir) + stars_radiance(dir, F.stars_info.y);
         }
+        // Form view: a plain pale sky, brighter toward the horizon so the skyline reads.
+        if (F.view.x > 3.5) L = vec3(0.62, 0.68, 0.76) * (0.75 + 0.25 * (1.0 - max(dir.y, 0.0)));
     }
     imageStore(img_radiance, px, vec4(L, 1.0));
     imageStore(img_depth, px, vec4(depth));

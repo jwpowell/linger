@@ -1,6 +1,6 @@
 #version 460
 // Maps physical radiance to the display through the eye model (eye.glsl), or a manual EV100,
-// then sRGB encoding. Debug view modes: 1 normals, 2 depth, 3 false-colour
+// then sRGB encoding. Debug view modes: 1 normals, 2 depth, 3 false-colour, 4 form (T6),
 // log luminance (blue 1e-4 to red 1e5 cd/m²).
 #include "common.glsl"
 layout(local_size_x = 8, local_size_y = 8) in;
@@ -22,6 +22,9 @@ void main() {
         c = vec3(1.0 - clamp(log2(imageLoad(img_depth, px).r + 1.0) / 10.0, 0.0, 1.0));
     } else if (mode == 3) {
         c = ramp((log(max(dot(L, LUMA), 1e-6)) / log(10.0) + 4.0) / 9.0);
+    } else if (mode >= 4) {
+        // T6 form view: render.comp already normalised the clay's radiance to display values.
+        c = srgb(clamp(L, 0.0, 1.0));
     } else {
         c = srgb(eye_map(L, camera_ray(vec2(px) + 0.5), px, true));
     }
