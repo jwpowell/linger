@@ -181,7 +181,9 @@ impl Micro {
                     let knee = (1.0 - q * q).max(0.0).sqrt();
                     let top = r * p.flat * ((knee + tilt).max(0.0) - 0.25);
                     if top > best.dh {
-                        best = MicroSample { dh: top, clast: true, clast_id: h | 1, edge: m - r };
+                        // Bit 1 marks grit (the sub-centimetre population), which takes its own palette.
+                        let grit = if p.cell < 0.02 { 2 } else { 0 };
+                        best = MicroSample { dh: top, clast: true, clast_id: (h & !3) | grit | 1, edge: m - r };
                     }
                 }
             }

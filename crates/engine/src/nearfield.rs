@@ -128,7 +128,21 @@ fn clast_kind(surface: Surface, id: u64) -> (u32, [f32; 3]) {
         (0.15, MAT_BASALT, [0.07, 0.07, 0.075]),
         (0.10, MAT_CALICHE, [0.55, 0.52, 0.47]),
     ];
-    let table = if surface == Surface::Pavement { PAVEMENT } else { BARS };
+    // Grit under a centimetre is mostly sand-coloured granules (quartz, feldspar, caliche bits),
+    // not dark varnished stones: o41's matrix is pale and grainy, not peppered black.
+    const GRIT: &[(f64, u32, [f32; 3])] = &[
+        (0.45, MAT_SANDSTONE, [0.42, 0.37, 0.30]),
+        (0.20, MAT_CALICHE, [0.55, 0.52, 0.47]),
+        (0.20, MAT_BASALT, [0.20, 0.19, 0.18]),
+        (0.15, MAT_VARNISHED, [0.08, 0.075, 0.07]),
+    ];
+    let table = if id & 2 != 0 {
+        GRIT
+    } else if surface == Surface::Pavement {
+        PAVEMENT
+    } else {
+        BARS
+    };
     let unit = |k: u64| linger_planet::det::unit(linger_planet::det::mix(id ^ k));
     let u = unit(0x4c49);
     let mut acc = 0.0;
@@ -155,7 +169,7 @@ fn grain_albedo(seed: u64, m: u32, x: f64, z: f64) -> [f32; 3] {
     // Up close the matrix is sand and granules of mixed rock, not an even paste: o41's silt shows
     // a fifth dark lithic grains and a wide spread of lightness between the rest.
     let v = linger_planet::det::unit(linger_planet::det::mix(h ^ 1));
-    let l = if u < 0.15 { 0.45 + 0.3 * v } else { 0.7 + 0.6 * v } as f32;
+    let l = if u < 0.08 { 0.45 + 0.3 * v } else { 0.7 + 0.6 * v } as f32;
     // Silt is not an even paste at the 5 to 20 cm scale either: damp-darkened and wind-sorted
     // patches, a little redder or greyer (o41, o42). Mean 1, so aggregate_albedo still holds.
     let p = linger_planet::det::fbm3(seed, 0x4752_4e54, [x * 12.0, z * 12.0, 0.0], 1.0, 3);
