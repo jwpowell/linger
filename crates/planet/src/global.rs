@@ -34,6 +34,8 @@ pub struct Global {
     pub uplift: Vec<f64>,
     /// Elevation above sea level after erosion (m).
     pub elevation: Vec<f64>,
+    /// Mean annual temperature reduced to sea level (°C): what the cascade refines.
+    pub temperature_sl: Vec<f64>,
     /// Mean annual temperature at the surface (°C).
     pub temperature: Vec<f64>,
     /// Mean annual precipitation (mm/yr).
@@ -53,6 +55,41 @@ const T_CONT: u64 = 3;
 const T_POLE: u64 = 4;
 const T_ELEV: u64 = 5;
 const T_RAIN: u64 = 6;
+
+/// Mean annual temperature at sea level for a direction (°C): warm tropics, cold poles.
+pub fn sea_level_temperature(d: [f64; 3]) -> f64 {
+    29.0 - 48.0 * d[1] * d[1]
+}
+
+/// Air cools 6.5 °C per km of height above sea level (standard lapse rate). Over the sea the
+/// surface is the water, at sea level.
+pub fn temperature_at(sea_level: f64, elevation: f64) -> f64 {
+    sea_level - 6.5 * elevation.max(0.0) / 1000.0
+}
+
+/// Biome from mean annual temperature (°C), precipitation (mm/yr) and elevation (m), a Whittaker
+/// diagram simplified. The same rule at every level, so a biome follows its refined climate.
+pub fn biome_of(t: f64, p: f64, e: f64) -> Biome {
+    if e < 0.0 {
+        Biome::Ocean
+    } else if t < -8.0 {
+        Biome::Ice
+    } else if t < 0.0 {
+        Biome::Tundra
+    } else if p < 250.0 {
+        if t > 14.0 { Biome::HotDesert } else { Biome::ColdDesert }
+    } else if p < 500.0 {
+        if t > 18.0 { Biome::Savanna } else { Biome::Shrubland }
+    } else if t < 6.0 {
+        Biome::BorealForest
+    } else if p < 900.0 {
+        Biome::Grassland
+    } else if t > 20.0 {
+        Biome::TropicalForest
+    } else {
+        Biome::TemperateForest
+    }
+}
 
 /// Smooth a field over the lattice by Jacobi iterations of the 4-neighbour mean.
 fn diffuse(v: &mut [f64], nbr: &[[u32; 4]], iters: usize, keep: f64) {
@@ -233,8 +270,8 @@ impl Global {
             discharge = Self::accumulate(&flow_to, &order, &precipitation, cell_area);
         }
 
-        let temperature: Vec<f64> =
-            (0..n).map(|c| 29.0 - 48.0 * dir[c][1] * dir[c][1] - 6.5 * elevation[c].max(0.0) / 1000.0).collect();
+        let temperature_sl: Vec<f64> = (0..n).map(|c| sea_level_temperature(dir[c])).collect();
+        let temperature: Vec<f64> = (0..n).map(|c| temperature_at(temperature_sl[c], elevation[c])).collect();
         let roughness: Vec<f64> = (0..n)
             .map(|c| {
                 let relief: f64 =
@@ -242,30 +279,7 @@ impl Global {
                 40.0 + 0.5 * relief + 0.15 * uplift[c].abs()
             })
             .collect();
-        let biome: Vec<Biome> = (0..n)
-            .map(|c| {
-                let (t, p, e) = (temperature[c], precipitation[c], elevation[c]);
-                if e < 0.0 {
-                    Biome::Ocean
-                } else if t < -8.0 {
-                    Biome::Ice
-                } else if t < 0.0 {
-                    Biome::Tundra
-                } else if p < 250.0 {
-                    if t > 14.0 { Biome::HotDesert } else { Biome::ColdDesert }
-                } else if p < 500.0 {
-                    if t > 18.0 { Biome::Savanna } else { Biome::Shrubland }
-                } else if t < 6.0 {
-                    Biome::BorealForest
-                } else if p < 900.0 {
-                    Biome::Grassland
-                } else if t > 20.0 {
-                    Biome::TropicalForest
-                } else {
-                    Biome::TemperateForest
-                }
-            })
-            .collect();
+        let biome: Vec<Biome> = (0..n).map(|c| biome_of(temperature[c], precipitation[c], elevation[c])).collect();
 
         Global {
             seed,
@@ -277,6 +291,7 @@ impl Global {
             plate_continental: continental,
             uplift,
             elevation,
+            temperature_sl,
             temperature,
             precipitation,
             flow_to,

@@ -8,7 +8,7 @@
 
 use crate::cube;
 use crate::det;
-use crate::global::Global;
+use crate::global::{self, Biome, Global};
 
 /// Finest level: about 1.2 cm cells at the centre of a face for an Earth-sized planet.
 pub const MAX_LEVEL: u8 = 21;
@@ -36,6 +36,13 @@ const GULLY_K: f64 = 0.4;
 
 const T_DETAIL: u64 = 101;
 const T_ROUGH: u64 = 102;
+const T_RAIN: u64 = 103;
+const T_PLATE: u64 = 104;
+
+/// Rainfall patchiness at level 1 (fraction of the mean), shrinking per level like relief.
+const RAIN_AMP_1: f64 = 0.12;
+/// Noise on a plate's share of a child's stencil weight: boundaries wander about a cell per level.
+const PLATE_JITTER: f64 = 0.2;
 
 /// A rectangular window of one face at one level.
 #[derive(Clone, Debug)]
@@ -48,9 +55,75 @@ pub struct Grid {
     pub h: usize,
     pub elev: Vec<f64>,
     pub rough: Vec<f64>,
+    /// Convergence uplift (m), refined smoothly: the plates layer's relief driver.
+    pub uplift: Vec<f64>,
+    /// Mean annual temperature reduced to sea level (°C).
+    pub tsl: Vec<f64>,
+    /// Mean annual precipitation (mm/yr).
+    pub rain: Vec<f64>,
+    /// Tectonic plate.
+    pub plate: Vec<u16>,
+}
+
+/// Every layer of one cell. Temperature and biome are derived from the refined fields by the
+/// global pass's own rules, so they follow the refined relief (a valley is warmer than its rim).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Layers {
+    pub elevation: f64,
+    pub uplift: f64,
+    pub temperature: f64,
+    pub precipitation: f64,
+    pub plate: u16,
+    pub biome: Biome,
 }
 
 impl Grid {
+    fn with_capacity(face: u8, level: u8, i0: i64, j0: i64, w: usize, h: usize) -> Grid {
+        let n = w * h;
+        let v = || Vec::with_capacity(n);
+        Grid {
+            face,
+            level,
+            i0,
+            j0,
+            w,
+            h,
+            elev: v(),
+            rough: v(),
+            uplift: v(),
+            tsl: v(),
+            rain: v(),
+            plate: Vec::with_capacity(n),
+        }
+    }
+
+    fn push_from(&mut self, o: &Grid, k: usize) {
+        self.elev.push(o.elev[k]);
+        self.rough.push(o.rough[k]);
+        self.uplift.push(o.uplift[k]);
+        self.tsl.push(o.tsl[k]);
+        self.rain.push(o.rain[k]);
+        self.plate.push(o.plate[k]);
+    }
+
+    pub fn index(&self, i: i64, j: i64) -> usize {
+        (j - self.j0) as usize * self.w + (i - self.i0) as usize
+    }
+
+    pub fn layers(&self, i: i64, j: i64) -> Layers {
+        let k = self.index(i, j);
+        let (e, p) = (self.elev[k], self.rain[k]);
+        let t = global::temperature_at(self.tsl[k], e);
+        Layers {
+            elevation: e,
+            uplift: self.uplift[k],
+            temperature: t,
+            precipitation: p,
+            plate: self.plate[k],
+            biome: global::biome_of(t, p, e),
+        }
+    }
+
     pub fn at(&self, i: i64, j: i64) -> (f64, f64) {
         let k = (j - self.j0) as usize * self.w + (i - self.i0) as usize;
         (self.elev[k], self.rough[k])
@@ -63,6 +136,12 @@ impl Grid {
         }
         h.f64s(&self.elev);
         h.f64s(&self.rough);
+        h.f64s(&self.uplift);
+        h.f64s(&self.tsl);
+        h.f64s(&self.rain);
+        for &p in &self.plate {
+            h.u64(p as u64);
+        }
         h.hex()
     }
 
@@ -110,17 +189,15 @@ impl Rect {
 /// The face-frame window [i0, i0+w) x [j0, j0+h) at `level`, gathered from per-face grids:
 /// lattice points past a face edge read the cell they name on the neighbouring face.
 fn gather(grids: &[Option<Grid>; 6], face: u8, level: u8, i0: i64, j0: i64, w: usize, h: usize) -> Grid {
-    let mut elev = Vec::with_capacity(w * h);
-    let mut rough = Vec::with_capacity(w * h);
+    let mut out = Grid::with_capacity(face, level, i0, j0, w, h);
     for j in j0..j0 + h as i64 {
         for i in i0..i0 + w as i64 {
             let c = cube::wrap(face, level, i, j);
-            let (e, r) = grids[c.face as usize].as_ref().expect("planned grid").at(c.i as i64, c.j as i64);
-            elev.push(e);
-            rough.push(r);
+            let g = grids[c.face as usize].as_ref().expect("planned grid");
+            out.push_from(g, g.index(c.i as i64, c.j as i64));
         }
     }
-    Grid { face, level, i0, j0, w, h, elev, rough }
+    out
 }
 
 /// Parent cells a child window needs: every parent of a child, plus two rings: one for the
@@ -181,16 +258,19 @@ pub fn window(g: &Global, face: u8, level: u8, i0: i64, j0: i64, w: usize, h: us
 /// Level-0 values of a rectangle inside one face.
 fn root(g: &Global, face: u8, r: Rect) -> Grid {
     let (w, h) = ((r.i1 - r.i0 + 1) as usize, (r.j1 - r.j0 + 1) as usize);
-    let mut elev = Vec::with_capacity(w * h);
-    let mut rough = Vec::with_capacity(w * h);
+    let mut out = Grid::with_capacity(face, 0, r.i0, r.j0, w, h);
     for j in r.j0..=r.j1 {
         for i in r.i0..=r.i1 {
             let k = cube::index(cube::Cell { face, level: 0, i: i as u32, j: j as u32 });
-            elev.push(g.elevation[k]);
-            rough.push(g.roughness[k]);
+            out.elev.push(g.elevation[k]);
+            out.rough.push(g.roughness[k]);
+            out.uplift.push(g.uplift[k]);
+            out.tsl.push(g.temperature_sl[k]);
+            out.rain.push(g.precipitation[k]);
+            out.plate.push(g.plate[k]);
         }
     }
-    Grid { face, level: 0, i0: r.i0, j0: r.j0, w, h, elev, rough }
+    out
 }
 
 /// One level of refinement for a rectangle inside one face, from its parent cells in the same
@@ -252,47 +332,106 @@ fn refine(g: &Global, parent: &Grid, face: u8, level: u8, i0: i64, j0: i64, w: u
     };
     // Valley depths over the rectangle grown to whole 2x2 blocks, each computed once: a child's
     // value and its block mean read the same table, so the bits match computing them in place.
+    // Every child value over the rectangle grown to whole 2x2 blocks, computed once: a child's
+    // value and its block mean read the same table, so the bits match computing them in place.
     let (gi0, gj0) = (i0 & !1, j0 & !1);
     let gw = (((i0 + w as i64 - 1) | 1) - gi0 + 1) as usize;
     let gh = (((j0 + h as i64 - 1) | 1) - gj0 + 1) as usize;
-    let gtab: Vec<f64> = if gullies {
-        let mut t = Vec::with_capacity(gw * gh);
-        for cj in gj0..gj0 + gh as i64 {
-            for ci in gi0..gi0 + gw as i64 {
-                t.push(gully(ci, cj));
-            }
-        }
-        t
-    } else {
-        Vec::new()
+    let pk = |i: i64, j: i64| {
+        let i = i.clamp(parent.i0, parent.i0 + parent.w as i64 - 1);
+        let j = j.clamp(parent.j0, parent.j0 + parent.h as i64 - 1);
+        parent.index(i, j)
     };
-    let gully_at = |ci: i64, cj: i64| gtab[(cj - gj0) as usize * gw + (ci - gi0) as usize];
-    let mut elev = Vec::with_capacity(w * h);
-    let mut rough = Vec::with_capacity(w * h);
+    // The Chaikin stencil as parent indices: (own parent, across i, across j, diagonal).
+    let stencil = |ci: i64, cj: i64| {
+        let (pi, pj) = (ci >> 1, cj >> 1);
+        let ni = if ci & 1 == 0 { pi - 1 } else { pi + 1 };
+        let nj = if cj & 1 == 0 { pj - 1 } else { pj + 1 };
+        [pk(pi, pj), pk(ni, pj), pk(pi, nj), pk(ni, nj)]
+    };
+    let smooth = |f: &[f64], k: &[usize; 4]| 0.5625 * f[k[0]] + 0.1875 * f[k[1]] + 0.1875 * f[k[2]] + 0.0625 * f[k[3]];
+    let rain_amp = RAIN_AMP_1 * amplitude(level) / AMP_1;
+    #[derive(Clone, Copy, Default)]
+    struct Pre {
+        sub: f64,
+        rough: f64,
+        noise: f64,
+        gully: f64,
+        uplift: f64,
+        tsl: f64,
+        rain: f64,
+    }
+    let mut pre = Vec::with_capacity(gw * gh);
+    for cj in gj0..gj0 + gh as i64 {
+        for ci in gi0..gi0 + gw as i64 {
+            let (sub, rough) = subdiv(ci, cj);
+            let k = stencil(ci, cj);
+            pre.push(Pre {
+                sub,
+                rough,
+                noise: noise(T_DETAIL, ci, cj),
+                gully: if gullies { gully(ci, cj) } else { 0.0 },
+                uplift: smooth(&parent.uplift, &k),
+                tsl: smooth(&parent.tsl, &k),
+                rain: smooth(&parent.rain, &k) * (1.0 + rain_amp * noise(T_RAIN, ci, cj).clamp(-3.0, 3.0)),
+            });
+        }
+    }
+    let at = |ci: i64, cj: i64| &pre[(cj - gj0) as usize * gw + (ci - gi0) as usize];
+    let mut out = Grid::with_capacity(face, level, i0, j0, w, h);
     for cj in j0..j0 + h as i64 {
         for ci in i0..i0 + w as i64 {
             let (bi, bj) = (ci & !1, cj & !1);
-            let sibs = [(bi, bj), (bi + 1, bj), (bi, bj + 1), (bi + 1, bj + 1)];
-            let (pe, _) = p(ci >> 1, cj >> 1);
-            let sub_mean = sibs.iter().map(|&(x, y)| subdiv(x, y).0).sum::<f64>() * 0.25;
-            let noise_mean = sibs.iter().map(|&(x, y)| noise(T_DETAIL, x, y)).sum::<f64>() * 0.25;
-            let (s, r) = subdiv(ci, cj);
+            let sibs = [(bi, bj), (bi + 1, bj), (bi, bj + 1), (bi + 1, bj + 1)].map(|(x, y)| at(x, y));
+            let mean = |f: fn(&Pre) -> f64| sibs.iter().map(|q| f(q)).sum::<f64>() * 0.25;
+            let me = at(ci, cj);
+            let pc = pk(ci >> 1, cj >> 1);
+            let (pe, pr) = (parent.elev[pc], parent.rough[pc]);
             // Roughness itself varies a little from cell to cell (patchy terrain), never below zero.
-            let mut r = (r * (1.0 + 0.12 * noise(T_ROUGH, ci, cj))).max(0.0);
+            let mut r = (me.rough * (1.0 + 0.12 * noise(T_ROUGH, ci, cj))).max(0.0);
             if level > ROUGH_RELAX_FROM {
                 r = SURFACE_ROUGHNESS_M + (r - SURFACE_ROUGHNESS_M) * ROUGH_RELAX;
             }
-            let (_, pr) = p(ci >> 1, cj >> 1);
-            let mut e = s + (pe - sub_mean) + amp * pr * (noise(T_DETAIL, ci, cj) - noise_mean);
+            let mut e = me.sub + (pe - mean(|q| q.sub)) + amp * pr * (me.noise - mean(|q| q.noise));
             if gullies {
-                let gully_mean = sibs.iter().map(|&(x, y)| gully_at(x, y)).sum::<f64>() * 0.25;
-                e += gully_at(ci, cj) - gully_mean;
+                e += me.gully - mean(|q| q.gully);
             }
-            elev.push(e);
-            rough.push(r);
+            out.elev.push(e);
+            out.rough.push(r);
+
+            // Smooth layers: subdivided, then corrected so each 2x2 block keeps its parent's mean
+            // exactly (to rounding), like elevation (I3). Uplift and temperature shift additively;
+            // rainfall scales, so it never goes below zero, and carries a little patchiness.
+            out.uplift.push(me.uplift + (parent.uplift[pc] - mean(|q| q.uplift)));
+            out.tsl.push(me.tsl + (parent.tsl[pc] - mean(|q| q.tsl)));
+            let rm = mean(|q| q.rain);
+            out.rain.push(if rm > 0.0 { me.rain * (parent.rain[pc] / rm) } else { parent.rain[pc] });
+
+            // Plate: the child joins whichever plate holds most of its stencil weight, with noise
+            // per child and plate, so boundaries grow ragged at every level instead of staying
+            // on the parent's cell edges.
+            let own = stencil(ci, cj);
+            let pl = own.map(|k| parent.plate[k]);
+            let mut best = pl[0];
+            if pl.iter().any(|&x| x != pl[0]) {
+                let w4 = [0.5625, 0.1875, 0.1875, 0.0625];
+                let mut top = f64::NEG_INFINITY;
+                for a in 0..4 {
+                    if pl[..a].contains(&pl[a]) {
+                        continue;
+                    }
+                    let wsum: f64 = (0..4).filter(|&b| pl[b] == pl[a]).map(|b| w4[b]).sum();
+                    let jitter = det::gauss(det::hash(seed, T_PLATE, pl[a] as i64, level as i64, ci, cj));
+                    let score = wsum + PLATE_JITTER * jitter;
+                    if score > top {
+                        (top, best) = (score, pl[a]);
+                    }
+                }
+            }
+            out.plate.push(best);
         }
     }
-    Grid { face, level, i0, j0, w, h, elev, rough }
+    out
 }
 
 #[cfg(test)]
@@ -427,6 +566,169 @@ mod tests {
                     + child.at(2 * i + 1, 2 * j + 1).0)
                     * 0.25;
                 assert!((m - parent.at(i, j).0).abs() < 1e-9, "{m} vs {}", parent.at(i, j).0);
+            }
+        }
+    }
+}
+
+/// M1 done-when: "Any layer at any level, averaged up one level, equals its parent (elevation
+/// exactly; other layers within a stated tolerance)." This is the promise as a test.
+#[cfg(test)]
+mod layer_tests {
+    use super::*;
+
+    /// How far the 2x2 children of each parent cell are from it, over windows at every level
+    /// centred on places where layers change: coasts, plate boundaries, biome edges and the
+    /// cube's face edges and corners.
+    #[derive(Default, Debug)]
+    pub struct Agreement {
+        pub cells: usize,
+        /// Worst relative error of the block mean for the exactly kept fields.
+        pub exact_rel: f64,
+        /// Temperature: worst and mean absolute error of the block mean (°C).
+        pub temp_max: f64,
+        pub temp_sum: f64,
+        /// Cells whose four children are not all of one class, and of those, how many have
+        /// the parent's class as (one of) the most common.
+        pub plate_mixed: usize,
+        pub plate_ok: usize,
+        pub biome_mixed: usize,
+        pub biome_ok: usize,
+    }
+
+    fn plurality_ok<T: PartialEq + Copy>(parent: T, kids: [T; 4]) -> (bool, bool) {
+        let mixed = kids.iter().any(|&k| k != kids[0]);
+        let count = |c: T| kids.iter().filter(|&&k| k == c).count();
+        let top = kids.iter().map(|&k| count(k)).max().unwrap();
+        (mixed, count(parent) == top)
+    }
+
+    pub fn places(g: &Global) -> Vec<(u8, f64, f64)> {
+        // Level-0 cells where a neighbour differs in plate, land/sea or biome, a few of each.
+        let mut v = Vec::new();
+        let mut take = |pred: &dyn Fn(usize, usize) -> bool, n: usize| {
+            let mut got = 0;
+            let mut c = 977usize;
+            for _ in 0..g.n {
+                c = (c + 7919) % g.n;
+                if g.nbr[c].iter().any(|&k| pred(c, k as usize)) {
+                    let cell = cube::cell_at(0, c);
+                    let m = cube::BASE as f64;
+                    v.push((cell.face, (cell.i as f64 + 0.5) / m, (cell.j as f64 + 0.5) / m));
+                    got += 1;
+                    if got == n {
+                        break;
+                    }
+                }
+            }
+        };
+        take(&|a, b| g.plate[a] != g.plate[b], 4);
+        take(&|a, b| (g.elevation[a] < 0.0) != (g.elevation[b] < 0.0), 4);
+        take(&|a, b| g.biome[a] != g.biome[b] && g.elevation[a] >= 0.0 && g.elevation[b] >= 0.0, 4);
+        // Face corners and an edge midpoint, as fractions of the face.
+        for f in 0..6u8 {
+            v.push((f, 0.0, 0.0));
+            v.push((f, 1.0, 0.5));
+        }
+        v
+    }
+
+    pub fn measure(g: &Global, level: u8, places: &[(u8, f64, f64)], side: usize) -> Agreement {
+        let mut a = Agreement::default();
+        let n = cube::cells_per_edge(level - 1) as f64;
+        for &(face, fu, fv) in places {
+            let (pi0, pj0) = ((fu * n) as i64 - side as i64 / 2, (fv * n) as i64 - side as i64 / 2);
+            let parent = window(g, face, level - 1, pi0, pj0, side, side);
+            let child = window(g, face, level, 2 * pi0, 2 * pj0, 2 * side, 2 * side);
+            let np = cube::cells_per_edge(level - 1) as i64;
+            for j in pj0..pj0 + side as i64 {
+                for i in pi0..pi0 + side as i64 {
+                    // Past a face corner (outside the face on both axes) the lattice names no
+                    // cell; windows there read a stand-in, which is not a cell's children.
+                    if !(0..np).contains(&i) && !(0..np).contains(&j) {
+                        continue;
+                    }
+                    let p = parent.layers(i, j);
+                    let pk = parent.index(i, j);
+                    let ks = [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(di, dj)| child.index(2 * i + di, 2 * j + dj));
+                    let kl = [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(di, dj)| child.layers(2 * i + di, 2 * j + dj));
+                    for (pf, cf) in [
+                        (&parent.elev, &child.elev),
+                        (&parent.uplift, &child.uplift),
+                        (&parent.tsl, &child.tsl),
+                        (&parent.rain, &child.rain),
+                    ] {
+                        let m = ks.iter().map(|&k| cf[k]).sum::<f64>() * 0.25;
+                        a.exact_rel = a.exact_rel.max((m - pf[pk]).abs() / pf[pk].abs().max(1.0));
+                    }
+                    let tm = kl.iter().map(|l| l.temperature).sum::<f64>() * 0.25;
+                    let te = (tm - p.temperature).abs();
+                    a.temp_max = a.temp_max.max(te);
+                    a.temp_sum += te;
+                    let (mx, ok) = plurality_ok(p.plate, kl.map(|l| l.plate));
+                    a.plate_mixed += mx as usize;
+                    a.plate_ok += (mx && ok) as usize;
+                    let (mx, ok) = plurality_ok(p.biome, kl.map(|l| l.biome));
+                    a.biome_mixed += mx as usize;
+                    a.biome_ok += (mx && ok) as usize;
+                    a.cells += 1;
+                }
+            }
+        }
+        a
+    }
+
+    /// The stated tolerances. Elevation, uplift, sea-level temperature and rainfall are refined so
+    /// each block keeps its parent's mean: they agree to rounding. Surface temperature is derived
+    /// with the lapse rate over land only, so where a block straddles a coast its mean departs a
+    /// little. Plates and biomes are classes: averaging up means the parent's class is the most
+    /// common among its four children wherever they differ.
+    const EXACT_REL: f64 = 1e-12;
+    const TEMP_MAX_C: f64 = 2.0;
+    const TEMP_MEAN_C: f64 = 0.05;
+    const PLATE_SHARE: f64 = 0.98;
+    /// Per level where at least 50 blocks are mixed, and over all levels.
+    const BIOME_SHARE: f64 = 0.9;
+    const BIOME_POOLED: f64 = 0.95;
+
+    #[test]
+    fn every_layer_at_every_level_averages_to_its_parent() {
+        let g = Global::generate(2);
+        let pl = places(&g);
+        let (mut pm, mut po, mut bm, mut bo) = (0, 0, 0, 0);
+        for level in 1..=MAX_LEVEL {
+            let a = measure(&g, level, &pl, 12);
+            assert!(a.exact_rel <= EXACT_REL, "level {level}: kept fields off by {:e}", a.exact_rel);
+            assert!(a.temp_max <= TEMP_MAX_C, "level {level}: temperature off by {} °C", a.temp_max);
+            assert!(a.temp_sum / a.cells as f64 <= TEMP_MEAN_C, "level {level}: mean temperature error");
+            let share = a.biome_ok as f64 / a.biome_mixed.max(1) as f64;
+            assert!(a.biome_mixed < 50 || share >= BIOME_SHARE, "level {level}: biome plurality {share}");
+            (pm, po) = (pm + a.plate_mixed, po + a.plate_ok);
+            (bm, bo) = (bm + a.biome_mixed, bo + a.biome_ok);
+        }
+        assert!(bo as f64 / bm as f64 >= BIOME_POOLED, "biome plurality {bo}/{bm}");
+        assert!(pm > 100, "the places cross plate boundaries ({pm} mixed blocks)");
+        assert!(po as f64 / pm as f64 >= PLATE_SHARE, "plate plurality {po}/{pm}");
+    }
+
+    #[test]
+    #[ignore]
+    fn layer_agreement_report() {
+        for seed in [1u64, 2] {
+            let g = Global::generate(seed);
+            let pl = places(&g);
+            for level in 1..=MAX_LEVEL {
+                let a = measure(&g, level, &pl, 24);
+                println!(
+                    "seed {seed} level {level:2}: exact {:.1e}  temp max {:.3} mean {:.4}  plate {}/{}  biome {}/{}",
+                    a.exact_rel,
+                    a.temp_max,
+                    a.temp_sum / a.cells as f64,
+                    a.plate_ok,
+                    a.plate_mixed,
+                    a.biome_ok,
+                    a.biome_mixed
+                );
             }
         }
     }
