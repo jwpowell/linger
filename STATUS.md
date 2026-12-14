@@ -23,6 +23,10 @@ cube face edges (2026-12-13), tiles on demand with no holes, every layer average
 - Map layers: L / Shift+L cycles relief, plates, uplift, temperature, rainfall, biomes; `map.layer` on the link.
   map_check.sh still passes: flight max 35 ms, jumps max 84 ms, no holes, regeneration 174 ms.
 - Rainfall has no fine structure yet (no invented noise: it speckled); it should come from refined relief.
+- Open, before M2 (60 fps for the whole descent): the game fails the budget suite (B1) on main and on this branch
+  alike: 25 to 48 fps, GPU p99 23 to 24 ms, against 60 fps and 14 ms at the last pass (1ea9aa8, 2026-12-13). The
+  near-field work merged since (water, stones, rain, shrubs) went in while verify.py crashed before any suite
+  (fixed ab7f143). Merged to main on Jeremy's OK with this failure known.
 - Next: "A river traced at planet scale is the same river at 10 m: same course, same direction, never uphill."
   That brings the rivers and catchments layer.
 
