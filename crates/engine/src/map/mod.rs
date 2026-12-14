@@ -38,7 +38,7 @@ struct Queue {
 struct Built {
     id: TileId,
     epoch: u64,
-    grid: Grid,
+    grid: Packed,
     ms: f64,
     started: Instant,
 }
@@ -46,6 +46,83 @@ struct Built {
 struct Resident {
     slot: u32,
     used: u64,
+}
+
+/// IEEE half-precision bits of a value, as GLSL `unpackHalf2x16` reads them (display only:
+/// rounds toward zero, flushes subnormals, saturates).
+fn half(x: f64) -> u32 {
+    let b = (x as f32).to_bits();
+    let sign = (b >> 16) & 0x8000;
+    let exp = ((b >> 23) & 0xff) as i32 - 127 + 15;
+    if exp <= 0 {
+        return sign;
+    }
+    if exp >= 31 {
+        return sign | 0x7bff;
+    }
+    sign | (exp as u32) << 10 | (b >> 13) & 0x3ff
+}
+
+/// A tile as the GPU holds it, made on the worker that built it: heights relative to the tile's
+/// mean in f32, and the other layers packed two words a sample (as map.comp reads them).
+struct Packed {
+    base: f32,
+    rel: Vec<f32>,
+    layers: Vec<u32>,
+}
+
+impl Packed {
+    fn new(grid: &Grid) -> Packed {
+        let n = (SIDE * SIDE) as usize;
+        let base = (grid.elev.iter().sum::<f64>() / n as f64) as f32;
+        let rel = grid.elev.iter().map(|&e| (e - base as f64) as f32).collect();
+        let mut layers = Vec::with_capacity(n * 2);
+        for k in 0..n {
+            let t = linger_planet::global::temperature_at(grid.tsl[k], grid.elev[k]);
+            let biome = linger_planet::global::biome_of(t, grid.rain[k], grid.elev[k]);
+            layers.push(half(grid.uplift[k]) | half(t) << 16);
+            layers.push(half(grid.rain[k]) | (grid.plate[k] as u32 & 0xff) << 16 | (biome as u32) << 24);
+        }
+        Packed { base, rel, layers }
+    }
+}
+
+/// What the map shows (M1: "They can switch the layer shown").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Layer {
+    Relief,
+    Plates,
+    Uplift,
+    Temperature,
+    Rainfall,
+    Biomes,
+}
+
+impl Layer {
+    pub const ALL: [Layer; 6] =
+        [Layer::Relief, Layer::Plates, Layer::Uplift, Layer::Temperature, Layer::Rainfall, Layer::Biomes];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Layer::Relief => "relief",
+            Layer::Plates => "plates",
+            Layer::Uplift => "uplift",
+            Layer::Temperature => "temperature",
+            Layer::Rainfall => "rainfall",
+            Layer::Biomes => "biomes",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Layer> {
+        Layer::ALL.into_iter().find(|l| l.name() == s)
+    }
+
+    /// The next layer (or the previous with `back`).
+    pub fn step(self, back: bool) -> Layer {
+        let i = Layer::ALL.iter().position(|&l| l == self).unwrap();
+        let n = Layer::ALL.len();
+        Layer::ALL[if back { (i + n - 1) % n } else { (i + 1) % n }]
+    }
 }
 
 /// Tiles asked for, being built and resident, and the workers that build them.
@@ -110,7 +187,7 @@ impl Tiles {
         for f in 0..6u8 {
             let id = TileId::root(f);
             let grid = tile::build(&self.global, id);
-            self.upload(id, &grid, g, 0);
+            self.upload(id, &Packed::new(&grid), g, 0);
         }
     }
 
@@ -214,7 +291,7 @@ impl Tiles {
         }
     }
 
-    fn upload(&mut self, id: TileId, grid: &Grid, g: &mut MapGpu, frame: u64) -> bool {
+    fn upload(&mut self, id: TileId, grid: &Packed, g: &mut MapGpu, frame: u64) -> bool {
         let slot = match self.free.pop() {
             Some(s) => s,
             None => {
@@ -228,11 +305,9 @@ impl Tiles {
             }
         };
         let n = (SIDE * SIDE) as usize;
-        let mean = grid.elev.iter().sum::<f64>() / n as f64;
-        let base = mean as f32;
-        let rel: Vec<f32> = grid.elev.iter().map(|&e| (e - base as f64) as f32).collect();
-        g.atlas.write(slot as usize * n * 4, &rel);
-        g.slots.write(slot as usize * 16, &[base, view::cell_m(&self.global, id) as f32, 0.0, 0.0]);
+        g.atlas.write(slot as usize * n * 4, &grid.rel);
+        g.layers.write(slot as usize * n * 8, &grid.layers);
+        g.slots.write(slot as usize * 16, &[grid.base, view::cell_m(&self.global, id) as f32, 0.0, 0.0]);
         self.resident.insert(id, Resident { slot, used: frame });
         true
     }
@@ -290,7 +365,7 @@ fn worker(shared: &(Mutex<Queue>, Condvar), tx: &Sender<Built>) {
             (id, q.epoch, q.global.clone())
         };
         let t = Instant::now();
-        let grid = tile::build(&global, id);
+        let grid = Packed::new(&tile::build(&global, id));
         if tx.send(Built { id, epoch, grid, ms: t.elapsed().as_secs_f64() * 1e3, started: t }).is_err() {
             return;
         }
@@ -318,6 +393,7 @@ pub struct Map {
     pub regen_ms: Option<f64>,
     level_bias: f64,
     last_m_per_px: f64,
+    pub layer: Layer,
 }
 
 impl Map {
@@ -346,6 +422,7 @@ impl Map {
             regen_ms: None,
             level_bias: 0.5,
             last_m_per_px: f64::MAX,
+            layer: Layer::Relief,
         }
     }
 
@@ -384,7 +461,7 @@ impl Map {
         self.tiles.want(&wanted, &prefetch, self.frame, now);
         self.tiles.receive(&mut self.gpu, self.frame);
         self.tiles.write_table(&mut self.gpu);
-        self.view.write_params(&mut self.gpu, self.tiles.global.radius_m, self.level_bias);
+        self.view.write_params(&mut self.gpu, self.tiles.global.radius_m, self.level_bias, self.layer as u32);
         let (px, pixels) = self.gpu.frame(capture)?;
         let shown = Instant::now();
         for (t0, started) in self.tiles.arrived.drain(..) {
@@ -433,6 +510,7 @@ impl Map {
         let px = self.last_pixels;
         json!({
             "seed": self.seed,
+            "layer": self.layer.name(),
             "frames": self.frames,
             "tiles_arrived": self.latencies.len(),
             "latency_ms": {"p50": r2(pct(&self.latencies, 0.5)), "p95": r2(pct(&self.latencies, 0.95)),

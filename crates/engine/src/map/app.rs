@@ -39,6 +39,7 @@ const METHODS: &[(&str, &str)] = &[
     ("map.settle", "reply when every wanted tile has arrived (timeout_s, default 30)"),
     ("map.frame", "path: save the next frame as PNG"),
     ("map.seed", "seed: regenerate the planet"),
+    ("map.layer", "name: relief, plates, uplift, temperature, rainfall or biomes (omit to step to the next)"),
     ("map.tour", "seconds, span_m (end), pan_x, pan_y (px a frame): fly the view at frame rate, reply with stats"),
     ("quit", "exit"),
 ];
@@ -142,6 +143,19 @@ fn handle(map: &mut Map, w: &mut Waiting, inc: Incoming) -> bool {
             map.regenerate(seed);
             r.ok(json!({"seed": seed, "generate_ms": map.generate_ms}));
         }
+        "map.layer" => match p.get("name").and_then(Value::as_str) {
+            None => {
+                map.layer = map.layer.step(false);
+                r.ok(json!({"layer": map.layer.name()}));
+            }
+            Some(n) => match super::Layer::parse(n) {
+                Some(l) => {
+                    map.layer = l;
+                    r.ok(json!({"layer": l.name()}));
+                }
+                None => r.err(format!("unknown layer {n}")),
+            },
+        },
         "quit" => {
             r.ok(json!("bye"));
             return true;
@@ -237,6 +251,7 @@ pub fn run_windowed(a: MapArgs) -> Result<()> {
         drag: None,
         cursor: (0.0, 0.0),
         keys: Keys::default(),
+        shift: false,
         error: None,
     };
     el.run_app(&mut app)?;
@@ -266,6 +281,7 @@ struct App {
     drag: Option<(f64, f64)>,
     cursor: (f64, f64),
     keys: Keys,
+    shift: bool,
     error: Option<anyhow::Error>,
 }
 
@@ -292,8 +308,9 @@ impl App {
         let span = v["span_m"].as_f64().unwrap_or(0.0);
         let span = if span >= 2000.0 { format!("{:.0} km", span / 1000.0) } else { format!("{span:.1} m") };
         format!(
-            "Linger map [dev]  seed {}  {:.4}°, {:.4}°  {} across  (drag pan, wheel zoom, PgUp/PgDn seed, Home planet)",
+            "Linger map [dev]  seed {}  {}  {:.4}°, {:.4}°  {} across  (drag pan, wheel zoom, L layer, PgUp/PgDn seed, Home planet)",
             map.seed,
+            map.layer.name(),
             v["lat"].as_f64().unwrap_or(0.0),
             v["lon"].as_f64().unwrap_or(0.0),
             span
@@ -361,6 +378,13 @@ impl ApplicationHandler for App {
                     KeyCode::PageUp if down && !event.repeat => map.regenerate(map.seed + 1),
                     KeyCode::PageDown if down && !event.repeat => map.regenerate(map.seed.saturating_sub(1)),
                     KeyCode::Home if down => map.view = View::whole_planet(rad, ext.height),
+                    KeyCode::KeyL if down && !event.repeat => {
+                        map.layer = map.layer.step(self.shift);
+                        if let Some(w) = &self.window {
+                            w.set_title(&Self::title(map));
+                        }
+                    }
+                    KeyCode::ShiftLeft | KeyCode::ShiftRight => self.shift = down,
                     KeyCode::Escape if down => {
                         self.map = None;
                         el.exit();

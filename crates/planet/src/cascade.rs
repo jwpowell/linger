@@ -36,11 +36,8 @@ const GULLY_K: f64 = 0.4;
 
 const T_DETAIL: u64 = 101;
 const T_ROUGH: u64 = 102;
-const T_RAIN: u64 = 103;
 const T_PLATE: u64 = 104;
 
-/// Rainfall patchiness at level 1 (fraction of the mean), shrinking per level like relief.
-const RAIN_AMP_1: f64 = 0.12;
 /// Noise on a plate's share of a child's stencil weight: boundaries wander about a cell per level.
 const PLATE_JITTER: f64 = 0.2;
 
@@ -350,7 +347,6 @@ fn refine(g: &Global, parent: &Grid, face: u8, level: u8, i0: i64, j0: i64, w: u
         [pk(pi, pj), pk(ni, pj), pk(pi, nj), pk(ni, nj)]
     };
     let smooth = |f: &[f64], k: &[usize; 4]| 0.5625 * f[k[0]] + 0.1875 * f[k[1]] + 0.1875 * f[k[2]] + 0.0625 * f[k[3]];
-    let rain_amp = RAIN_AMP_1 * amplitude(level) / AMP_1;
     #[derive(Clone, Copy, Default)]
     struct Pre {
         sub: f64,
@@ -373,7 +369,7 @@ fn refine(g: &Global, parent: &Grid, face: u8, level: u8, i0: i64, j0: i64, w: u
                 gully: if gullies { gully(ci, cj) } else { 0.0 },
                 uplift: smooth(&parent.uplift, &k),
                 tsl: smooth(&parent.tsl, &k),
-                rain: smooth(&parent.rain, &k) * (1.0 + rain_amp * noise(T_RAIN, ci, cj).clamp(-3.0, 3.0)),
+                rain: smooth(&parent.rain, &k),
             });
         }
     }
@@ -401,7 +397,9 @@ fn refine(g: &Global, parent: &Grid, face: u8, level: u8, i0: i64, j0: i64, w: u
 
             // Smooth layers: subdivided, then corrected so each 2x2 block keeps its parent's mean
             // exactly (to rounding), like elevation (I3). Uplift and temperature shift additively;
-            // rainfall scales, so it never goes below zero, and carries a little patchiness.
+            // rainfall scales, so it never goes below zero. Rainfall adds no detail of its own:
+            // invented patchiness reads as speckle and dithers biome edges; its fine structure
+            // should come from refined relief (orographic rain), not noise.
             out.uplift.push(me.uplift + (parent.uplift[pc] - mean(|q| q.uplift)));
             out.tsl.push(me.tsl + (parent.tsl[pc] - mean(|q| q.tsl)));
             let rm = mean(|q| q.rain);

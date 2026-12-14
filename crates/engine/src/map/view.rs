@@ -153,7 +153,7 @@ impl View {
         (self.m_per_px / 2.0).sqrt().clamp(1.0, 30.0)
     }
 
-    pub fn write_params(&self, g: &mut MapGpu, r: f64, bias: f64) {
+    pub fn write_params(&self, g: &mut MapGpu, r: f64, bias: f64, layer: u32) {
         let mut b = Vec::with_capacity(super::gpu::HEADER);
         for v in [self.centre, self.east, self.north] {
             for x in [v.x, v.y, v.z, 0.0] {
@@ -164,7 +164,7 @@ impl View {
             b.extend_from_slice(&x.to_le_bytes());
         }
         let ext = g.extent;
-        for x in [ext.width, ext.height, (super::gpu::TABLE - 1) as u32, 0] {
+        for x in [ext.width, ext.height, (super::gpu::TABLE - 1) as u32, layer] {
             b.extend_from_slice(&x.to_le_bytes());
         }
         debug_assert_eq!(b.len(), super::gpu::HEADER);

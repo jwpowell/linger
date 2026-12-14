@@ -4,7 +4,8 @@ Updated 2026-12-13.
 
 ## Now
 
-Updated 2026-12-14. Milestone M1 (map), branch `claude/any-tile`. Met so far: tiles across cube face edges (2026-12-13).
+Updated 2026-12-14. Milestone M1 (map), branch `claude/layers` (on `claude/any-tile`). Met so far: tiles across
+cube face edges (2026-12-13), tiles on demand with no holes, every layer averages to its parent (2026-12-14).
 
 - Met 2026-12-14: "A tile is on screen within 100 ms of being asked for, and the view never shows a hole ...
   Regenerating the planet takes under 5 s." `linger --map` (decision 0021); `scripts/map_check.sh` at 2560x1440:
@@ -13,8 +14,17 @@ Updated 2026-12-14. Milestone M1 (map), branch `claude/any-tile`. Met so far: ti
 - Seen on the map: block edges on power-of-two lattice lines draw a rectilinear grid at 50 km, 1 km and 10 m; plate
   boundaries are long straight coasts. Both are generator work for "looks like a map of a real place".
 - Not yet driven with real mouse input (no input tool installed); keys and link methods tested.
-- Next: "Any layer at any level, averaged up one level, equals its parent": layers beyond relief (plates, uplift,
-  temperature, rainfall, rivers, biomes) on the map, each refined under the parent rule.
+- Met 2026-12-14: "Any layer at any level, averaged up one level, equals its parent (elevation exactly; other
+  layers within a stated tolerance)." Decision 0022, test `cascade::layer_tests`: levels 1 to 21 on coasts, plate
+  and biome edges, face edges and corners. Elevation, uplift, sea-level temperature, rainfall: worst 4.3e-14
+  relative (rounding). Surface temperature (lapse rate on refined relief): worst 1.5 °C at level 1, under 0.15 °C
+  from level 7. Plate is its children's plurality in 99.7% of mixed blocks; biome 92 to 99% at levels 1 to 6, 98
+  to 100% finer. Tile builds got faster (1.0 ms at levels 1 to 6, was 1.2). Generator version 11.
+- Map layers: L / Shift+L cycles relief, plates, uplift, temperature, rainfall, biomes; `map.layer` on the link.
+  map_check.sh still passes: flight max 35 ms, jumps max 84 ms, no holes, regeneration 174 ms.
+- Rainfall has no fine structure yet (no invented noise: it speckled); it should come from refined relief.
+- Next: "A river traced at planet scale is the same river at 10 m: same course, same direction, never uphill."
+  That brings the rivers and catchments layer.
 
 ## Before the replan (history)
 

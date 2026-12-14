@@ -47,6 +47,7 @@ pub struct MapGpu {
     pub extent: vk::Extent2D,
     pub params: Buffer,
     pub atlas: Buffer,
+    pub layers: Buffer,
     pub slots: Buffer,
     stats: Buffer,
     readback: Option<Buffer>,
@@ -74,6 +75,7 @@ impl MapGpu {
             b(2, T::STORAGE_BUFFER),
             b(3, T::STORAGE_BUFFER),
             b(4, T::STORAGE_BUFFER),
+            b(5, T::STORAGE_BUFFER),
         ];
         let set_layout = unsafe {
             d.create_descriptor_set_layout(&vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings), None)?
@@ -83,7 +85,7 @@ impl MapGpu {
             unsafe { d.create_pipeline_layout(&vk::PipelineLayoutCreateInfo::default().set_layouts(&sls), None)? };
         let sizes = [
             vk::DescriptorPoolSize { ty: T::STORAGE_IMAGE, descriptor_count: 1 },
-            vk::DescriptorPoolSize { ty: T::STORAGE_BUFFER, descriptor_count: 4 },
+            vk::DescriptorPoolSize { ty: T::STORAGE_BUFFER, descriptor_count: 5 },
         ];
         let pool = unsafe {
             d.create_descriptor_pool(&vk::DescriptorPoolCreateInfo::default().max_sets(1).pool_sizes(&sizes), None)?
@@ -99,6 +101,9 @@ impl MapGpu {
         let params = ctx.create_buffer((HEADER + TABLE * 16) as u64, usage, MemoryLocation::CpuToGpu, "map params")?;
         let atlas =
             ctx.create_buffer((SLOTS * SIDE * SIDE * 4) as u64, usage, MemoryLocation::CpuToGpu, "map atlas")?;
+        // The other layers, packed two words a sample (see `Tiles::upload` and map.comp).
+        let layers =
+            ctx.create_buffer((SLOTS * SIDE * SIDE * 8) as u64, usage, MemoryLocation::CpuToGpu, "map layers")?;
         let slots = ctx.create_buffer((SLOTS * 16) as u64, usage, MemoryLocation::CpuToGpu, "map slots")?;
         let stats = ctx.create_buffer(16, usage, MemoryLocation::GpuToCpu, "map stats")?;
         let cmd = unsafe {
@@ -121,6 +126,7 @@ impl MapGpu {
             extent,
             params,
             atlas,
+            layers,
             slots,
             stats,
             readback: None,
@@ -184,6 +190,7 @@ impl MapGpu {
         let ii = [vk::DescriptorImageInfo::default().image_view(out.view).image_layout(vk::ImageLayout::GENERAL)];
         let bi = |b: &Buffer| [vk::DescriptorBufferInfo::default().buffer(b.buffer).range(vk::WHOLE_SIZE)];
         let (b1, b2, b3, b4) = (bi(&self.params), bi(&self.atlas), bi(&self.slots), bi(&self.stats));
+        let b5 = bi(&self.layers);
         let w = |i: u32| vk::WriteDescriptorSet::default().dst_set(self.set).dst_binding(i);
         let writes = [
             w(0).descriptor_type(vk::DescriptorType::STORAGE_IMAGE).image_info(&ii),
@@ -191,6 +198,7 @@ impl MapGpu {
             w(2).descriptor_type(vk::DescriptorType::STORAGE_BUFFER).buffer_info(&b2),
             w(3).descriptor_type(vk::DescriptorType::STORAGE_BUFFER).buffer_info(&b3),
             w(4).descriptor_type(vk::DescriptorType::STORAGE_BUFFER).buffer_info(&b4),
+            w(5).descriptor_type(vk::DescriptorType::STORAGE_BUFFER).buffer_info(&b5),
         ];
         unsafe { self.ctx.device.update_descriptor_sets(&writes, &[]) };
         self.out = Some(out);
