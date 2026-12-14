@@ -1,0 +1,453 @@
+//! M1 map: a development view of the whole planet that zooms from planet scale to 10 m. Tiles come
+//! from `planet::tile` on worker threads and are cached on the GPU; the shader draws each pixel
+//! from the finest resident tile, so the parent shows until the child arrives and the view never
+//! has a hole. Threads only decide when a tile is built, never what it holds (I1, P4). The map
+//! changes no world state, so nothing here goes through the session log (I8 is untouched).
+
+pub mod app;
+pub mod gpu;
+pub mod view;
+
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Instant;
+
+use anyhow::Result;
+use crossbeam_channel::{Receiver, Sender, unbounded};
+use linger_planet::Global;
+use linger_planet::cascade::Grid;
+use linger_planet::tile::{self, SIDE, TileId};
+use serde_json::{Value, json};
+
+use gpu::{HEADER, MapGpu, PixelStats, SLOTS, TABLE};
+use view::View;
+
+const EMPTY: u64 = u64::MAX;
+/// Pixels beyond the window edge whose tiles are fetched ahead of a pan.
+const PREFETCH_MARGIN_PX: f64 = 256.0;
+
+struct Queue {
+    jobs: Vec<TileId>,
+    /// Taken by a worker and not yet received: never queued twice.
+    taken: HashSet<TileId>,
+    epoch: u64,
+    global: Arc<Global>,
+    stop: bool,
+}
+
+struct Built {
+    id: TileId,
+    epoch: u64,
+    grid: Grid,
+    ms: f64,
+    started: Instant,
+}
+
+struct Resident {
+    slot: u32,
+    used: u64,
+}
+
+/// Tiles asked for, being built and resident, and the workers that build them.
+pub struct Tiles {
+    shared: Arc<(Mutex<Queue>, Condvar)>,
+    done: Receiver<Built>,
+    workers: Vec<std::thread::JoinHandle<()>>,
+    pub global: Arc<Global>,
+    epoch: u64,
+    requested: HashMap<TileId, Instant>,
+    resident: HashMap<TileId, Resident>,
+    free: Vec<u32>,
+    /// Tiles uploaded since the last frame: when first asked for, when a worker took them.
+    arrived: Vec<(Instant, Instant)>,
+    build_ms: Vec<f64>,
+    wanted_prev: HashSet<TileId>,
+    prefetch: HashSet<TileId>,
+}
+
+impl Tiles {
+    pub fn new(global: Global, threads: usize, g: &mut MapGpu) -> Self {
+        let global = Arc::new(global);
+        let shared = Arc::new((
+            Mutex::new(Queue {
+                jobs: Vec::new(),
+                taken: HashSet::new(),
+                epoch: 0,
+                global: global.clone(),
+                stop: false,
+            }),
+            Condvar::new(),
+        ));
+        let (tx, rx) = unbounded();
+        let workers = (0..threads)
+            .map(|k| {
+                let (shared, tx): (Arc<(Mutex<Queue>, Condvar)>, Sender<Built>) = (shared.clone(), tx.clone());
+                std::thread::Builder::new()
+                    .name(format!("map-tile-{k}"))
+                    .spawn(move || worker(&shared, &tx))
+                    .expect("spawn tile worker")
+            })
+            .collect();
+        let mut t = Tiles {
+            shared,
+            done: rx,
+            workers,
+            global,
+            epoch: 0,
+            requested: HashMap::new(),
+            resident: HashMap::new(),
+            free: (0..SLOTS as u32).rev().collect(),
+            arrived: Vec::new(),
+            build_ms: Vec::new(),
+            wanted_prev: HashSet::new(),
+            prefetch: HashSet::new(),
+        };
+        t.build_roots(g);
+        t
+    }
+
+    fn build_roots(&mut self, g: &mut MapGpu) {
+        for f in 0..6u8 {
+            let id = TileId::root(f);
+            let grid = tile::build(&self.global, id);
+            self.upload(id, &grid, g, 0);
+        }
+    }
+
+    /// Start over with a new planet. Root tiles (one per face) are built at once, so the view has
+    /// something to draw from the first frame.
+    pub fn regenerate(&mut self, global: Global, g: &mut MapGpu) {
+        self.global = Arc::new(global);
+        self.epoch += 1;
+        {
+            let mut q = self.shared.0.lock().unwrap();
+            q.jobs.clear();
+            q.taken.clear();
+            q.epoch = self.epoch;
+            q.global = self.global.clone();
+        }
+        self.requested.clear();
+        self.resident.clear();
+        self.free = (0..SLOTS as u32).rev().collect();
+        self.arrived.clear();
+        self.wanted_prev.clear();
+        self.prefetch.clear();
+        self.build_roots(g);
+    }
+
+    /// Ask for exactly these tiles this frame, most wanted first, then `prefetch` (tiles the view
+    /// is likely to want next) behind them. Tiles no longer asked for leave the queue (a tile
+    /// already being built still lands). Call before `receive`, so eviction spares what is drawn.
+    pub fn want(&mut self, wanted: &[TileId], prefetch: &[TileId], frame: u64, now: Instant) {
+        let (lock, cv) = &*self.shared;
+        let mut q = lock.lock().unwrap();
+        let mut jobs = Vec::new();
+        let set: HashSet<TileId> = wanted.iter().copied().collect();
+        self.requested.retain(|id, _| set.contains(id));
+        for &id in wanted {
+            let fresh = !self.wanted_prev.contains(&id);
+            if let Some(r) = self.resident.get_mut(&id) {
+                r.used = frame;
+                if fresh {
+                    // Already here when first wanted (prefetched or kept): on screen this frame.
+                    self.arrived.push((now, now));
+                }
+                continue;
+            }
+            self.requested.entry(id).or_insert(now);
+            if !q.taken.contains(&id) {
+                jobs.push(id);
+            }
+        }
+        self.wanted_prev = set;
+        // Resident ancestors of what is drawn stay too: they are what shows while children build.
+        for &id in wanted {
+            let mut p = id.parent();
+            while let Some(t) = p {
+                if let Some(r) = self.resident.get_mut(&t) {
+                    if r.used == frame {
+                        break;
+                    }
+                    r.used = frame;
+                }
+                p = t.parent();
+            }
+        }
+        self.prefetch.clear();
+        for &id in prefetch {
+            if let Some(r) = self.resident.get_mut(&id) {
+                r.used = r.used.max(frame.saturating_sub(1));
+            } else if !self.requested.contains_key(&id) {
+                self.prefetch.insert(id);
+                if !q.taken.contains(&id) {
+                    jobs.push(id);
+                }
+            }
+        }
+        q.jobs = jobs;
+        drop(q);
+        cv.notify_all();
+    }
+
+    /// Take finished tiles into the atlas.
+    pub fn receive(&mut self, g: &mut MapGpu, frame: u64) {
+        while let Ok(b) = self.done.try_recv() {
+            if b.epoch != self.epoch {
+                continue;
+            }
+            self.shared.0.lock().unwrap().taken.remove(&b.id);
+            self.build_ms.push(b.ms);
+            if self.resident.contains_key(&b.id) {
+                continue;
+            }
+            let Some(t0) = self.requested.remove(&b.id) else {
+                // Prefetched, or no longer wanted: keep it (prefetched ones may evict older tiles,
+                // never ones drawn this frame), it is likely wanted soon.
+                if self.prefetch.contains(&b.id) || !self.free.is_empty() {
+                    self.upload(b.id, &b.grid, g, frame.saturating_sub(1));
+                }
+                continue;
+            };
+            if self.upload(b.id, &b.grid, g, frame) {
+                self.arrived.push((t0, b.started));
+            }
+        }
+    }
+
+    fn upload(&mut self, id: TileId, grid: &Grid, g: &mut MapGpu, frame: u64) -> bool {
+        let slot = match self.free.pop() {
+            Some(s) => s,
+            None => {
+                // Evict the least recently used tile that this frame does not draw; roots stay.
+                let Some((&victim, _)) =
+                    self.resident.iter().filter(|(t, r)| t.level > 0 && r.used < frame).min_by_key(|(_, r)| r.used)
+                else {
+                    return false;
+                };
+                self.resident.remove(&victim).unwrap().slot
+            }
+        };
+        let n = (SIDE * SIDE) as usize;
+        let mean = grid.elev.iter().sum::<f64>() / n as f64;
+        let base = mean as f32;
+        let rel: Vec<f32> = grid.elev.iter().map(|&e| (e - base as f64) as f32).collect();
+        g.atlas.write(slot as usize * n * 4, &rel);
+        g.slots.write(slot as usize * 16, &[base, view::cell_m(&self.global, id) as f32, 0.0, 0.0]);
+        self.resident.insert(id, Resident { slot, used: frame });
+        true
+    }
+
+    /// Write the resident tiles' hash table (open addressing, as map.comp probes it).
+    fn write_table(&self, g: &mut MapGpu) {
+        let mut table = vec![(EMPTY, 0u32, 0u32); TABLE];
+        for (id, r) in &self.resident {
+            let key = id.key();
+            let mut h = (key.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 40) as usize & (TABLE - 1);
+            while table[h].0 != EMPTY {
+                h = (h + 1) & (TABLE - 1);
+            }
+            table[h] = (key, r.slot, 0);
+        }
+        let mut bytes = Vec::with_capacity(TABLE * 16);
+        for (k, s, p) in table {
+            bytes.extend_from_slice(&k.to_le_bytes());
+            bytes.extend_from_slice(&s.to_le_bytes());
+            bytes.extend_from_slice(&p.to_le_bytes());
+        }
+        g.params.write(HEADER, &bytes);
+    }
+
+    pub fn pending(&self) -> usize {
+        self.requested.len()
+    }
+}
+
+impl Drop for Tiles {
+    fn drop(&mut self) {
+        self.shared.0.lock().unwrap().stop = true;
+        self.shared.1.notify_all();
+        for w in self.workers.drain(..) {
+            let _ = w.join();
+        }
+    }
+}
+
+fn worker(shared: &(Mutex<Queue>, Condvar), tx: &Sender<Built>) {
+    loop {
+        let (id, epoch, global) = {
+            let mut q = shared.0.lock().unwrap();
+            loop {
+                if q.stop {
+                    return;
+                }
+                if !q.jobs.is_empty() {
+                    break;
+                }
+                q = shared.1.wait(q).unwrap();
+            }
+            let id = q.jobs.remove(0);
+            q.taken.insert(id);
+            (id, q.epoch, q.global.clone())
+        };
+        let t = Instant::now();
+        let grid = tile::build(&global, id);
+        if tx.send(Built { id, epoch, grid, ms: t.elapsed().as_secs_f64() * 1e3, started: t }).is_err() {
+            return;
+        }
+    }
+}
+
+/// The map: view, tiles, renderer and the numbers the M1 checks read.
+pub struct Map {
+    pub gpu: MapGpu,
+    pub tiles: Tiles,
+    pub view: View,
+    pub seed: u64,
+    frame: u64,
+    /// Request-to-screen latency of every tile that arrived since the last reset (ms).
+    latencies: Vec<f64>,
+    /// Of that, the wait before a worker took the tile (ms).
+    waits: Vec<f64>,
+    /// CPU time of each frame, GPU wait included (ms).
+    frame_ms: Vec<f64>,
+    hole_frames: u64,
+    frames: u64,
+    last_pixels: PixelStats,
+    pub generate_ms: f64,
+    regen_started: Option<Instant>,
+    pub regen_ms: Option<f64>,
+    level_bias: f64,
+    last_m_per_px: f64,
+}
+
+impl Map {
+    pub fn new(gpu: MapGpu, seed: u64) -> Self {
+        let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).saturating_sub(2).max(1);
+        let t = Instant::now();
+        let global = Global::generate(seed);
+        let generate_ms = t.elapsed().as_secs_f64() * 1e3;
+        let mut gpu = gpu;
+        let view = View::whole_planet(global.radius_m, gpu.extent.height);
+        let tiles = Tiles::new(global, threads, &mut gpu);
+        Map {
+            gpu,
+            tiles,
+            view,
+            seed,
+            frame: 0,
+            latencies: Vec::new(),
+            waits: Vec::new(),
+            frame_ms: Vec::new(),
+            hole_frames: 0,
+            frames: 0,
+            last_pixels: PixelStats::default(),
+            generate_ms,
+            regen_started: Some(t),
+            regen_ms: None,
+            level_bias: 0.5,
+            last_m_per_px: f64::MAX,
+        }
+    }
+
+    pub fn frame_index(&self) -> u64 {
+        self.frame
+    }
+
+    /// New seed: regenerate the planet. "Regenerating the planet takes under 5 s" is measured from
+    /// here until every tile the view wants has arrived.
+    pub fn regenerate(&mut self, seed: u64) {
+        let t = Instant::now();
+        let global = Global::generate(seed);
+        self.generate_ms = t.elapsed().as_secs_f64() * 1e3;
+        self.seed = seed;
+        self.tiles.regenerate(global, &mut self.gpu);
+        self.regen_started = Some(t);
+        self.regen_ms = None;
+    }
+
+    pub fn frame(&mut self, capture: bool) -> Result<Option<Vec<u8>>> {
+        self.gpu.poll_shader();
+        let now = Instant::now();
+        let ext = self.gpu.extent;
+        let g = &self.tiles.global;
+        let wanted = self.view.wanted(g, ext.width, ext.height, self.level_bias, 0.0);
+        // Prefetch a margin for panning and, while zooming in, the next finer level.
+        let mut prefetch = self.view.wanted(g, ext.width, ext.height, self.level_bias, PREFETCH_MARGIN_PX);
+        if self.view.m_per_px < self.last_m_per_px * 0.9999 {
+            // What the view wants once it has zoomed in by half a level: the next level's tiles
+            // over the part of the window it will then cover.
+            let mut ahead = self.view.clone();
+            ahead.m_per_px *= std::f64::consts::FRAC_1_SQRT_2;
+            prefetch.extend(ahead.wanted(g, ext.width, ext.height, self.level_bias, 0.0));
+        }
+        self.last_m_per_px = self.view.m_per_px;
+        self.tiles.want(&wanted, &prefetch, self.frame, now);
+        self.tiles.receive(&mut self.gpu, self.frame);
+        self.tiles.write_table(&mut self.gpu);
+        self.view.write_params(&mut self.gpu, self.tiles.global.radius_m, self.level_bias);
+        let (px, pixels) = self.gpu.frame(capture)?;
+        let shown = Instant::now();
+        for (t0, started) in self.tiles.arrived.drain(..) {
+            self.latencies.push((shown - t0).as_secs_f64() * 1e3);
+            self.waits.push(started.saturating_duration_since(t0).as_secs_f64() * 1e3);
+        }
+        self.frame_ms.push((shown - now).as_secs_f64() * 1e3);
+        if px.holes > 0 {
+            self.hole_frames += 1;
+        }
+        self.frames += 1;
+        self.last_pixels = px;
+        if let Some(t) = self.regen_started
+            && self.tiles.pending() == 0
+        {
+            self.regen_ms = Some(t.elapsed().as_secs_f64() * 1e3);
+            self.regen_started = None;
+        }
+        self.frame += 1;
+        Ok(pixels)
+    }
+
+    pub fn settled(&self) -> bool {
+        self.tiles.pending() == 0
+    }
+
+    pub fn reset_stats(&mut self) {
+        self.latencies.clear();
+        self.waits.clear();
+        self.frame_ms.clear();
+        self.tiles.build_ms.clear();
+        self.hole_frames = 0;
+        self.frames = 0;
+    }
+
+    pub fn stats(&self) -> Value {
+        let pct = |v: &[f64], p: f64| {
+            if v.is_empty() {
+                return 0.0;
+            }
+            let mut s = v.to_vec();
+            s.sort_by(f64::total_cmp);
+            s[((s.len() - 1) as f64 * p).round() as usize]
+        };
+        let r2 = |x: f64| (x * 100.0).round() / 100.0;
+        let px = self.last_pixels;
+        json!({
+            "seed": self.seed,
+            "frames": self.frames,
+            "tiles_arrived": self.latencies.len(),
+            "latency_ms": {"p50": r2(pct(&self.latencies, 0.5)), "p95": r2(pct(&self.latencies, 0.95)),
+                           "max": r2(pct(&self.latencies, 1.0))},
+            "wait_ms": {"p50": r2(pct(&self.waits, 0.5)), "p95": r2(pct(&self.waits, 0.95)), "max": r2(pct(&self.waits, 1.0))},
+            "frame_ms": {"p50": r2(pct(&self.frame_ms, 0.5)), "p99": r2(pct(&self.frame_ms, 0.99)), "max": r2(pct(&self.frame_ms, 1.0))},
+            "build_ms": {"p50": r2(pct(&self.tiles.build_ms, 0.5)), "max": r2(pct(&self.tiles.build_ms, 1.0))},
+            "hole_frames": self.hole_frames,
+            "last_frame": {"holes": px.holes, "planet_px": px.planet,
+                           "coarser_fraction": r2(px.coarser as f64 / px.planet.max(1) as f64)},
+            "pending": self.tiles.pending(),
+            "resident": self.tiles.resident.len(),
+            "generate_ms": r2(self.generate_ms),
+            "regen_ms": self.regen_ms.map(r2),
+            "view": self.view.describe(self.tiles.global.radius_m, self.gpu.extent.width),
+        })
+    }
+}

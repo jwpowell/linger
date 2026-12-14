@@ -232,7 +232,7 @@ fn stats(v: &[f32]) -> Value {
     json!({"min": min, "mean": mean, "max": max, "log_avg": log_avg})
 }
 
-fn write_png(p: &PathBuf, w: u32, h: u32, ct: png::ColorType, data: &[u8]) -> anyhow::Result<()> {
+pub fn write_png(p: &PathBuf, w: u32, h: u32, ct: png::ColorType, data: &[u8]) -> anyhow::Result<()> {
     if let Some(d) = p.parent() {
         std::fs::create_dir_all(d)?;
     }

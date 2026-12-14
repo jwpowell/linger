@@ -8,6 +8,7 @@ mod env;
 mod gfx;
 mod ground;
 mod hash;
+mod map;
 mod nearfield;
 mod notes;
 mod params;
@@ -54,10 +55,11 @@ struct Args {
     no_log: bool,
     mute: bool,
     sound: bool,
+    map: bool,
 }
 
 const USAGE: &str =
-    "linger [--headless] [--frames N] [--replay SESSION] [--link ADDR | --no-link] [--mute] [--sound] [--size WxH]
+    "linger [--map] [--headless] [--frames N] [--replay SESSION] [--link ADDR | --no-link] [--mute] [--sound] [--size WxH]
        [--no-vsync] [--validation] [--seed N] [--script FILE.luau] [--no-log]";
 
 fn parse_args() -> Result<Args> {
@@ -75,6 +77,7 @@ fn parse_args() -> Result<Args> {
         no_log: false,
         mute: false,
         sound: false,
+        map: false,
     };
     let mut link_set = false;
     let mut it = std::env::args().skip(1);
@@ -105,6 +108,7 @@ fn parse_args() -> Result<Args> {
             "--no-log" => a.no_log = true,
             "--mute" => a.mute = true,
             "--sound" => a.sound = true,
+            "--map" => a.map = true,
             "-h" | "--help" => {
                 println!("{USAGE}");
                 std::process::exit(0);
@@ -144,6 +148,18 @@ fn start_script(e: &mut Engine, path: &Option<PathBuf>) {
 fn main() -> Result<()> {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     let args = parse_args()?;
+    if args.map {
+        // M1: the planet map (a development tool), instead of the game.
+        let m = map::app::MapArgs {
+            seed: args.seed,
+            width: args.width,
+            height: args.height,
+            vsync: args.vsync,
+            validation: args.validation,
+            link: args.link.clone(),
+        };
+        return if args.headless { map::app::run_headless(m) } else { map::app::run_windowed(m) };
+    }
     if args.headless || args.replay.is_some() {
         run_headless(args)
     } else {

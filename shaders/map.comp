@@ -1,0 +1,190 @@
+#version 460
+// M1 map (development tool): relief of the whole planet as an orthographic view about a centre
+// direction, from tiles of the refinement cascade. Each pixel asks for the level whose cells are
+// about one pixel; where that tile has not arrived it draws the finest ancestor that has, so the
+// view never shows a hole (M1 done-when). Positions are carried in double precision: a 1 cm cell on
+// a 6,371 km sphere is 1.6e-9 of the radius, below single precision.
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(binding = 0, rgba8) uniform writeonly image2D out_img;
+
+const uint TILE = 128;
+const uint BORDER = 2;
+const uint SIDE = TILE + 2 * BORDER;
+const uint MAX_LEVEL = 21;
+const uint64_t EMPTY = 0xFFFFFFFFFFFFFFFFul;
+
+struct Entry {
+    uint64_t key;
+    uint slot;
+    uint pad;
+};
+
+struct SlotInfo {
+    float base;   // elevation the samples are relative to (m)
+    float cell_m; // mean cell edge (m)
+    float pad0;
+    float pad1;
+};
+
+layout(std430, binding = 1) readonly buffer Params {
+    dvec4 centre;   // xyz: view centre direction
+    dvec4 east;     // xyz: screen right
+    dvec4 north;    // xyz: screen up
+    double m_per_px;
+    double radius_m;
+    double level_bias;
+    double exaggeration;
+    uint width;
+    uint height;
+    uint table_mask;
+    uint layer;
+    // table_mask + 1 entries, then one SlotInfo per atlas slot.
+    Entry table[];
+} P;
+
+layout(std430, binding = 2) readonly buffer Atlas {
+    float h[];
+} A;
+
+layout(std430, binding = 3) readonly buffer Slots {
+    SlotInfo info[];
+} S;
+
+layout(std430, binding = 4) buffer Stats {
+    uint holes;    // pixels on the planet with no tile at all
+    uint coarser;  // pixels drawn from an ancestor of the wanted tile
+    uint planet;   // pixels on the planet
+    uint pad;
+} ST;
+
+// (normal, u axis, v axis) for faces +X, -X, +Y, -Y, +Z, -Z (crates/planet/src/cube.rs).
+const vec3 FN[6] = vec3[](vec3(1, 0, 0), vec3(-1, 0, 0), vec3(0, 1, 0), vec3(0, -1, 0), vec3(0, 0, 1), vec3(0, 0, -1));
+const vec3 FA[6] = vec3[](vec3(0, 0, -1), vec3(0, 0, 1), vec3(1, 0, 0), vec3(1, 0, 0), vec3(1, 0, 0), vec3(-1, 0, 0));
+const vec3 FB[6] = vec3[](vec3(0, -1, 0), vec3(0, -1, 0), vec3(0, 0, 1), vec3(0, 0, -1), vec3(0, -1, 0), vec3(0, -1, 0));
+
+uint face_of(dvec3 d) {
+    dvec3 a = abs(d);
+    if (a.x >= a.y && a.x >= a.z) return d.x >= 0 ? 0 : 1;
+    if (a.y >= a.z) return d.y >= 0 ? 2 : 3;
+    return d.z >= 0 ? 4 : 5;
+}
+
+uint64_t tile_key(uint face, uint level, uint x, uint y) {
+    return (uint64_t(face) << 61) | (uint64_t(level) << 56) | (uint64_t(x) << 28) | uint64_t(y);
+}
+
+int find(uint64_t key) {
+    uint hsh = uint((key * 0x9E3779B97F4A7C15ul) >> 40) & P.table_mask;
+    for (uint k = 0; k <= P.table_mask; k++) {
+        Entry e = P.table[(hsh + k) & P.table_mask];
+        if (e.key == key) return int(e.slot);
+        if (e.key == EMPTY) return -1;
+    }
+    return -1;
+}
+
+float texel(uint slot, int x, int y) {
+    x = clamp(x, 0, int(SIDE) - 1);
+    y = clamp(y, 0, int(SIDE) - 1);
+    return A.h[slot * SIDE * SIDE + uint(y) * SIDE + uint(x)];
+}
+
+vec3 srgb(vec3 c) {
+    return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c));
+}
+
+// Hypsometric tint (linear RGB): bathymetric blues below sea level, lowland green through tan and
+// brown to bare grey and snow.
+vec3 tint(float e) {
+    if (e < 0.0) {
+        float t = clamp(-e / 6000.0, 0.0, 1.0);
+        return mix(vec3(0.20, 0.42, 0.62), vec3(0.02, 0.06, 0.20), sqrt(t));
+    }
+    const float H[6] = float[](0.0, 300.0, 1000.0, 2000.0, 3500.0, 5500.0);
+    const vec3 C[6] = vec3[](vec3(0.20, 0.36, 0.17), vec3(0.42, 0.50, 0.25), vec3(0.62, 0.55, 0.34),
+                             vec3(0.52, 0.40, 0.28), vec3(0.50, 0.48, 0.46), vec3(0.92, 0.93, 0.95));
+    for (int i = 0; i < 5; i++) {
+        if (e < H[i + 1]) return mix(C[i], C[i + 1], (e - H[i]) / (H[i + 1] - H[i]));
+    }
+    return C[5];
+}
+
+void main() {
+    uvec2 px = gl_GlobalInvocationID.xy;
+    if (px.x >= P.width || px.y >= P.height) return;
+    dvec2 s = (dvec2(px) + 0.5 - dvec2(P.width, P.height) * 0.5) * P.m_per_px / P.radius_m;
+    double rr = dot(s, s);
+    if (rr >= 1.0) {
+        imageStore(out_img, ivec2(px), vec4(srgb(vec3(0.004, 0.005, 0.008)), 1));
+        return;
+    }
+    dvec3 d = P.centre.xyz * sqrt(1.0 - rr) + P.east.xyz * s.x - P.north.xyz * s.y;
+    uint face = face_of(d);
+    dvec3 fn = dvec3(FN[face]), fa = dvec3(FA[face]), fb = dvec3(FB[face]);
+    double w = dot(d, fn);
+    double u = dot(d, fa) / w, v = dot(d, fb) / w;
+    // Cell edge at level 0 here: gnomonic arc per unit u is sqrt(1 + v^2) / (1 + u^2 + v^2).
+    double q = 1.0 + u * u + v * v;
+    double cell0 = P.radius_m * 2.0 / 128.0 * sqrt(1.0 + min(u * u, v * v)) / q;
+    // Orthographic foreshortening toward the limb: a pixel covers more ground there.
+    double foot = P.m_per_px / sqrt(max(1.0 - rr, 1e-6));
+    int want = int(ceil(log2(float(cell0 / foot)) - float(P.level_bias)));
+    want = clamp(want, 0, int(MAX_LEVEL));
+
+    atomicAdd(ST.planet, 1);
+    int slot = -1;
+    int level = want;
+    double fi = 0.0, fj = 0.0;
+    uint tx = 0, ty = 0;
+    for (; level >= 0; level--) {
+        double n = double(128u << uint(level));
+        fi = (u + 1.0) * 0.5 * n - 0.5;
+        fj = (v + 1.0) * 0.5 * n - 0.5;
+        tx = uint(clamp(floor((fi + 0.5) / 128.0), 0.0, n / 128.0 - 1.0));
+        ty = uint(clamp(floor((fj + 0.5) / 128.0), 0.0, n / 128.0 - 1.0));
+        slot = find(tile_key(face, uint(level), tx, ty));
+        if (slot >= 0) break;
+    }
+    if (slot < 0) {
+        atomicAdd(ST.holes, 1);
+        imageStore(out_img, ivec2(px), vec4(1, 0, 1, 1));
+        return;
+    }
+    if (level < want) atomicAdd(ST.coarser, 1);
+
+    // Position inside the tile's samples (cell centres at integers, interior from BORDER).
+    vec2 lp = vec2(fi - double(tx * TILE), fj - double(ty * TILE)) + float(BORDER);
+    ivec2 i0 = ivec2(floor(lp));
+    vec2 t = lp - vec2(i0);
+    uint sl = uint(slot);
+    // Bilinear height and gradient: central differences at the four corners, interpolated.
+    float hc[4];
+    vec2 gc[4];
+    for (int k = 0; k < 4; k++) {
+        int x = i0.x + (k & 1), y = i0.y + (k >> 1);
+        hc[k] = texel(sl, x, y);
+        gc[k] = vec2(texel(sl, x + 1, y) - texel(sl, x - 1, y), texel(sl, x, y + 1) - texel(sl, x, y - 1)) * 0.5;
+    }
+    float hgt = mix(mix(hc[0], hc[1], t.x), mix(hc[2], hc[3], t.x), t.y);
+    vec2 g = mix(mix(gc[0], gc[1], t.x), mix(gc[2], gc[3], t.x), t.y);
+    SlotInfo si = S.info[sl];
+    float e = si.base + hgt;
+    // Slope per metre along lattice axes, then light from the top left of the screen expressed in
+    // the face's lattice frame (u axis ~ fa, v axis ~ fb).
+    vec2 slope = g / si.cell_m * float(P.exaggeration);
+    vec3 nrm = normalize(vec3(-slope, 1.0));
+    vec3 lw = vec3(normalize(-P.east.xyz + P.north.xyz));
+    vec2 l2 = normalize(vec2(dot(lw, FA[face]), dot(lw, FB[face])) + 1e-6);
+    vec3 light = normalize(vec3(l2 * 0.70710678, 0.70710678));
+    float shade = clamp(dot(nrm, light), 0.0, 1.0) / 0.70710678;
+    vec3 c = tint(e);
+    if (e >= 0.0) {
+        c *= mix(0.35, 1.0, clamp(shade, 0.0, 1.6) / 1.6) * 1.25;
+    } else {
+        c *= mix(0.8, 1.0, clamp(shade, 0.0, 1.6) / 1.6) * 1.05;
+    }
+    imageStore(out_img, ivec2(px), vec4(srgb(clamp(c, 0.0, 1.0)), 1));
+}

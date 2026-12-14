@@ -4,17 +4,17 @@ Updated 2026-12-13.
 
 ## Now
 
-Replanned 2026-12-13: `docs/Linger.md` is the source of truth (M1 map, M2 descent, M3 stand there).
+Updated 2026-12-14. Milestone M1 (map), branch `claude/any-tile`. Met so far: tiles across cube face edges (2026-12-13).
 
-- Milestone: M1 (map). Branch `claude/any-tile` (off `replan`).
-- Met 2026-12-13: "Tiles work everywhere, including across the edges of the cube faces." `cube::wrap` unfolds the
-  lattice across edges in integers; `cascade::window` takes any rectangle, across edges and corners. Tests: a cell is
-  the same bits from either face (levels 1, 7, 15); exact parent averages at all 24 corners; the step across an edge
-  is 0.95 to 1.05 of the step across the face's centre line (levels 3 to 18; the old clamp gave 1.42). Pinned
-  digests unchanged. A 256x256 window costs the same at a corner as at a face centre (4.6 ms at 1 cm, 16 ms at 1 km).
-- Found: every power-of-two lattice line (a block boundary at all coarser levels) steps about twice as much as other
-  lines, everywhere. A risk for "looks like a real place" on the map; look at it once the map exists.
-- Next: "A tile is on screen within 100 ms ... never shows a hole": tiles by address with a cache, then the map view.
+- Met 2026-12-14: "A tile is on screen within 100 ms of being asked for, and the view never shows a hole ...
+  Regenerating the planet takes under 5 s." `linger --map` (decision 0021); `scripts/map_check.sh` at 2560x1440:
+  flight from planet to 10 m in 20 s, 8,293 tiles, max 30 ms (p95 26); 28 jumps to unseen places, 2,000 km to
+  10 m, 5,050 tiles, max 91 ms (p95 75); no frame with a hole; regeneration at a 10 m view 165 ms.
+- Seen on the map: block edges on power-of-two lattice lines draw a rectilinear grid at 50 km, 1 km and 10 m; plate
+  boundaries are long straight coasts. Both are generator work for "looks like a map of a real place".
+- Not yet driven with real mouse input (no input tool installed); keys and link methods tested.
+- Next: "Any layer at any level, averaged up one level, equals its parent": layers beyond relief (plates, uplift,
+  temperature, rainfall, rivers, biomes) on the map, each refined under the parent rule.
 
 ## Before the replan (history)
 

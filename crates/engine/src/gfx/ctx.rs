@@ -167,7 +167,8 @@ impl Ctx {
         let mut f13 = vk::PhysicalDeviceVulkan13Features::default().synchronization2(true);
         let mut f_as = vk::PhysicalDeviceAccelerationStructureFeaturesKHR::default().acceleration_structure(true);
         let mut f_rq = vk::PhysicalDeviceRayQueryFeaturesKHR::default().ray_query(true);
-        let base = vk::PhysicalDeviceFeatures::default().shader_int64(true);
+        // Doubles: the map (M1) carries positions on the sphere to 1 cm in its shader.
+        let base = vk::PhysicalDeviceFeatures::default().shader_int64(true).shader_float64(true);
         let mut f2 = vk::PhysicalDeviceFeatures2::default()
             .features(base)
             .push_next(&mut f12)
