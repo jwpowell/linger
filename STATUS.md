@@ -4,16 +4,17 @@ Updated 2026-12-13.
 
 ## Now
 
-Replanned 2026-12-13 (branch `replan`, uncommitted): `docs/Linger.md` is the source of truth. Promise: the ground you
-land on is the ground you saw from orbit. Milestones M1 map, M2 descent, M3 stand there.
+Replanned 2026-12-13: `docs/Linger.md` is the source of truth (M1 map, M2 descent, M3 stand there).
 
-- Milestone: M1 (map). Nothing built for it yet.
-- Done-when line in progress: none started.
-- Next: "Tiles work everywhere, including across the edges of the cube faces." Today `cascade::window` asserts that
-  windows at level 1 and finer lie inside one face, and its parent stencil clamps at face edges.
-- After that: any tile on demand with a cache (the 100 ms line), then the map view itself, so there is something
-  to look at before the mid-scale process work (78 km to 600 m) begins.
-- Shelved by the replan: digging, stone lifting, the PG1 to PG3 plan.
+- Milestone: M1 (map). Branch `claude/any-tile` (off `replan`).
+- Met 2026-12-13: "Tiles work everywhere, including across the edges of the cube faces." `cube::wrap` unfolds the
+  lattice across edges in integers; `cascade::window` takes any rectangle, across edges and corners. Tests: a cell is
+  the same bits from either face (levels 1, 7, 15); exact parent averages at all 24 corners; the step across an edge
+  is 0.95 to 1.05 of the step across the face's centre line (levels 3 to 18; the old clamp gave 1.42). Pinned
+  digests unchanged. A 256x256 window costs the same at a corner as at a face centre (4.6 ms at 1 cm, 16 ms at 1 km).
+- Found: every power-of-two lattice line (a block boundary at all coarser levels) steps about twice as much as other
+  lines, everywhere. A risk for "looks like a real place" on the map; look at it once the map exists.
+- Next: "A tile is on screen within 100 ms ... never shows a hole": tiles by address with a cache, then the map view.
 
 ## Before the replan (history)
 

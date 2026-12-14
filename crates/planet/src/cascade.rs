@@ -6,7 +6,7 @@
 //! exponent 0.75). Every value depends only on the seed and the cell's address, never on which
 //! window was asked for, so any tile at any level regenerates bit for bit (I1, P4).
 
-use crate::cube::{self, BASE, cells_per_edge};
+use crate::cube;
 use crate::det;
 use crate::global::Global;
 
@@ -89,50 +89,114 @@ pub fn amplitude(level: u8) -> f64 {
     a
 }
 
-/// Values of the level-0 lattice around a face window, crossing face edges through the sphere.
-fn root(g: &Global, face: u8, i0: i64, j0: i64, w: usize, h: usize) -> Grid {
-    let n = BASE as i64;
+/// A rectangle of one face's lattice: [i0, i1] x [j0, j1], inclusive.
+#[derive(Clone, Copy, Debug)]
+struct Rect {
+    i0: i64,
+    j0: i64,
+    i1: i64,
+    j1: i64,
+}
+
+impl Rect {
+    fn add(r: &mut Option<Rect>, i: i64, j: i64) {
+        *r = Some(match *r {
+            None => Rect { i0: i, j0: j, i1: i, j1: j },
+            Some(q) => Rect { i0: q.i0.min(i), j0: q.j0.min(j), i1: q.i1.max(i), j1: q.j1.max(j) },
+        });
+    }
+}
+
+/// The face-frame window [i0, i0+w) x [j0, j0+h) at `level`, gathered from per-face grids:
+/// lattice points past a face edge read the cell they name on the neighbouring face.
+fn gather(grids: &[Option<Grid>; 6], face: u8, level: u8, i0: i64, j0: i64, w: usize, h: usize) -> Grid {
     let mut elev = Vec::with_capacity(w * h);
     let mut rough = Vec::with_capacity(w * h);
     for j in j0..j0 + h as i64 {
         for i in i0..i0 + w as i64 {
-            let k = if (0..n).contains(&i) && (0..n).contains(&j) {
-                cube::index(cube::Cell { face, level: 0, i: i as u32, j: j as u32 })
-            } else {
-                let u = -1.0 + (i as f64 + 0.5) * 2.0 / n as f64;
-                let v = -1.0 + (j as f64 + 0.5) * 2.0 / n as f64;
-                cube::index(cube::cell_of(cube::dir_of(face, u, v), 0))
-            };
+            let c = cube::wrap(face, level, i, j);
+            let (e, r) = grids[c.face as usize].as_ref().expect("planned grid").at(c.i as i64, c.j as i64);
+            elev.push(e);
+            rough.push(r);
+        }
+    }
+    Grid { face, level, i0, j0, w, h, elev, rough }
+}
+
+/// Parent cells a child window needs: every parent of a child, plus two rings: one for the
+/// subdivision stencil and one more for the slope at the neighbouring parents (gullies).
+fn parent_span(i0: i64, j0: i64, w: usize, h: usize) -> (i64, i64, usize, usize) {
+    let (pi0, pj0) = ((i0 >> 1) - 2, (j0 >> 1) - 2);
+    let (pi1, pj1) = (((i0 + w as i64 - 1) >> 1) + 2, ((j0 + h as i64 - 1) >> 1) + 2);
+    (pi0, pj0, (pi1 - pi0 + 1) as usize, (pj1 - pj0 + 1) as usize)
+}
+
+/// The window [i0, i0+w) x [j0, j0+h) of `face` at `level`. It may cross face edges and corners
+/// (by less than a face): points past an edge are the cells of the neighbouring face, so tiles
+/// work anywhere on the sphere. Every cell is computed in its own face's frame from its own
+/// parents, so a cell has the same value whichever window asks for it (I1).
+pub fn window(g: &Global, face: u8, level: u8, i0: i64, j0: i64, w: usize, h: usize) -> Grid {
+    // Plan top-down: the rectangle each face needs at each level. Requests on one face at one
+    // level merge into one rectangle, so the work never fans out across levels.
+    let mut need: Vec<[Option<Rect>; 6]> = vec![[None; 6]; level as usize + 1];
+    for j in j0..j0 + h as i64 {
+        for i in i0..i0 + w as i64 {
+            let c = cube::wrap(face, level, i, j);
+            Rect::add(&mut need[level as usize][c.face as usize], c.i as i64, c.j as i64);
+        }
+    }
+    for l in (1..=level as usize).rev() {
+        for f in 0..6u8 {
+            let Some(r) = need[l][f as usize] else { continue };
+            let (pi0, pj0, pw, ph) = parent_span(r.i0, r.j0, (r.i1 - r.i0 + 1) as usize, (r.j1 - r.j0 + 1) as usize);
+            for pj in pj0..pj0 + ph as i64 {
+                for pi in pi0..pi0 + pw as i64 {
+                    let c = cube::wrap(f, l as u8 - 1, pi, pj);
+                    Rect::add(&mut need[l - 1][c.face as usize], c.i as i64, c.j as i64);
+                }
+            }
+        }
+    }
+    // Build bottom-up.
+    let mut grids: [Option<Grid>; 6] = Default::default();
+    for f in 0..6u8 {
+        if let Some(r) = need[0][f as usize] {
+            grids[f as usize] = Some(root(g, f, r));
+        }
+    }
+    for l in 1..=level {
+        let mut next: [Option<Grid>; 6] = Default::default();
+        for f in 0..6u8 {
+            let Some(r) = need[l as usize][f as usize] else { continue };
+            let (w, h) = ((r.i1 - r.i0 + 1) as usize, (r.j1 - r.j0 + 1) as usize);
+            let (pi0, pj0, pw, ph) = parent_span(r.i0, r.j0, w, h);
+            let parent = gather(&grids, f, l - 1, pi0, pj0, pw, ph);
+            next[f as usize] = Some(refine(g, &parent, f, l, r.i0, r.j0, w, h));
+        }
+        grids = next;
+    }
+    gather(&grids, face, level, i0, j0, w, h)
+}
+
+/// Level-0 values of a rectangle inside one face.
+fn root(g: &Global, face: u8, r: Rect) -> Grid {
+    let (w, h) = ((r.i1 - r.i0 + 1) as usize, (r.j1 - r.j0 + 1) as usize);
+    let mut elev = Vec::with_capacity(w * h);
+    let mut rough = Vec::with_capacity(w * h);
+    for j in r.j0..=r.j1 {
+        for i in r.i0..=r.i1 {
+            let k = cube::index(cube::Cell { face, level: 0, i: i as u32, j: j as u32 });
             elev.push(g.elevation[k]);
             rough.push(g.roughness[k]);
         }
     }
-    Grid { face, level: 0, i0, j0, w, h, elev, rough }
+    Grid { face, level: 0, i0: r.i0, j0: r.j0, w, h, elev, rough }
 }
 
-/// The window [i0, i0+w) x [j0, j0+h) of `face` at `level`. Windows at level 1 and finer must lie
-/// inside the face (the site is chosen away from face edges); level 0 may cross them.
-pub fn window(g: &Global, face: u8, level: u8, i0: i64, j0: i64, w: usize, h: usize) -> Grid {
-    if level == 0 {
-        return root(g, face, i0, j0, w, h);
-    }
-    let n = cells_per_edge(level) as i64;
-    assert!(i0 >= 0 && j0 >= 0 && i0 + w as i64 <= n && j0 + h as i64 <= n, "window crosses a face edge");
-    // Parent cells needed: every parent of a child, plus two rings: one for the subdivision
-    // stencil and one more for the slope at the neighbouring parents (gullies).
-    let (pi0, pj0) = ((i0 >> 1) - 2, (j0 >> 1) - 2);
-    let (pi1, pj1) = (((i0 + w as i64 - 1) >> 1) + 2, ((j0 + h as i64 - 1) >> 1) + 2);
-    let pw = (pi1 - pi0 + 1) as usize;
-    let ph = (pj1 - pj0 + 1) as usize;
-    let parent = if level == 1 {
-        root(g, face, pi0, pj0, pw, ph)
-    } else {
-        let pn = cells_per_edge(level - 1) as i64;
-        // Clamp the parent window to the face; the stencil clamps at face edges too.
-        let (ci0, cj0) = (pi0.max(0), pj0.max(0));
-        let (ci1, cj1) = (pi1.min(pn - 1), pj1.min(pn - 1));
-        window(g, face, level - 1, ci0, cj0, (ci1 - ci0 + 1) as usize, (cj1 - cj0 + 1) as usize)
-    };
+/// One level of refinement for a rectangle inside one face, from its parent cells in the same
+/// face frame (`parent` covers `parent_span`, unfolded across face edges where it crosses them).
+#[allow(clippy::too_many_arguments)]
+fn refine(g: &Global, parent: &Grid, face: u8, level: u8, i0: i64, j0: i64, w: usize, h: usize) -> Grid {
     let amp = amplitude(level);
     let seed = g.seed;
     let p = |i: i64, j: i64| {
@@ -227,6 +291,109 @@ mod tests {
             for i in 4010..4024 {
                 assert_eq!(a.at(i, j).0.to_bits(), b.at(i, j).0.to_bits());
             }
+        }
+    }
+
+    /// (face, start i, start j, step along the edge, step out of the face).
+    type Edge = (u8, i64, i64, (i64, i64), (i64, i64));
+
+    /// Every face edge, from each side.
+    fn edges(level: u8, len: i64) -> Vec<Edge> {
+        let n = cube::cells_per_edge(level) as i64;
+        let m = n / 2 - len / 2;
+        let mut v = Vec::new();
+        for f in 0..6u8 {
+            v.push((f, n - 1, m, (0, 1), (1, 0)));
+            v.push((f, 0, m, (0, 1), (-1, 0)));
+            v.push((f, m, n - 1, (1, 0), (0, 1)));
+            v.push((f, m, 0, (1, 0), (0, -1)));
+        }
+        v
+    }
+
+    // M1 done-when: "Tiles work everywhere, including across the edges of the cube faces."
+    #[test]
+    fn a_cell_is_the_same_from_either_side_of_a_face_edge() {
+        let g = Global::generate(3);
+        for level in [1u8, 7, 15] {
+            let n = cube::cells_per_edge(level) as i64;
+            for f in 0..6u8 {
+                // A window over the +u edge (and the corner at the far end), seen from this face.
+                let a = window(&g, f, level, n - 4, n - 6, 8, 10);
+                for j in n - 6..n + 4 {
+                    for i in n - 4..n + 4 {
+                        let c = cube::wrap(f, level, i, j);
+                        let b = window(&g, c.face, level, c.i as i64 - 1, c.j as i64 - 1, 3, 3);
+                        assert_eq!(a.at(i, j).0.to_bits(), b.at(c.i as i64, c.j as i64).0.to_bits(), "{f} {i} {j}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn children_average_to_their_parent_at_edges_and_corners() {
+        let g = Global::generate(5);
+        for level in [1u8, 9, 16] {
+            let n = cube::cells_per_edge(level) as i64;
+            for f in 0..6u8 {
+                for (ci, cj) in [(0, 0), (n - 3, 0), (0, n - 3), (n - 3, n - 3)] {
+                    let parent = window(&g, f, level, ci, cj, 3, 3);
+                    let child = window(&g, f, level + 1, 2 * ci, 2 * cj, 6, 6);
+                    for j in cj..cj + 3 {
+                        for i in ci..ci + 3 {
+                            let m = (child.at(2 * i, 2 * j).0
+                                + child.at(2 * i + 1, 2 * j).0
+                                + child.at(2 * i, 2 * j + 1).0
+                                + child.at(2 * i + 1, 2 * j + 1).0)
+                                * 0.25;
+                            let p = parent.at(i, j).0;
+                            assert!((m - p).abs() <= 1e-9 * p.abs().max(1.0), "{f} {level} {i} {j}: {m} vs {p}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn face_edges_leave_no_step() {
+        // The height step across a face edge against the step across the face's centre line.
+        // Both are block boundaries at every level (power-of-two lines), which step more than
+        // other lines anywhere in the cascade, so the centre line is the fair control. Each step
+        // is taken relative to the steps over the eight lines around it, since cells near an edge
+        // are smaller than at the centre. A seam would show as a larger relative step at the edge.
+        let g = Global::generate(7);
+        let len = 128i64;
+        for level in [3u8, 6, 12, 18] {
+            let n = cube::cells_per_edge(level) as i64;
+            let relative = |si: i64, f: u8, ai: (i64, i64), oi: (i64, i64), sj: i64| {
+                let (mut at, mut around) = (0.0, 0.0);
+                let pts: Vec<(i64, i64)> = (0..len)
+                    .flat_map(|k| (-4..6).map(move |d| (si + ai.0 * k + oi.0 * d, sj + ai.1 * k + oi.1 * d)))
+                    .collect();
+                let (i0, i1) = (pts.iter().map(|p| p.0).min().unwrap(), pts.iter().map(|p| p.0).max().unwrap());
+                let (j0, j1) = (pts.iter().map(|p| p.1).min().unwrap(), pts.iter().map(|p| p.1).max().unwrap());
+                let win = window(&g, f, level, i0, j0, (i1 - i0 + 1) as usize, (j1 - j0 + 1) as usize);
+                for k in 0..len {
+                    let e = |d: i64| win.at(si + ai.0 * k + oi.0 * d, sj + ai.1 * k + oi.1 * d).0;
+                    for d in -4..5 {
+                        let step = (e(d + 1) - e(d)).abs();
+                        if d == 0 { at += step } else { around += step / 8.0 }
+                    }
+                }
+                at / around
+            };
+            let (mut edge, mut centre) = (0.0, 0.0);
+            for (f, si, sj, a, o) in edges(level, len) {
+                edge += relative(si, f, a, o, sj);
+                // The centre line parallel to this edge, stepping the same way.
+                let (ci, cj) = if a.0 == 0 { (n / 2 - 1, sj) } else { (si, n / 2 - 1) };
+                let (ci, cj) = if o.0 < 0 || o.1 < 0 { (ci + o.0.abs(), cj + o.1.abs()) } else { (ci, cj) };
+                centre += relative(ci, f, a, o, cj);
+            }
+            let ratio = edge / centre;
+            assert!((0.8..1.25).contains(&ratio), "level {level}: edge/centre relative step {ratio}");
         }
     }
 

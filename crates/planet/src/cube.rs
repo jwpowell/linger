@@ -84,21 +84,48 @@ pub fn cell_of(d: [f64; 3], level: u8) -> Cell {
     Cell { face, level, i: idx(u), j: idx(v) }
 }
 
+/// The cell named by lattice coordinates (i, j) of `face` at `level`, which may lie past the
+/// face's edges (by less than a face). The lattices of two faces meet one to one along their
+/// shared edge (the gnomonic edge maps linearly), so the lattice unfolds across an edge exactly,
+/// in integers. Past a corner, where the unfolded lattice has no unique cell (three faces meet),
+/// the edge with the larger overshoot is crossed first, u on a tie: a fixed rule, so every
+/// window asks for the same cell (I1).
+pub fn wrap(face: u8, level: u8, i: i64, j: i64) -> Cell {
+    let n = cells_per_edge(level) as i64;
+    let over = |x: i64| if x < 0 { -x } else { (x - n + 1).max(0) };
+    let (oi, oj) = (over(i), over(j));
+    if oi == 0 && oj == 0 {
+        return Cell { face, level, i: i as u32, j: j as u32 };
+    }
+    assert!(oi <= n && oj <= n, "lattice point more than a face past the edge");
+    let [nf, a, b] = FACES[face as usize];
+    // Cross the u edge (along = j) or the v edge (along = i).
+    let (axis, along_axis, x, along) = if oi >= oj { (a, b, i, j) } else { (b, a, j, i) };
+    let out = if x < 0 { neg(axis) } else { axis };
+    let depth = over(x); // 1 for the first cell past the edge
+    let f2 = FACES.iter().position(|f| f[0] == out).expect("cube face") as u8;
+    let [_, a2, b2] = FACES[f2 as usize];
+    // On the new face, our normal points to the shared edge and our along axis runs along it.
+    let edge_side = |ax: [f64; 3]| dot(nf, ax);
+    let dir_along = |ax: [f64; 3]| dot(along_axis, ax);
+    let into = |side: f64| if side > 0.0 { n - depth } else { depth - 1 };
+    let map_along = |s: f64| if s > 0.0 { along } else { n - 1 - along };
+    let (i2, j2) = if edge_side(a2) != 0.0 {
+        (into(edge_side(a2)), map_along(dir_along(b2)))
+    } else {
+        (map_along(dir_along(a2)), into(edge_side(b2)))
+    };
+    wrap(f2, level, i2, j2)
+}
+
+fn neg(v: [f64; 3]) -> [f64; 3] {
+    [-v[0], -v[1], -v[2]]
+}
+
 /// The four edge neighbours (+u, -u, +v, -v), crossing face edges where needed.
 pub fn neighbours4(c: Cell) -> [Cell; 4] {
-    let n = cells_per_edge(c.level) as i64;
-    let step = |di: i64, dj: i64| {
-        let (i, j) = (c.i as i64 + di, c.j as i64 + dj);
-        if (0..n).contains(&i) && (0..n).contains(&j) {
-            Cell { face: c.face, level: c.level, i: i as u32, j: j as u32 }
-        } else {
-            // Extend the face plane one cell past its edge and find where that lands.
-            let u = -1.0 + (i as f64 + 0.5) * 2.0 / n as f64;
-            let v = -1.0 + (j as f64 + 0.5) * 2.0 / n as f64;
-            cell_of(dir_of(c.face, u, v), c.level)
-        }
-    };
-    [step(1, 0), step(-1, 0), step(0, 1), step(0, -1)]
+    let (i, j) = (c.i as i64, c.j as i64);
+    [(1, 0), (-1, 0), (0, 1), (0, -1)].map(|(di, dj)| wrap(c.face, c.level, i + di, j + dj))
 }
 
 /// Dense index of a cell at one level: face-major, then row, then column.
@@ -141,6 +168,54 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn wrap_matches_the_sphere_across_every_edge() {
+        // One cell past an edge, the unfolded lattice and the extended face plane agree.
+        for level in [0u8, 4, 12] {
+            let n = cells_per_edge(level) as i64;
+            for face in 0..6u8 {
+                for m in [1, n / 3, n - 2] {
+                    for (i, j) in [(-1, m), (n, m), (m, -1), (m, n)] {
+                        let h = 2.0 / n as f64;
+                        let (u, v) = (-1.0 + (i as f64 + 0.5) * h, -1.0 + (j as f64 + 0.5) * h);
+                        assert_eq!(wrap(face, level, i, j), cell_of(dir_of(face, u, v), level), "{face} {i} {j}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn wrap_steps_back_the_way_it_came() {
+        // Step k cells past an edge, then k cells back along the unfolded lattice: the start cell.
+        let level = 5;
+        let n = cells_per_edge(level) as i64;
+        for face in 0..6u8 {
+            for (i, j, di, dj) in [(n - 1, 7, 1, 0), (0, 9, -1, 0), (11, n - 1, 0, 1), (13, 0, 0, -1)] {
+                for k in 1..4 {
+                    let c = wrap(face, level, i + k * di, j + k * dj);
+                    // Walk back from c toward face: the neighbour that reduces distance to start.
+                    let mut cur = c;
+                    for _ in 0..k {
+                        let start = Cell { face, level, i: i as u32, j: j as u32 };
+                        let d0 = dist(cur.dir(), start.dir());
+                        cur = *neighbours4(cur)
+                            .iter()
+                            .min_by(|x, y| dist(x.dir(), start.dir()).total_cmp(&dist(y.dir(), start.dir())))
+                            .unwrap();
+                        assert!(dist(cur.dir(), start.dir()) < d0);
+                    }
+                    assert_eq!(cur, Cell { face, level, i: i as u32, j: j as u32 });
+                }
+            }
+        }
+    }
+
+    fn dist(a: [f64; 3], b: [f64; 3]) -> f64 {
+        let d = crate::det::sub(a, b);
+        dot(d, d)
     }
 
     #[test]
