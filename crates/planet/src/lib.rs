@@ -188,6 +188,9 @@ impl Planet {
             }
         }
         m.insert("micro_45cm".into(), h.hex());
+        // Map tiles on every face and edge from planet scale to the finest level (M1).
+        let tiles = tile::sample_set(self.seed).into_iter().map(|id| (id, tile::digest(&self.global, id))).collect();
+        m.insert("tiles".into(), tile::set_digest(&tiles));
         m
     }
 }

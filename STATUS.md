@@ -4,25 +4,19 @@ Updated 2026-12-13.
 
 ## Now
 
-Updated 2026-12-14. Milestone M1 (map), branch `claude/rivers` (on main). Met so far: tiles across cube face edges,
-tiles on demand with no holes, every layer averages to its parent, and now rivers keep their course at every level.
+Updated 2026-12-14. Milestone M1 (map), branch `claude/determinism` (on `claude/rivers`, both unmerged). Met:
+face-edge tiles, tiles on demand with no holes, layers average to parents, rivers keep course (decision 0023).
 
-- Met 2026-12-14: "A river traced at planet scale is the same river at 10 m: same course, same direction, never
-  uphill." Decision 0023, test `river::tests::a_river_is_the_same_river_at_every_level` (longest river of seed 2,
-  244 level-0 cells, crossing a face edge): whole river at levels 1 to 4, 12 / 4 / 2 level-0 cells at levels 7 /
-  10 / 13. Report (release, seeds 1 and 2): same course at levels 1, 4, 7, 10 (whole river, 870,041 steps at 76 m),
-  13 and 16 (three level-0 cells, 1.6 M steps at 1.2 m); smallest fall 31 mm at level 1, 4e-9 m at level 10, 1e-10 m
-  at 16. map_check.sh still passes: flight max 38 ms, jumps max 78 ms, no holes, regeneration 169 ms.
-  Generator version 12 (level-0 cells now strictly above the cell they drain to).
-- Map: L cycles to a rivers layer (`map.layer name=rivers`), lines at bankfull width 4 sqrt(Q) m, at least a pixel.
-- Seen on the map, for "looks like a map of a real place": level-0 courses make square 78 km detours (4-neighbour
-  lattice); rivers cut no visible valley on flat land; block-edge grid lines at 50 km, 1 km, 10 m; plate boundaries
-  as long straight coasts. No catchments layer yet.
-- Rainfall has no fine structure yet; it should come from refined relief.
+- Met on x86-64 only, 2026-12-14: "The same seed gives the same planet bit for bit on two machines, whatever order
+  tiles were asked for." `tiles` digest in pinned.rs (390 map tiles a seed, every layer, all faces, edges and
+  corners, levels 0 to 21) matches in debug, release, native-CPU and musl builds; tile_order.rs builds them in id
+  order, reversed with another planet interleaved, on 8 threads shuffled, finest first: identical (catches 1e-9 m
+  in one cell). Still open: aarch64. No emulator here (qemu-user-static is a system package); the manual CI job runs it.
+- Seen on the map, for "looks like a map of a real place": square 78 km river detours, no river valleys on flat
+  land, block-edge grid lines at 50 km, 1 km, 10 m, plate boundaries as long straight coasts. No catchments layer.
 - Open, before M2: the game fails the budget suite (B1) on main: 25 to 48 fps, GPU p99 23 to 24 ms.
-- Next: "Regenerating ... / The same seed gives the same planet bit for bit on two machines, whatever order tiles
-  were asked for" is the next untested line; then the "looks like a real place" work above (river valleys and
-  courses first, since they are now visible).
+- Next: "Mountain fronts are as steep as real ones (50 to 70% slopes ...)" and the "looks like a real place" work
+  above, river courses and valleys first.
 
 ## Before the replan (history)
 
