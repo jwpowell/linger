@@ -12,6 +12,7 @@ pub mod det;
 pub mod global;
 pub mod micro;
 pub mod site;
+pub mod tile;
 pub mod wash;
 
 use std::collections::BTreeMap;

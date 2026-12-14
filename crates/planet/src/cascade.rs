@@ -250,6 +250,23 @@ fn refine(g: &Global, parent: &Grid, face: u8, level: u8, i0: i64, j0: i64, w: u
         let v = ((1.0 - re / m) * 0.5).max(0.0).sqrt();
         amp_sum * m * v
     };
+    // Valley depths over the rectangle grown to whole 2x2 blocks, each computed once: a child's
+    // value and its block mean read the same table, so the bits match computing them in place.
+    let (gi0, gj0) = (i0 & !1, j0 & !1);
+    let gw = (((i0 + w as i64 - 1) | 1) - gi0 + 1) as usize;
+    let gh = (((j0 + h as i64 - 1) | 1) - gj0 + 1) as usize;
+    let gtab: Vec<f64> = if gullies {
+        let mut t = Vec::with_capacity(gw * gh);
+        for cj in gj0..gj0 + gh as i64 {
+            for ci in gi0..gi0 + gw as i64 {
+                t.push(gully(ci, cj));
+            }
+        }
+        t
+    } else {
+        Vec::new()
+    };
+    let gully_at = |ci: i64, cj: i64| gtab[(cj - gj0) as usize * gw + (ci - gi0) as usize];
     let mut elev = Vec::with_capacity(w * h);
     let mut rough = Vec::with_capacity(w * h);
     for cj in j0..j0 + h as i64 {
@@ -268,8 +285,8 @@ fn refine(g: &Global, parent: &Grid, face: u8, level: u8, i0: i64, j0: i64, w: u
             let (_, pr) = p(ci >> 1, cj >> 1);
             let mut e = s + (pe - sub_mean) + amp * pr * (noise(T_DETAIL, ci, cj) - noise_mean);
             if gullies {
-                let gully_mean = sibs.iter().map(|&(x, y)| gully(x, y)).sum::<f64>() * 0.25;
-                e += gully(ci, cj) - gully_mean;
+                let gully_mean = sibs.iter().map(|&(x, y)| gully_at(x, y)).sum::<f64>() * 0.25;
+                e += gully_at(ci, cj) - gully_mean;
             }
             elev.push(e);
             rough.push(r);
