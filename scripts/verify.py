@@ -165,7 +165,7 @@ def main():
     try:
         L = Link(ADDR)
         time.sleep(3)
-        spawn = L.call("camera.get")["pos"]
+        start = L.call("camera.get")["pos"]
         lamp = None
         for tname, hour in TIMES:
             L.call("env.time", hour=hour)
@@ -173,7 +173,7 @@ def main():
                 # The carried lamp, so night has a source to audit.
                 lamp = L.call("player.lamp", on=True)
             for vname, (dx, dz), yaw, pitch in VIEWS:
-                L.call("camera.set", pos=[spawn[0] + dx, spawn[1], spawn[2] + dz], yaw_deg=yaw, pitch_deg=pitch)
+                L.call("camera.set", pos=[start[0] + dx, start[1], start[2] + dz], yaw_deg=yaw, pitch_deg=pitch)
                 # Adapt the eye to this view so readings don't depend on the previous one.
                 L.call("eye.settle")
                 time.sleep(0.5)
