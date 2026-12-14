@@ -1,13 +1,17 @@
 # Linger
 
-A game about being in a natural place. It renders the few metres around the player as close to real as possible
-and pays for it with restrictions: walking speed, small hand tools, physics and light never faked. Claude owns
-the repo and its technical decisions; Jeremy owns the product.
+A procedurally generated, true-size planet to explore. The promise: the ground you land on is the ground you saw
+from orbit, because every level of detail refines the one above and never contradicts it. Claude owns the repo and
+its technical decisions; Jeremy owns the product.
 
-Source of truth, in Claude Docs (read with the Claude Docs connector before a milestone): requirements
-https://claude.ai/artifact/2wcJNGpbso4AMwTprxDFTX, architecture spec https://claude.ai/artifact/D5XpkSDsur1qkQYHbLsfzh,
-POC plan with playtest gates PG1 to PG3 https://claude.ai/artifact/HcX9zwPHxHaejQpXaaggxe. `STATUS.md` says where
-the work stands; `docs/decisions/` records each technical choice and why.
+Source of truth: `docs/Linger.md` (promise, goals, non-goals, milestones M1 map, M2 descent, M3 stand there). Read
+it before a milestone. It replaced the earlier Claude Docs on 2026-12-13; those remain only as background for the
+rule ids below: requirements https://claude.ai/artifact/2wcJNGpbso4AMwTprxDFTX, architecture spec
+https://claude.ai/artifact/D5XpkSDsur1qkQYHbLsfzh. `STATUS.md` says where the work stands; `docs/decisions/`
+records each technical choice and why.
+
+The player never sees labels, tints or readouts explaining the land; generator data views are development tools.
+Digging and stone lifting are shelved (no player shaping of the world beyond footprints).
 
 ## Commands
 
@@ -59,6 +63,20 @@ Cite the id in a code comment where a rule shapes the code.
   line says why. Long commands and waits run in the background (a hook enforces it). Checkpoints never stop work.
 - Prove a milestone with its done-when line turned into a test or check; record numbers in STATUS.md. Never weaken
   or delete a test to make it pass. Write a decision record when choosing between real alternatives.
-- Update STATUS.md at the end of each session. Ask Jeremy before sudo or system packages.
+- At the start of every session read `docs/Linger.md` and `STATUS.md` before anything else. On a bare "continue",
+  state the done-when line being picked up and a five-line plan, then work. If STATUS.md does not say what is next,
+  say so; don't guess.
+- Update STATUS.md at the end of each session and whenever the work changes line. Its Now section (ten lines at most)
+  always names the current milestone, the done-when line in progress and the next step, so Jeremy never has to.
+- Ask Jeremy before sudo or system packages.
 - Subagent models: Fable for architecture, Opus for principal development, Sonnet for well-scoped tasks.
+- Staying on course (the full reasoning is in `docs/JEREMY.md`; these are Claude's half of it):
+  - Before starting a piece of work, name the `docs/Linger.md` done-when line it serves. If none, don't start; say so.
+  - Open a milestone or large piece with a five-line plan whose first visible result comes early, not at the end.
+  - Reports are three lines: the done-when line, what Jeremy can now see or run, what failed twice. Say "exists and
+    passes its own test" when that is all "done" means.
+  - After two tries at the same problem without a gain, stop and say what is actually wrong instead of a third try.
+  - Ideas outside the current milestone go under Later in `docs/Linger.md`, not into the work.
+  - If Jeremy changes direction in chat, ask once whether it goes into `docs/Linger.md` or under Later, then follow it.
+  - If Jeremy says it looks wrong while the measures pass, the measure is wrong: fix the test before polishing.
 - IMPORTANT: never use or copy code from ~/projects/place. Linger restarted from scratch on purpose.

@@ -4,13 +4,18 @@ Updated 2026-12-13.
 
 ## Now
 
-PG2 played 2026-12-13 (playtest-4). Touching the place works (rendering, water reworking sand, a flooded footprint
-praised). Jeremy's direction: PG3 walking and streaming waits until the 10 m radius is truly believable. Order: PG2
-bugs (seam grid on water, blue streaks in the rain haze, footprints appearing late), colour passes as needed, then
-(1) the desert floor: organic mix of rocks, pebbles, sand and dirt instead of uniform pavement, believable transitions
-to wash sand and gully edges; (2) flora: believable scrub, the way toward many moving leaves shadowing each other;
-(3) rain. Then richer water dynamics, a moonlit night, a moonless night with the Milky Way. Stone controls later.
+Replanned 2026-12-13 (branch `replan`, uncommitted): `docs/Linger.md` is the source of truth. Promise: the ground you
+land on is the ground you saw from orbit. Milestones M1 map, M2 descent, M3 stand there.
 
+- Milestone: M1 (map). Nothing built for it yet.
+- Done-when line in progress: none started.
+- Next: "Tiles work everywhere, including across the edges of the cube faces." Today `cascade::window` asserts that
+  windows at level 1 and finer lie inside one face, and its parent stencil clamps at face edges.
+- After that: any tile on demand with a cache (the 100 ms line), then the map view itself, so there is something
+  to look at before the mid-scale process work (78 km to 600 m) begins.
+- Shelved by the replan: digging, stone lifting, the PG1 to PG3 plan.
+
+## Before the replan (history)
 
 The tooling for PG1 (T1 to T4) is done and verified. F2 (verification harness), W1 (generator slice), the sky part of W5, R1 (eye model and lantern) and a first W2 (wash dressing) are done too. G4 (wind, sway, blowing sand) has a first slice, and A1 (sound) is done. R2 has its first slice: one bounce of indirect light, temporal accumulation with jitter, and 1 cm ground tiles around the player. Shimmer is now far under threshold and gated.
 Next: a blind test scored on near-field ground crops with the whole-frame score next to it, then the PG1 entry checks. Deferred with Jeremy's agreement: shadow grain at late dusk (0.031 to 0.047 at 19:18 against 0.02; noon passes), to be closed with a wider shade filter pass. Plant shape is not a PG1 priority (Jeremy).
