@@ -4,31 +4,25 @@ Updated 2026-12-13.
 
 ## Now
 
-Updated 2026-12-14. Milestone M1 (map), branch `claude/layers` (on `claude/any-tile`). Met so far: tiles across
-cube face edges (2026-12-13), tiles on demand with no holes, every layer averages to its parent (2026-12-14).
+Updated 2026-12-14. Milestone M1 (map), branch `claude/rivers` (on main). Met so far: tiles across cube face edges,
+tiles on demand with no holes, every layer averages to its parent, and now rivers keep their course at every level.
 
-- Met 2026-12-14: "A tile is on screen within 100 ms of being asked for, and the view never shows a hole ...
-  Regenerating the planet takes under 5 s." `linger --map` (decision 0021); `scripts/map_check.sh` at 2560x1440:
-  flight from planet to 10 m in 20 s, 8,293 tiles, max 30 ms (p95 26); 28 jumps to unseen places, 2,000 km to
-  10 m, 5,050 tiles, max 91 ms (p95 75); no frame with a hole; regeneration at a 10 m view 165 ms.
-- Seen on the map: block edges on power-of-two lattice lines draw a rectilinear grid at 50 km, 1 km and 10 m; plate
-  boundaries are long straight coasts. Both are generator work for "looks like a map of a real place".
-- Not yet driven with real mouse input (no input tool installed); keys and link methods tested.
-- Met 2026-12-14: "Any layer at any level, averaged up one level, equals its parent (elevation exactly; other
-  layers within a stated tolerance)." Decision 0022, test `cascade::layer_tests`: levels 1 to 21 on coasts, plate
-  and biome edges, face edges and corners. Elevation, uplift, sea-level temperature, rainfall: worst 4.3e-14
-  relative (rounding). Surface temperature (lapse rate on refined relief): worst 1.5 °C at level 1, under 0.15 °C
-  from level 7. Plate is its children's plurality in 99.7% of mixed blocks; biome 92 to 99% at levels 1 to 6, 98
-  to 100% finer. Tile builds got faster (1.0 ms at levels 1 to 6, was 1.2). Generator version 11.
-- Map layers: L / Shift+L cycles relief, plates, uplift, temperature, rainfall, biomes; `map.layer` on the link.
-  map_check.sh still passes: flight max 35 ms, jumps max 84 ms, no holes, regeneration 174 ms.
-- Rainfall has no fine structure yet (no invented noise: it speckled); it should come from refined relief.
-- Open, before M2 (60 fps for the whole descent): the game fails the budget suite (B1) on main and on this branch
-  alike: 25 to 48 fps, GPU p99 23 to 24 ms, against 60 fps and 14 ms at the last pass (1ea9aa8, 2026-12-13). The
-  near-field work merged since (water, stones, rain, shrubs) went in while verify.py crashed before any suite
-  (fixed ab7f143). Merged to main on Jeremy's OK with this failure known.
-- Next: "A river traced at planet scale is the same river at 10 m: same course, same direction, never uphill."
-  That brings the rivers and catchments layer.
+- Met 2026-12-14: "A river traced at planet scale is the same river at 10 m: same course, same direction, never
+  uphill." Decision 0023, test `river::tests::a_river_is_the_same_river_at_every_level` (longest river of seed 2,
+  244 level-0 cells, crossing a face edge): whole river at levels 1 to 4, 12 / 4 / 2 level-0 cells at levels 7 /
+  10 / 13. Report (release, seeds 1 and 2): same course at levels 1, 4, 7, 10 (whole river, 870,041 steps at 76 m),
+  13 and 16 (three level-0 cells, 1.6 M steps at 1.2 m); smallest fall 31 mm at level 1, 4e-9 m at level 10, 1e-10 m
+  at 16. map_check.sh still passes: flight max 38 ms, jumps max 78 ms, no holes, regeneration 169 ms.
+  Generator version 12 (level-0 cells now strictly above the cell they drain to).
+- Map: L cycles to a rivers layer (`map.layer name=rivers`), lines at bankfull width 4 sqrt(Q) m, at least a pixel.
+- Seen on the map, for "looks like a map of a real place": level-0 courses make square 78 km detours (4-neighbour
+  lattice); rivers cut no visible valley on flat land; block-edge grid lines at 50 km, 1 km, 10 m; plate boundaries
+  as long straight coasts. No catchments layer yet.
+- Rainfall has no fine structure yet; it should come from refined relief.
+- Open, before M2: the game fails the budget suite (B1) on main: 25 to 48 fps, GPU p99 23 to 24 ms.
+- Next: "Regenerating ... / The same seed gives the same planet bit for bit on two machines, whatever order tiles
+  were asked for" is the next untested line; then the "looks like a real place" work above (river valleys and
+  courses first, since they are now visible).
 
 ## Before the replan (history)
 

@@ -53,8 +53,9 @@ layout(std430, binding = 3) readonly buffer Slots {
     SlotInfo info[];
 } S;
 
-// Per sample: x = half uplift (m) | half temperature (°C) << 16; y = half rainfall (mm/yr) | plate << 16 |
-// biome << 24 (crates/engine/src/map/mod.rs, Tiles::upload).
+// Per sample: x = half uplift (m) | half temperature (°C) << 16; y = half rainfall (mm/yr) | plate (5 bits)
+// << 16 | biome (4) << 21 | river (1) << 25 | river out direction (2) << 26 | discharge class (4) << 28
+// (crates/engine/src/map/mod.rs, Packed::new).
 layout(std430, binding = 5) readonly buffer Layers {
     uvec2 v[];
 } L;
@@ -217,13 +218,13 @@ void main() {
     // Classes are not interpolated: the nearest sample, and whether a neighbour differs (a boundary).
     ivec2 ni = ivec2(floor(lp + 0.5));
     uvec2 near = layer_texel(sl, ni.x, ni.y);
-    uint plate = (near.y >> 16) & 255u, biome = near.y >> 24;
+    uint plate = (near.y >> 16) & 31u, biome = (near.y >> 21) & 15u;
     bool edge = false;
     if (P.layer == 1) {
         const ivec2 O[4] = ivec2[](ivec2(-1, 0), ivec2(1, 0), ivec2(0, -1), ivec2(0, 1));
         for (int k = 0; k < 4; k++) {
             ivec2 o = O[k];
-            if (((layer_texel(sl, ni.x + o.x, ni.y + o.y).y >> 16) & 255u) != plate) edge = true;
+            if (((layer_texel(sl, ni.x + o.x, ni.y + o.y).y >> 16) & 31u) != plate) edge = true;
         }
     }
     vec2 g = mix(mix(gc[0], gc[1], t.x), mix(gc[2], gc[3], t.x), t.y);
@@ -254,11 +255,39 @@ void main() {
     } else if (P.layer == 5) {
         c = BIOME[min(biome, 10u)];
     }
+    // Rivers: a line from each river cell's centre to the centre it flows into, wider with
+    // discharge. Cells past the face edge are skipped (their directions are in the other face's frame).
+    float river = 0.0;
+    if (P.layer == 6) {
+        c = mix(vec3(0.55), tint(e), 0.35);
+        const ivec2 STEP[4] = ivec2[](ivec2(1, 0), ivec2(-1, 0), ivec2(0, 1), ivec2(0, -1));
+        int n = int(128u << uint(level));
+        float px_per_cell = float(double(si.cell_m) / foot);
+        for (int dy = -1; dy <= 1; dy++) {
+            for (int dx = -1; dx <= 1; dx++) {
+                ivec2 k = ni + ivec2(dx, dy);
+                ivec2 gc = ivec2(int(tx * TILE), int(ty * TILE)) + k - int(BORDER);
+                if (gc.x < 0 || gc.y < 0 || gc.x >= n || gc.y >= n) continue;
+                uint f = layer_texel(sl, k.x, k.y).y >> 25;
+                if ((f & 1u) == 0u) continue;
+                vec2 a = vec2(k), b = a + vec2(STEP[(f >> 1) & 3u]);
+                vec2 ab = b - a;
+                float tt = clamp(dot(lp - a, ab) / dot(ab, ab), 0.0, 1.0);
+                float dpx = length(lp - (a + ab * tt)) * px_per_cell;
+                // Bankfull width about 4 sqrt(Q) m (Leopold and Maddock 1953), Q from the class:
+                // 2.5e10 m³/yr (790 m³/s) doubled per class. Never under a pixel.
+                float q = 790.0 * exp2(float(f >> 3));
+                float wpx = max(4.0 * sqrt(q) / float(double(si.cell_m) / px_per_cell), 0.75 + 0.25 * float(f >> 3)) * 0.5;
+                river = max(river, clamp(wpx - dpx + 0.5, 0.0, 1.0));
+            }
+        }
+    }
     if (P.layer != 0 && P.layer != 1 && e < 0.0) c *= 0.6;
     if (e >= 0.0) {
         c *= mix(0.35, 1.0, clamp(shade, 0.0, 1.6) / 1.6) * 1.25;
     } else {
         c *= mix(0.8, 1.0, clamp(shade, 0.0, 1.6) / 1.6) * 1.05;
     }
+    c = mix(c, vec3(0.03, 0.18, 0.60), river);
     imageStore(out_img, ivec2(px), vec4(srgb(clamp(c, 0.0, 1.0)), 1));
 }

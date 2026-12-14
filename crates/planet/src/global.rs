@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::cube::{self, BASE, Cell};
 use crate::det::{self, cross, dot, norm, scale, sub};
+use crate::river;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Biome {
@@ -44,6 +45,8 @@ pub struct Global {
     pub flow_to: Vec<u32>,
     /// Upstream catchment discharge proxy: sum of precipitation x area (m³/yr).
     pub discharge: Vec<f64>,
+    /// River flags (`river::RIVER`, the direction out, directions in), 0 off the rivers.
+    pub river: Vec<u8>,
     /// Local relief proxy for the refinement cascade (m): how rough terrain under this cell is.
     pub roughness: Vec<f64>,
     pub biome: Vec<Biome>,
@@ -269,6 +272,33 @@ impl Global {
             (flow_to, order) = Self::drain(&elevation, &nbr);
             discharge = Self::accumulate(&flow_to, &order, &precipitation, cell_area);
         }
+        // Water runs downhill: every land cell stands above the one it drains to (the priority
+        // flood routed over filled pits; raise them to their spill). Outlets first, so each cell
+        // is set against an already-final downstream cell. Rivers refine this strict fall (0023).
+        for &c in &order {
+            let c = c as usize;
+            let t = flow_to[c];
+            if t != u32::MAX && elevation[c] >= 0.0 && elevation[t as usize] >= 0.0 {
+                elevation[c] = elevation[c].max(elevation[t as usize] + 0.5);
+            }
+        }
+        let is_river =
+            |c: usize| elevation[c] >= 0.0 && flow_to[c] != u32::MAX && discharge[c] >= river::RIVER_MIN_DISCHARGE;
+        let river: Vec<u8> = (0..n)
+            .map(|c| {
+                if !is_river(c) {
+                    return 0;
+                }
+                let out = nbr[c].iter().position(|&k| k == flow_to[c]).expect("drains to a neighbour");
+                let mut in_mask = 0u8;
+                for (d, &k) in nbr[c].iter().enumerate() {
+                    if flow_to[k as usize] == c as u32 && is_river(k as usize) {
+                        in_mask |= 1 << d;
+                    }
+                }
+                river::flags(out, in_mask)
+            })
+            .collect();
 
         let temperature_sl: Vec<f64> = (0..n).map(|c| sea_level_temperature(dir[c])).collect();
         let temperature: Vec<f64> = (0..n).map(|c| temperature_at(temperature_sl[c], elevation[c])).collect();
@@ -296,6 +326,7 @@ impl Global {
             precipitation,
             flow_to,
             discharge,
+            river,
             roughness,
             biome,
         }
@@ -376,6 +407,7 @@ impl Global {
             h.f64(self.precipitation[c]);
             h.u64(self.flow_to[c] as u64);
             h.f64(self.discharge[c]);
+            h.u64(self.river[c] as u64);
             h.f64(self.roughness[c]);
             h.u64(self.biome[c] as u64);
         }

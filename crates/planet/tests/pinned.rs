@@ -18,7 +18,7 @@ fn check(seed: u64, expected: &[(&str, &str)]) {
 
 #[test]
 fn generator_version_is_pinned() {
-    assert_eq!(GENERATOR_VERSION, 11);
+    assert_eq!(GENERATOR_VERSION, 12);
 }
 
 #[test]
@@ -27,13 +27,13 @@ fn seed_1_is_pinned() {
         1,
         &[
             ("astronomy", "a4737207ae0ee30e"),
-            ("cascade_level_04", "d028fe5d7e834dcc"),
-            ("cascade_level_08", "f5c52ff01ca298b6"),
-            ("cascade_level_12", "446a6a1d11b673df"),
-            ("cascade_level_16", "8e1f5659faf4eccf"),
-            ("cascade_level_20", "149384492897f59b"),
-            ("generator_version", "11"),
-            ("global", "fa0e463cca6e07f1"),
+            ("cascade_level_04", "c81a851a6ebe2b7c"),
+            ("cascade_level_08", "e17d41ecc000b0b1"),
+            ("cascade_level_12", "cd25ee4a30dc3cca"),
+            ("cascade_level_16", "8108e03733aad4c2"),
+            ("cascade_level_20", "04c543db36193a22"),
+            ("generator_version", "12"),
+            ("global", "e38d96c9bd63d2be"),
             ("micro_45cm", "b1f21f9db971b8f1"),
             ("patch_64m", "c4ecbbbb94e3454a"),
             ("site", "66b9bd9f5c617b81"),
@@ -48,13 +48,13 @@ fn seed_77_is_pinned() {
         77,
         &[
             ("astronomy", "25a3f4a4d19345cc"),
-            ("cascade_level_04", "a99eda5a1371ef43"),
-            ("cascade_level_08", "c892dbb5a8a45477"),
-            ("cascade_level_12", "10b304236242e19d"),
-            ("cascade_level_16", "1d7b6abcfdf68f1a"),
-            ("cascade_level_20", "27526e8372b8bb77"),
-            ("generator_version", "11"),
-            ("global", "f107a42038703a78"),
+            ("cascade_level_04", "0a9b1f037a4563b2"),
+            ("cascade_level_08", "4c1eecf105cacae1"),
+            ("cascade_level_12", "193651e4801cd2d5"),
+            ("cascade_level_16", "57a87d70b07c0662"),
+            ("cascade_level_20", "9400c4154c66f187"),
+            ("generator_version", "12"),
+            ("global", "ca41802a20aec0d5"),
             ("micro_45cm", "c79a07a44d279568"),
             ("patch_64m", "9d5ad183e16f9292"),
             ("site", "4ca2e4fa1f81107e"),
