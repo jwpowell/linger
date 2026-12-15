@@ -45,8 +45,10 @@ pub struct Global {
     pub flow_to: Vec<u32>,
     /// Upstream catchment discharge proxy: sum of precipitation x area (m³/yr).
     pub discharge: Vec<f64>,
-    /// River flags (`river::RIVER`, the direction out, directions in), 0 off the rivers.
+    /// Drainage flags (`river::DRAIN`, `river::RIVER`, the direction out, directions in), 0 at sea.
     pub river: Vec<u8>,
+    /// Channel floor depth below the cell's mean elevation (m), land cells (decision 0025).
+    pub gap: Vec<f64>,
     /// Local relief proxy for the refinement cascade (m): how rough terrain under this cell is.
     pub roughness: Vec<f64>,
     pub biome: Vec<Biome>,
@@ -282,24 +284,43 @@ impl Global {
                 elevation[c] = elevation[c].max(elevation[t as usize] + 0.5);
             }
         }
-        let is_river =
-            |c: usize| elevation[c] >= 0.0 && flow_to[c] != u32::MAX && discharge[c] >= river::RIVER_MIN_DISCHARGE;
+        // Every land cell drains to a neighbour (decision 0025); cells whose catchment passes
+        // RIVER_MIN_DISCHARGE carry a river (0023).
+        let drains = |c: usize| elevation[c] >= 0.0 && flow_to[c] != u32::MAX;
         let river: Vec<u8> = (0..n)
             .map(|c| {
-                if !is_river(c) {
+                if !drains(c) {
                     return 0;
                 }
                 let out = nbr[c].iter().position(|&k| k == flow_to[c]).expect("drains to a neighbour");
                 let mut in_mask = 0u8;
                 for (d, &k) in nbr[c].iter().enumerate() {
-                    if flow_to[k as usize] == c as u32 && is_river(k as usize) {
+                    if flow_to[k as usize] == c as u32 && drains(k as usize) {
                         in_mask |= 1 << d;
                     }
                 }
-                river::flags(out, in_mask)
+                river::flags(out, in_mask, discharge[c] >= river::RIVER_MIN_DISCHARGE)
             })
             .collect();
-
+        // Gap: how far a cell's channel floor lies below its mean elevation. Wanted from the
+        // setting (steep where uplift is young), never growing downstream and never so large that
+        // a floor fails to stand above the floor it drains to. Outlets first, so each cell is set
+        // against an already-final downstream cell (decision 0025).
+        let cell_m = cell_len;
+        let mut gap = vec![0.0; n];
+        for &c in &order {
+            let c = c as usize;
+            if !drains(c) {
+                continue;
+            }
+            let want = river::want_gap(uplift[c], elevation[c], cell_m);
+            let t = flow_to[c] as usize;
+            gap[c] = if drains(t) {
+                want.clamp(gap[t], gap[t] + (elevation[c] - elevation[t]) - 0.25)
+            } else {
+                want.min(elevation[c] + 0.5)
+            };
+        }
         let temperature_sl: Vec<f64> = (0..n).map(|c| sea_level_temperature(dir[c])).collect();
         let temperature: Vec<f64> = (0..n).map(|c| temperature_at(temperature_sl[c], elevation[c])).collect();
         let roughness: Vec<f64> = (0..n)
@@ -327,6 +348,7 @@ impl Global {
             flow_to,
             discharge,
             river,
+            gap,
             roughness,
             biome,
         }
@@ -408,6 +430,7 @@ impl Global {
             h.u64(self.flow_to[c] as u64);
             h.f64(self.discharge[c]);
             h.u64(self.river[c] as u64);
+            h.f64(self.gap[c]);
             h.f64(self.roughness[c]);
             h.u64(self.biome[c] as u64);
         }

@@ -3,6 +3,7 @@
 //!
 //! relief dem              measure .dem-cache (scripts/dem_fetch.py), write docs/references/dem-stats.json
 //! relief gen [seed]       measure generated windows of each kind and print them beside the references
+//! relief img SEED CELL LEVEL OUT.pgm   a 1024 px hillshade around a level-0 cell
 use linger_planet::cube;
 use linger_planet::relief::{self, Stats};
 use linger_planet::{Global, cascade};
@@ -48,14 +49,29 @@ fn dem() {
 
 fn header() {
     println!(
-        "{:12} {:22} {:>5} {:>6} {:>6} {:>6} {:>6} {:>6} {:>6} {:>6} {:>6} {:>6} {:>5} {:>5}",
-        "kind", "region", "dx", "s50", "s90", "s99", ">50%", "fr90", "fr99", "rel50", "rel90", "pits", "θ", "hack"
+        "{:12} {:22} {:>5} {:>6} {:>6} {:>6} {:>6} {:>6} {:>6} {:>6} {:>6} {:>6} {:>5} {:>5} {:>5} {:>5}",
+        "kind",
+        "region",
+        "dx",
+        "s50",
+        "s90",
+        "s99",
+        ">50%",
+        "fr90",
+        "fr99",
+        "rel50",
+        "rel90",
+        "pits",
+        "θ",
+        "hack",
+        "axis",
+        "seam"
     );
 }
 
 fn row(kind: &str, name: &str, s: &Stats) {
     println!(
-        "{:12} {:22} {:5.1} {:6.3} {:6.3} {:6.3} {:6.3} {:6.3} {:6.3} {:6.0} {:6.0} {:6.3} {:5.2} {:5.2}",
+        "{:12} {:22} {:5.1} {:6.3} {:6.3} {:6.3} {:6.3} {:6.3} {:6.3} {:6.0} {:6.0} {:6.3} {:5.2} {:5.2} {:5.2} {:5.2}",
         kind,
         name,
         (s.dx_m * s.dy_m).sqrt(),
@@ -69,7 +85,9 @@ fn row(kind: &str, name: &str, s: &Stats) {
         s.relief5_p90,
         s.pit_share,
         s.concavity,
-        s.hack
+        s.hack,
+        s.axis_bias,
+        s.seam
     );
 }
 
@@ -114,6 +132,33 @@ fn gen_stats(g: &Global, c: usize, level: u8, side: usize) -> Stats {
     relief::measure(&win.elev, side, side, dx, dy)
 }
 
+/// A hillshade of the generated window around level-0 cell `c` (PGM, 8 bit), sun from the
+/// north-west at 45°.
+fn image(g: &Global, c: usize, level: u8, side: usize, path: &str) {
+    let cell = cube::cell_at(0, c);
+    let s = 1i64 << level;
+    let (ci, cj) = (cell.i as i64 * s + s / 2, cell.j as i64 * s + s / 2);
+    let win = cascade::window(g, cell.face, level, ci - side as i64 / 2, cj - side as i64 / 2, side, side);
+    let d = |i: i64, j: i64| cube::Cell { face: cell.face, level, i: i as u32, j: j as u32 }.dir();
+    let dx = linger_planet::det::dot(d(ci, cj), d(ci + 1, cj)).clamp(-1.0, 1.0).acos() * g.radius_m;
+    let mut px = Vec::with_capacity(side * side);
+    for j in 0..side {
+        for i in 0..side {
+            let e = |a: usize, b: usize| win.elev[b.clamp(0, side - 1) * side + a.clamp(0, side - 1)];
+            let gx = (e(i + 1, j) - e(i.saturating_sub(1), j)) / (2.0 * dx);
+            let gy = (e(i, j + 1) - e(i, j.saturating_sub(1))) / (2.0 * dx);
+            let n = [-gx, -gy, 1.0];
+            let l = [-0.5, -0.5, 0.7071];
+            let v = (n[0] * l[0] + n[1] * l[1] + n[2] * l[2]) / (n[0] * n[0] + n[1] * n[1] + 1.0).sqrt();
+            let water = win.elev[j * side + i] < 0.0;
+            px.push(if water { 40 } else { (v.clamp(0.0, 1.0) * 235.0 + 20.0) as u8 });
+        }
+    }
+    let mut out = format!("P5 {side} {side} 255\n").into_bytes();
+    out.extend(px);
+    std::fs::write(path, out).unwrap();
+}
+
 fn generated(seed: u64) {
     let refs: Vec<Entry> =
         std::fs::read_to_string(REF_PATH).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
@@ -145,6 +190,13 @@ fn main() {
         Some("dem") => {
             header();
             dem()
+        }
+        Some("img") => {
+            let seed = args[2].parse().unwrap();
+            let g = Global::generate(seed);
+            let c = args[3].parse().unwrap();
+            let level = args[4].parse().unwrap();
+            image(&g, c, level, 1024, &args[5]);
         }
         Some("gen") => generated(args.get(2).and_then(|s| s.parse().ok()).unwrap_or(1)),
         _ => eprintln!("usage: relief dem | relief gen [seed]"),

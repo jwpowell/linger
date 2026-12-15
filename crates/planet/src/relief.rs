@@ -38,6 +38,13 @@ pub struct Stats {
     pub concavity: f64,
     /// Hack's exponent h: L = c A^h fitted over cells from 0.1 km² up.
     pub hack: f64,
+    /// Share of the steeper half of cells whose downslope direction lies within 10° of a grid
+    /// axis, over the share isotropic ground gives (2/9): about 1 on real ground, above it where
+    /// a lattice shows.
+    pub axis_bias: f64,
+    /// Lattice seams: for block sizes 2 to 64 cells, the mean height step across block
+    /// boundaries over the mean step across other lines; the largest. About 1 on real ground.
+    pub seam: f64,
 }
 
 /// Percentile (0..1) of a slice, by sorting a copy.
@@ -165,6 +172,45 @@ pub fn measure(h: &[f64], w: usize, ht: usize, dx: f64, dy: f64) -> Stats {
     s.slope_p50 = pct(&slope, 0.5);
     s.slope_p90 = pct(&slope, 0.9);
     s.slope_p99 = pct(&slope, 0.99);
+    // Aspect against the grid axes, over the steeper half.
+    let med = pct(&slope, 0.5);
+    let (mut steep, mut on_axis) = (0usize, 0usize);
+    for j in 1..ht - 1 {
+        for i in 1..w - 1 {
+            let gx = (at(i + 1, j) - at(i - 1, j)) / (2.0 * dx);
+            let gy = (at(i, j + 1) - at(i, j - 1)) / (2.0 * dy);
+            if (gx * gx + gy * gy).sqrt() > med {
+                steep += 1;
+                let (a, b) = (gx.abs(), gy.abs());
+                // Within 10° of an axis: the smaller component under tan(10°) of the larger.
+                if a.min(b) < 0.176_326_980_708_464_97 * a.max(b) {
+                    on_axis += 1;
+                }
+            }
+        }
+    }
+    s.axis_bias = on_axis as f64 / steep.max(1) as f64 / (2.0 / 9.0);
+    // Seams: steps across lines i = multiple of p (between columns i - 1 and i) and rows alike.
+    let mut seam: f64 = 0.0;
+    let mut p = 2;
+    while p <= 64 && p * 4 < w.min(ht) {
+        let (mut on, mut non, mut off, mut noff) = (0.0, 0usize, 0.0, 0usize);
+        for j in 1..ht {
+            for i in 1..w {
+                let sx = (at(i, j) - at(i - 1, j)).abs();
+                let sy = (at(i, j) - at(i, j - 1)).abs();
+                if i % p == 0 {
+                    (on, non) = (on + sx, non + 1)
+                } else {
+                    (off, noff) = (off + sx, noff + 1)
+                }
+                if j % p == 0 { (on, non) = (on + sy, non + 1) } else { (off, noff) = (off + sy, noff + 1) }
+            }
+        }
+        seam = seam.max((on / non as f64) / (off / noff as f64));
+        p *= 2;
+    }
+    s.seam = seam;
     s.slope_over_50 = slope.iter().filter(|&&g| g > 0.5).count() as f64 / slope.len() as f64;
 
     // Front gradient: the steepest of the two axes and two diagonals over about 1 km.
