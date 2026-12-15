@@ -14,8 +14,9 @@ drainage statistics of a generated region sit within the range of real elevation
 - Two tries at drainage failed: per-block channels (a lattice), gullies scaled by setting (slopes right at 0.46 to
   0.54, but combed noise: pits 15 to 29%, concavity 0.05, inland holes below sea level; not committed).
 - What is wrong: relief is added level by level from one ring of parents, so no level can make valleys that join
-  into networks. Next: carry the drainage tree down the levels as data (as rivers are) and carve valleys as a
-  continuous field from distance to those channels, under the smooth correction. Design first, then build.
+  into networks. Design: docs/decisions/0025 (drainage tree carried down the levels, valleys carved from channel
+  curves). Jeremy said start, 2026-12-14. Next: its step 1, drainage on every land cell plus a channels map layer;
+  check Hack's law.
 
 ## Before the replan (history)
 
