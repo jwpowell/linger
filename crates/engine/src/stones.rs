@@ -12,8 +12,7 @@
 //! world first cuts its socket into the ground (`Ground::carve`); lifted out, it leaves the hollow
 //! it sat in, and the socket's walls are free to slump.
 //!
-//! Deterministic (P1): Rapier with `enhanced-determinism` (libm, scalar maths), one 1/60 s step a
-//! tick (I7), bodies inserted in id order. Only simulation moves a stone (I8): the player's hand is
+//! Deterministic (P1): Rapier on one thread, one 1/60 s step a tick (I7), bodies inserted in id order. Only simulation moves a stone (I8): the player's hand is
 //! a logged change, resolved here.
 
 use std::collections::{BTreeMap, BTreeSet};

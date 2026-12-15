@@ -1,4 +1,4 @@
-//! Prints the generator's pinned digests for a seed, for cross-machine comparison (W1, S13).
+//! Prints the generator's pinned digests for a seed (W1, S13).
 //! Usage: planet-hash [seed]
 fn main() {
     let seed = std::env::args().nth(1).and_then(|s| s.parse().ok()).unwrap_or(1);
@@ -10,8 +10,6 @@ fn main() {
     let hash_ms = t.elapsed().as_secs_f64() * 1e3;
     let out = serde_json::json!({
         "seed": seed,
-        "arch": std::env::consts::ARCH,
-        "os": std::env::consts::OS,
         "hashes": hashes,
         "site": p.site,
         "summary": p.global.summary(),
@@ -62,12 +60,10 @@ fn main() {
     }
 }
 
-#[allow(clippy::disallowed_methods, reason = "only draws a picture; never generated content")]
 fn approx_cos(a: f64) -> f64 {
     a.cos()
 }
 
-#[allow(clippy::disallowed_methods, reason = "only draws a picture; never generated content")]
 fn approx_sin(a: f64) -> f64 {
     a.sin()
 }

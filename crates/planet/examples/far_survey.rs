@@ -1,6 +1,5 @@
 //! Survey the terrain around the site: height range, slopes, the horizon elevation angle by
-//! bearing, and a hillshade. A dev tool, not generation, so libm is fine here.
-#![allow(clippy::disallowed_methods)]
+//! bearing, and a hillshade. A dev tool, not generation.
 fn main() {
     let seed = std::env::args().nth(1).and_then(|s| s.parse().ok()).unwrap_or(1);
     let n: usize = std::env::args().nth(2).and_then(|s| s.parse().ok()).unwrap_or(401);

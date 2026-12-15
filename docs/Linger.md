@@ -74,7 +74,8 @@ new seed or change generation parameters and regenerate. At every zoom the map l
 - A river traced at planet scale is the same river at 10 m: same course, same direction, never uphill.
 - A tile is on screen within 100 ms of being asked for, and the view never shows a hole (the parent is shown until
   the child arrives). Regenerating the planet takes under 5 s.
-- The same seed gives the same planet bit for bit on two machines, whatever order tiles were asked for.
+- The same seed gives the same planet bit for bit on two identical machines, or one machine at different times,
+  whatever order tiles were asked for.
 - Tiles work everywhere, including across the edges of the cube faces.
 - Mountain fronts are as steep as real ones (50 to 70% slopes where ranges are young), and slope and drainage
   statistics of a generated region sit within the range of real elevation data for the same kind of terrain.

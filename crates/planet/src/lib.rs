@@ -1,9 +1,8 @@
 //! S1 Planet Generator. The base world is a pure function of the seed and the generator version
 //! (I1): a global pass at save creation (plates, uplift, climate, drainage, broad erosion, biomes,
 //! astronomy), then a refinement cascade from about 78 km cells down to about a centimetre, each
-//! level constrained by the one above. Only exactly rounded floating point is used, so the output
-//! is bit-identical on every supported machine (P4); `clippy.toml` here enforces it, and the
-//! pinned hashes in the tests and in CI on two CPU architectures check it.
+//! level constrained by the one above. The same build gives the same bits every run, on any thread
+//! and in any order (P4); the pinned hashes in the tests check it.
 
 pub mod astro;
 pub mod cascade;

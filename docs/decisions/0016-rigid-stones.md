@@ -11,7 +11,7 @@ push, roll, stack and topple; scenery rocks promote on touch or undermining and 
 
 ## Decision
 
-- **Rapier 3D 0.36 with `enhanced-determinism`.** That feature makes parry and glam use libm
+- **Rapier 3D 0.36 with `enhanced-determinism`** (dropped by 0024). That feature makes parry and glam use libm
   and scalar maths, so a step gives the same bits on any x86-64 or ARM machine. One 1/60 s step
   per tick, with bodies inserted in id order.
 - **Scenery by default; a rigid-body world only around something that moved.**

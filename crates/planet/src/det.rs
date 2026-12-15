@@ -1,7 +1,5 @@
-//! Deterministic building blocks: integer hashing and noise built from exactly rounded IEEE
-//! operations only (add, subtract, multiply, divide, sqrt, floor). No library transcendentals and
-//! no fused multiply-add, so every value is bit-identical on every machine (P4). clippy.toml in
-//! this crate rejects the functions that would break that.
+//! Deterministic building blocks: integer hashing, noise and a hashing digest for pinning
+//! generated content (P4).
 
 /// Mix a 64-bit value (splitmix64 finaliser).
 #[inline]
@@ -45,8 +43,8 @@ fn lerp(a: f64, b: f64, t: f64) -> f64 {
     a + (b - a) * t
 }
 
-/// cos(2π·t) from exactly rounded operations: reduce to a quarter turn, then a Taylor polynomial
-/// to x^14 (error under 1e-9 on [0, π/2]). The same bits on every machine, unlike libm (P4).
+/// cos(2π·t): reduce to a quarter turn, then a Taylor polynomial to x^14 (error under 1e-9 on
+/// [0, π/2]).
 pub fn cos_turn(t: f64) -> f64 {
     let r = (t - (t + 0.5).floor()).abs(); // [0, 0.5]
     let (r, sign) = if r > 0.25 { (0.5 - r, -1.0) } else { (r, 1.0) };
@@ -191,7 +189,6 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::disallowed_methods)] // libm only as the yardstick here
     fn cos_turn_matches_cos() {
         for i in -2000..2000 {
             let t = i as f64 * 0.00137 + 0.3;
