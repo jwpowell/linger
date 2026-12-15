@@ -65,6 +65,10 @@ pub struct Grid {
     pub river: Vec<u8>,
     /// Discharge of river cells (m³/yr), 0 elsewhere.
     pub flow: Vec<f64>,
+    /// Drainage flags of every land cell (`river::DRAIN` and directions), 0 at sea (decision 0025).
+    pub drain: Vec<u8>,
+    /// Discharge every draining cell carries out (m³/yr), 0 at sea.
+    pub q: Vec<f64>,
 }
 
 /// Every layer of one cell. Temperature and biome are derived from the refined fields by the
@@ -99,6 +103,8 @@ impl Grid {
             plate: Vec::with_capacity(n),
             river: Vec::with_capacity(n),
             flow: v(),
+            drain: Vec::with_capacity(n),
+            q: v(),
         }
     }
 
@@ -111,6 +117,8 @@ impl Grid {
         self.plate.push(o.plate[k]);
         self.river.push(o.river[k]);
         self.flow.push(o.flow[k]);
+        self.drain.push(o.drain[k]);
+        self.q.push(o.q[k]);
     }
 
     pub fn index(&self, i: i64, j: i64) -> usize {
@@ -154,6 +162,10 @@ impl Grid {
             h.u64(r as u64);
         }
         h.f64s(&self.flow);
+        for &d in &self.drain {
+            h.u64(d as u64);
+        }
+        h.f64s(&self.q);
         h.hex()
     }
 
@@ -291,6 +303,8 @@ fn root(g: &Global, face: u8, r: Rect) -> Grid {
             out.plate.push(g.plate[k]);
             out.river.push(g.river[k]);
             out.flow.push(if g.river[k] != 0 { g.discharge[k] } else { 0.0 });
+            out.drain.push(g.drain[k]);
+            out.q.push(if g.drain[k] != 0 { g.discharge[k] } else { 0.0 });
         }
     }
     out
@@ -491,6 +505,25 @@ fn refine(g: &Global, parent: &Grid, face: u8, level: u8, i0: i64, j0: i64, w: u
         })
         .collect();
     let block_of = |ci: i64, cj: i64| blocks[((cj - bj0) >> 1) as usize * bw + ((ci - bi0) >> 1) as usize].as_ref();
+    // Drainage: the block of every draining parent, once (river::drain_block, decision 0025).
+    let drains: Vec<Option<river::DrainBlock>> = (0..bw * bh)
+        .map(|b| {
+            let (pi, pj) = ((bi0 >> 1) + (b % bw) as i64, (bj0 >> 1) + (b / bw) as i64);
+            let pc = pk(pi, pj);
+            if !river::drains(parent.drain[pc]) {
+                return None;
+            }
+            let nb = river::STEP.map(|(di, dj)| pk(pi + di, pj + dj));
+            let par = river::DrainParent {
+                flags: parent.drain[pc],
+                river: parent.river[pc],
+                q: parent.q[pc],
+                nbr_q: nb.map(|k| parent.q[k]),
+                nbr_rflow: nb.map(|k| parent.flow[k]),
+            };
+            Some(river::drain_block(seed, face, level, pi, pj, &par))
+        })
+        .collect();
     let mut out = Grid::with_capacity(face, level, i0, j0, w, h);
     for cj in j0..j0 + h as i64 {
         for ci in i0..i0 + w as i64 {
@@ -528,6 +561,16 @@ fn refine(g: &Global, parent: &Grid, face: u8, level: u8, i0: i64, j0: i64, w: u
             out.rough.push(r);
             out.river.push(rf);
             out.flow.push(fl);
+            match drains[((cj - bj0) >> 1) as usize * bw + ((ci - bi0) >> 1) as usize] {
+                Some(d) => {
+                    out.drain.push(d.flags[kid]);
+                    out.q.push(d.q[kid]);
+                }
+                None => {
+                    out.drain.push(0);
+                    out.q.push(0.0);
+                }
+            }
 
             // Smooth layers: subdivided, then corrected so each 2x2 block keeps its parent's mean
             // exactly (to rounding), like elevation (I3). Uplift and temperature shift additively;

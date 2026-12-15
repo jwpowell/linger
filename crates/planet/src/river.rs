@@ -39,6 +39,19 @@ pub const STEP: [(i64, i64); 4] = [(1, 0), (-1, 0), (0, 1), (0, -1)];
 const T_EDGE: u64 = 201;
 const T_HEAD: u64 = 202;
 const T_BEND: u64 = 203;
+const T_BANK: u64 = 204;
+
+/// A land cell in the drainage layer (decision 0025): every land cell at every level drains by one
+/// direction out, with the same bit layout as river flags.
+pub const DRAIN: u8 = 0x80;
+
+pub fn drains(f: u8) -> bool {
+    f & DRAIN != 0
+}
+
+pub fn drain_flags(out: usize, in_mask: u8) -> u8 {
+    DRAIN | out as u8 | in_mask << IN_SHIFT
+}
 
 pub fn is_river(f: u8) -> bool {
     f & RIVER != 0
@@ -178,37 +191,72 @@ impl Paths {
     }
 }
 
-/// Refine one river cell (pi, pj) of `face` at level `level - 1` into its children at `level`.
-pub fn refine_block(seed: u64, face: u8, level: u8, pi: i64, pj: i64, p: &Parent) -> Block {
-    let mut b = Block::default();
-    let out = out_dir(p.flags);
-    let exit = edge_local(out, edge_offset(seed, face, level, pi, pj, out));
-    // Entries, largest discharge first (the main stem), ties by direction.
-    let mut entries: Vec<usize> = (0..4).filter(|&d| enters_from(p.flags, d)).collect();
-    entries.sort_by(|&a, &c| p.nbr_flow[c].total_cmp(&p.nbr_flow[a]).then(a.cmp(&c)));
-    let bend = |salt: i64| det::hash(seed, T_BEND, face as i64, level as i64, pi, pj ^ (salt << 40)) & 1 == 0;
-    let mut s = Paths::default();
-    let start = match entries.first() {
-        Some(&d) => edge_local(d, edge_offset(seed, face, level, pi, pj, d)),
-        None => {
-            let k = (det::hash(seed, T_HEAD, face as i64, level as i64, pi, pj) % 4) as usize;
-            (k & 1, k >> 1)
+/// Entries of `flags` (directions water enters by), largest `flow` first (the main stem), ties by
+/// direction.
+fn sorted_entries(flags: u8, flow: &[f64; 4], skip: u8) -> ([usize; 4], usize) {
+    let mut e = [0usize; 4];
+    let mut n = 0;
+    for d in 0..4 {
+        if enters_from(flags, d) && !enters_from(skip, d) {
+            e[n] = d;
+            n += 1;
         }
-    };
-    s.route(start, exit, idx(exit), p.flow, bend(0));
+    }
+    e[..n].sort_by(|&a, &c| flow[c].total_cmp(&flow[a]).then(a.cmp(&c)));
+    (e, n)
+}
+
+/// Join each entry (in order) to the channel already laid in `s`: at an adjacent channel child,
+/// the most upstream one, else round a corner. Bends are salted from `salt0`.
+fn join(
+    s: &mut Paths,
+    entries: &[usize],
+    flow: &[f64; 4],
+    at: impl Fn(usize) -> (usize, usize),
+    exit: usize,
+    bend: impl Fn(i64) -> bool,
+    salt0: i64,
+) {
     for (n, &d) in entries.iter().enumerate() {
-        let e = edge_local(d, edge_offset(seed, face, level, pi, pj, d));
+        let e = at(d);
         s.in_mask[idx(e)] |= 1 << d;
         if s.on[idx(e)] {
             continue;
         }
-        // Join an adjacent river child, the most upstream one; else go round a corner.
         let mut order: Vec<usize> = (0..4).filter(|&k| s.on[k]).collect();
         order.sort_by_key(|&k| (std::cmp::Reverse(s.dist(k)), k));
         let adj = order.iter().map(|&k| (k & 1, k >> 1)).find(|c| (c.0 == e.0) != (c.1 == e.1));
         let to = adj.unwrap_or((order[0] & 1, order[0] >> 1));
-        s.route(e, to, idx(exit), p.nbr_flow[d], bend(1 + n as i64));
+        s.route(e, to, exit, flow[d], bend(salt0 + n as i64));
     }
+}
+
+/// The child a river with no river entering starts in.
+fn head_child(seed: u64, face: u8, level: u8, pi: i64, pj: i64) -> (usize, usize) {
+    let k = (det::hash(seed, T_HEAD, face as i64, level as i64, pi, pj) % 4) as usize;
+    (k & 1, k >> 1)
+}
+
+fn bend_of(seed: u64, face: u8, level: u8, pi: i64, pj: i64) -> impl Fn(i64) -> bool {
+    move |salt: i64| det::hash(seed, T_BEND, face as i64, level as i64, pi, pj ^ (salt << 40)) & 1 == 0
+}
+
+/// Refine one river cell (pi, pj) of `face` at level `level - 1` into its children at `level`.
+pub fn refine_block(seed: u64, face: u8, level: u8, pi: i64, pj: i64, p: &Parent) -> Block {
+    let mut b = Block::default();
+    let out = out_dir(p.flags);
+    let at = |d: usize| edge_local(d, edge_offset(seed, face, level, pi, pj, d));
+    let exit = at(out);
+    let (e, ne) = sorted_entries(p.flags, &p.nbr_flow, 0);
+    let entries = &e[..ne];
+    let bend = bend_of(seed, face, level, pi, pj);
+    let mut s = Paths::default();
+    let start = match entries.first() {
+        Some(&d) => at(d),
+        None => head_child(seed, face, level, pi, pj),
+    };
+    s.route(start, exit, idx(exit), p.flow, bend(0));
+    join(&mut s, entries, &p.nbr_flow, at, idx(exit), &bend, 1);
     let (next, on, in_mask) = (s.next, s.on, s.in_mask);
     b.flow = s.flow;
     // Distance to the exit along the river, and the bed band.
@@ -227,7 +275,7 @@ pub fn refine_block(seed: u64, face: u8, level: u8, pi: i64, pj: i64, p: &Parent
         lo = (0.5 * (p.elev + p.nbr_elev[out].max(-1.0))).min(p.elev - drop);
     }
     let mut h = p.elev - lo;
-    for &d in &entries {
+    for &d in entries {
         h = h.min(0.5 * (p.nbr_elev[d] - p.elev));
     }
     let rank = |k: usize| (dist[k] as f64 + 0.5) / (dmax as f64 + 1.0);
@@ -248,6 +296,137 @@ pub fn refine_block(seed: u64, face: u8, level: u8, pi: i64, pj: i64, p: &Parent
         b.bed[k] = if all { p.elev + 0.5 * h * (rank(k) - mean_rank) } else { p.elev + h * (1.5 * rank(k) - 1.0) };
     }
     b
+}
+
+/// Parent facts a drainage block needs (decision 0025).
+pub struct DrainParent {
+    /// The parent's drainage flags.
+    pub flags: u8,
+    /// Its river flags (0 off the rivers).
+    pub river: u8,
+    /// Discharge it carries out (m³/yr).
+    pub q: f64,
+    /// Discharge of the four neighbours (face frame, `STEP` order).
+    pub nbr_q: [f64; 4],
+    /// River discharge of the four neighbours as `Parent::nbr_flow` has it (0 off the rivers).
+    pub nbr_rflow: [f64; 4],
+}
+
+/// The drainage through one parent cell's four children.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct DrainBlock {
+    /// Child drainage flags, indexed y * 2 + x.
+    pub flags: [u8; 4],
+    /// Discharge each child carries out (m³/yr).
+    pub q: [f64; 4],
+    /// Children on the parent's channel (where water enters to where it leaves).
+    pub on: [bool; 4],
+}
+
+/// Refine one draining cell's drainage into its four children (decision 0025, step 1).
+///
+/// The channel through the block is laid the way rivers are: from where the main inflow enters
+/// to where the water leaves, crossing each edge where `edge_offset` says, so both sides of an
+/// edge agree, across face edges too. In a river cell the rivers are laid first with exactly
+/// `refine_block`'s choices, so a river child drains where the river flows. The other inflows
+/// join as tributaries. A cell nothing flows into is a head: its channel starts in the exit
+/// child and the other three drain to it, and become heads one level down. That is where
+/// branching comes from: every level starts new channels between the ones above.
+pub fn drain_block(seed: u64, face: u8, level: u8, pi: i64, pj: i64, p: &DrainParent) -> DrainBlock {
+    let out = out_dir(p.flags);
+    let at = |d: usize| edge_local(d, edge_offset(seed, face, level, pi, pj, d));
+    let exit = at(out);
+    let bend = bend_of(seed, face, level, pi, pj);
+    let mut s = Paths::default();
+    let mut salt = 1;
+    let river = is_river(p.river);
+    if river {
+        let (e, ne) = sorted_entries(p.river, &p.nbr_rflow, 0);
+        let start = match e[..ne].first() {
+            Some(&d) => at(d),
+            None => head_child(seed, face, level, pi, pj),
+        };
+        s.route(start, exit, idx(exit), 0.0, bend(0));
+        join(&mut s, &e[..ne], &p.nbr_rflow, at, idx(exit), &bend, salt);
+        salt += ne as i64;
+    }
+    let (e, ne) = sorted_entries(p.flags, &p.nbr_q, if river { p.river } else { 0 });
+    let others = &e[..ne];
+    if !river {
+        let start = others.first().map_or(exit, |&d| at(d));
+        s.route(start, exit, idx(exit), 0.0, bend(0));
+    }
+    join(&mut s, others, &p.nbr_q, at, idx(exit), &bend, salt);
+
+    // Every other child drains to an adjacent channel child (of two, chosen by hash), or through
+    // an adjacent child to the only one, diagonal to it.
+    let mut recv = s.next;
+    let mut in_mask = s.in_mask;
+    let pick = det::hash(seed, T_BANK, face as i64, level as i64, pi, pj);
+    for k in 0..4 {
+        if s.on[k] {
+            continue;
+        }
+        let (a, c) = (k ^ 1, k ^ 2);
+        let r = match (s.on[a], s.on[c]) {
+            (true, true) => {
+                if pick >> k & 1 == 0 {
+                    a
+                } else {
+                    c
+                }
+            }
+            (true, false) => a,
+            (false, true) => c,
+            (false, false) => {
+                if pick >> (4 + k) & 1 == 0 {
+                    a
+                } else {
+                    c
+                }
+            }
+        };
+        recv[k] = Some(r);
+        in_mask[r] |= 1 << dir_between(xy(r), xy(k));
+    }
+
+    // Discharge: each child's share of the parent's own rain plus what enters it, passed down to
+    // the exit, which carries exactly the parent's discharge.
+    let inflow: f64 = (0..4).filter(|&d| enters_from(p.flags, d)).map(|d| p.nbr_q[d]).sum();
+    let local = (p.q - inflow).max(0.0) * 0.25;
+    let mut q = [local; 4];
+    for d in (0..4).filter(|&d| enters_from(p.flags, d)) {
+        q[idx(at(d))] += p.nbr_q[d];
+    }
+    let depth = |mut k: usize| {
+        let mut n = 0;
+        while let Some(r) = recv[k] {
+            (k, n) = (r, n + 1);
+            assert!(n < 4, "drainage in a block loops");
+        }
+        n
+    };
+    let dep: [usize; 4] = std::array::from_fn(depth);
+    for d in (1..4).rev() {
+        for k in 0..4 {
+            if dep[k] == d {
+                q[recv[k].unwrap()] += q[k];
+            }
+        }
+    }
+    q[idx(exit)] = p.q;
+    let flags = std::array::from_fn(|k| {
+        let o = match recv[k] {
+            None => out,
+            Some(r) => dir_between(xy(k), xy(r)),
+        };
+        drain_flags(o, in_mask[k])
+    });
+    DrainBlock { flags, q, on: s.on }
+}
+
+fn xy(k: usize) -> (usize, usize) {
+    (k & 1, k >> 1)
 }
 
 /// M1 done-when: "A river traced at planet scale is the same river at 10 m: same course, same
@@ -418,6 +597,80 @@ pub mod tests {
                 assert!(t.min_fall > 0.0, "level {level}: never uphill (fall {})", t.min_fall);
             }
         }
+    }
+
+    /// Decision 0025, step 1: in a window at `level`, every draining cell's link agrees with its
+    /// neighbour's (across face edges too), discharge never falls downstream and a cell carries at
+    /// least what enters it, and every river cell drains the way its river flows.
+    fn check_drainage(g: &Global, face: u8, level: u8, i0: i64, j0: i64, side: usize) -> (usize, usize) {
+        let w = cascade::window(g, face, level, i0, j0, side, side);
+        let cell = |i: i64, j: i64| cube::wrap(face, level, i0 + i, j0 + j);
+        let at = |i: i64, j: i64| w.index(w.i0 + i, w.j0 + j);
+        let (mut cells, mut heads) = (0, 0);
+        for j in 1..side as i64 - 1 {
+            for i in 1..side as i64 - 1 {
+                let k = at(i, j);
+                let f = w.drain[k];
+                if !drains(f) {
+                    assert_eq!(w.river[k], 0, "a river cell drains");
+                    continue;
+                }
+                cells += 1;
+                heads += (f >> IN_SHIFT & 0xf == 0) as usize;
+                let c = cell(i, j);
+                if is_river(w.river[k]) {
+                    assert_eq!(out_dir(w.river[k]), out_dir(f), "{c:?}: the river drains its own way");
+                }
+                // Neighbours by the cell's own frame: the window holds them at (i, j) + step in the
+                // window's frame, which is the same cell when c is on the window's face.
+                let nb = |d: usize| -> Option<(Cell, usize)> {
+                    let n = cube::wrap(c.face, level, c.i as i64 + STEP[d].0, c.j as i64 + STEP[d].1);
+                    (0..4)
+                        .map(|e| (i + STEP[e].0, j + STEP[e].1))
+                        .find(|&(a, b)| cell(a, b) == n)
+                        .map(|(a, b)| (n, at(a, b)))
+                };
+                let mut inflow = 0.0;
+                for d in 0..4 {
+                    let Some((n, kn)) = nb(d) else { continue };
+                    let back = dir_to(n, c).expect("neighbours are mutual");
+                    let fd = w.drain[kn];
+                    if d == out_dir(f) && drains(fd) {
+                        assert!(enters_from(fd, back), "{n:?} takes the water of {c:?}");
+                        assert!(w.q[kn] >= w.q[k], "discharge falls from {c:?} to {n:?}");
+                    }
+                    if enters_from(f, d) {
+                        assert!(drains(fd) && out_dir(fd) == back, "{n:?} drains into {c:?} as it says");
+                        inflow += w.q[kn];
+                    } else if drains(fd) {
+                        assert!(out_dir(fd) != back, "{n:?} drains into {c:?} unannounced");
+                    }
+                }
+                assert!(w.q[k] >= inflow * (1.0 - 1e-12), "{c:?} carries what enters it");
+            }
+        }
+        (cells, heads)
+    }
+
+    #[test]
+    fn every_land_cell_drains_and_links_agree() {
+        let g = Global::generate(2);
+        let course = &test_rivers(&g)[1]; // crosses a face edge
+        let face = |c: usize| cube::cell_at(0, c).face;
+        let w = course.windows(2).find(|w| face(w[0]) != face(w[1])).unwrap();
+        let mut total = 0;
+        for level in [1u8, 2, 4, 7, 10, 13] {
+            // Around the river where it crosses the face edge, and on a cube corner.
+            let a = cube::cell_at(0, w[0]);
+            let s = 1i64 << level;
+            let (ci, cj) = (a.i as i64 * s + s / 2, a.j as i64 * s + s / 2);
+            let (cells, heads) = check_drainage(&g, a.face, level, ci - 24, cj - 24, 48);
+            assert!(cells > 0 && heads > 0, "level {level}: {cells} cells, {heads} heads");
+            let n = (cube::BASE as i64) << level;
+            let (cells, _) = check_drainage(&g, 0, level, n - 20, n - 20, 40);
+            total += cells;
+        }
+        assert!(total > 0);
     }
 
     /// Numbers for STATUS.md (cargo test --release -p linger-planet -- --ignored --nocapture river_report).

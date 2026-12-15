@@ -297,6 +297,42 @@ pub fn measure(h: &[f64], w: usize, ht: usize, dx: f64, dy: f64) -> Stats {
     s
 }
 
+/// Hack's exponent of a given drainage network (decision 0025): `recv[k]` is the cell k drains
+/// to, `usize::MAX` where it leaves the grid. Area and longest flow path accumulate from the heads
+/// down in topological order; the fit is `binned_loglog` over cells from 0.1 km² up to a tenth of
+/// the largest area, as `measure` does on D8 flow. Returns (h, largest area in m²).
+pub fn network_hack(recv: &[usize], w: usize, dx: f64, dy: f64) -> (f64, f64) {
+    let n = recv.len();
+    let mut indeg = vec![0u32; n];
+    for &r in recv {
+        if r != usize::MAX {
+            indeg[r] += 1;
+        }
+    }
+    let mut stack: Vec<usize> = (0..n).filter(|&k| indeg[k] == 0).collect();
+    let mut area = vec![dx * dy; n];
+    let mut length = vec![0.0f64; n];
+    let (mut ha, mut hl) = (Vec::new(), Vec::new());
+    while let Some(c) = stack.pop() {
+        let r = recv[c];
+        if r == usize::MAX {
+            continue;
+        }
+        let (ci, cj, ri, rj) = (c % w, c / w, r % w, r / w);
+        let d = (((ci as f64 - ri as f64) * dx).powi(2) + ((cj as f64 - rj as f64) * dy).powi(2)).sqrt();
+        ha.push(area[c]);
+        hl.push(length[c] + d);
+        area[r] += area[c];
+        length[r] = length[r].max(length[c] + d);
+        indeg[r] -= 1;
+        if indeg[r] == 0 {
+            stack.push(r);
+        }
+    }
+    let a_max = area.iter().copied().fold(0.0, f64::max);
+    (binned_loglog(&ha, &hl, 1e5, a_max / 10.0), a_max)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

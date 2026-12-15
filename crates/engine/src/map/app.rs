@@ -39,7 +39,10 @@ const METHODS: &[(&str, &str)] = &[
     ("map.settle", "reply when every wanted tile has arrived (timeout_s, default 30)"),
     ("map.frame", "path: save the next frame as PNG"),
     ("map.seed", "seed: regenerate the planet"),
-    ("map.layer", "name: relief, plates, uplift, temperature, rainfall, biomes or rivers (omit to step to the next)"),
+    (
+        "map.layer",
+        "name: relief, plates, uplift, temperature, rainfall, biomes, rivers or channels (omit to step to the next)",
+    ),
     ("map.tour", "seconds, span_m (end), pan_x, pan_y (px a frame): fly the view at frame rate, reply with stats"),
     ("quit", "exit"),
 ];

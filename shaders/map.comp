@@ -53,8 +53,9 @@ layout(std430, binding = 3) readonly buffer Slots {
     SlotInfo info[];
 } S;
 
-// Per sample: x = half uplift (m) | half temperature (°C) << 16; y = half rainfall (mm/yr) | plate (5 bits)
-// << 16 | biome (4) << 21 | river (1) << 25 | river out direction (2) << 26 | discharge class (4) << 28
+// Per sample: x = half uplift (m) | temperature (1/8 °C from -70, 10 bits) << 16 | drainage class
+// (log2 of the cells' rain it carries, half steps, 6) << 26; y = half rainfall (mm/yr) | plate (5 bits) << 16 |
+// biome (4) << 21 | drains (1) << 25 | out direction (2) << 26 | river (1) << 28 | river class (3) << 29
 // (crates/engine/src/map/mod.rs, Packed::new).
 layout(std430, binding = 5) readonly buffer Layers {
     uvec2 v[];
@@ -107,8 +108,8 @@ uvec2 layer_texel(uint slot, int x, int y) {
 
 // Continuous layers as (uplift, temperature, rainfall).
 vec3 fields(uvec2 p) {
-    vec2 a = unpackHalf2x16(p.x);
-    return vec3(a.x, a.y, unpackHalf2x16(p.y & 0xffffu).x);
+    float t = float((p.x >> 16) & 1023u) * 0.125 - 70.0;
+    return vec3(unpackHalf2x16(p.x & 0xffffu).x, t, unpackHalf2x16(p.y & 0xffffu).x);
 }
 
 vec3 ramp(float t, const vec3 c0, const vec3 c1, const vec3 c2, const vec3 c3, const vec3 c4) {
@@ -269,16 +270,45 @@ void main() {
                 ivec2 gc = ivec2(int(tx * TILE), int(ty * TILE)) + k - int(BORDER);
                 if (gc.x < 0 || gc.y < 0 || gc.x >= n || gc.y >= n) continue;
                 uint f = layer_texel(sl, k.x, k.y).y >> 25;
-                if ((f & 1u) == 0u) continue;
+                if ((f & 8u) == 0u) continue;
                 vec2 a = vec2(k), b = a + vec2(STEP[(f >> 1) & 3u]);
                 vec2 ab = b - a;
                 float tt = clamp(dot(lp - a, ab) / dot(ab, ab), 0.0, 1.0);
                 float dpx = length(lp - (a + ab * tt)) * px_per_cell;
                 // Bankfull width about 4 sqrt(Q) m (Leopold and Maddock 1953), Q from the class:
                 // 2.5e10 m³/yr (790 m³/s) doubled per class. Never under a pixel.
-                float q = 790.0 * exp2(float(f >> 3));
-                float wpx = max(4.0 * sqrt(q) / float(double(si.cell_m) / px_per_cell), 0.75 + 0.25 * float(f >> 3)) * 0.5;
+                float q = 790.0 * exp2(float(f >> 4));
+                float wpx = max(4.0 * sqrt(q) / float(double(si.cell_m) / px_per_cell), 0.75 + 0.25 * float(f >> 4)) * 0.5;
                 river = max(river, clamp(wpx - dpx + 0.5, 0.0, 1.0));
+            }
+        }
+    }
+    // Channels (decision 0025): the drainage every land cell carries, a line from each cell's
+    // centre to the centre it drains to. Width grows with the cells upstream (discharge over the
+    // rain on one cell), so heads vanish and trunks stand out at every zoom.
+    if (P.layer == 7) {
+        c = mix(vec3(0.55), tint(e), 0.35);
+        const ivec2 STEP[4] = ivec2[](ivec2(1, 0), ivec2(-1, 0), ivec2(0, 1), ivec2(0, -1));
+        int n = int(128u << uint(level));
+        float px_per_cell = float(double(si.cell_m) / foot);
+        for (int dy = -1; dy <= 1; dy++) {
+            for (int dx = -1; dx <= 1; dx++) {
+                ivec2 k = ni + ivec2(dx, dy);
+                ivec2 gc = ivec2(int(tx * TILE), int(ty * TILE)) + k - int(BORDER);
+                if (gc.x < 0 || gc.y < 0 || gc.x >= n || gc.y >= n) continue;
+                uvec2 lt = layer_texel(sl, k.x, k.y);
+                uint f = lt.y >> 25;
+                if ((f & 1u) == 0u) continue;
+                float up = float(lt.x >> 26) * 0.5;
+                if (up < 3.0) continue;
+                vec2 a = vec2(k), b = a + vec2(STEP[(f >> 1) & 3u]);
+                vec2 ab = b - a;
+                float tt = clamp(dot(lp - a, ab) / dot(ab, ab), 0.0, 1.0);
+                float dpx = length(lp - (a + ab * tt)) * px_per_cell;
+                // From 8 cells' rain up: a hairline, a pixel wider per three doublings.
+                float wpx = min(0.2 * (up - 2.0) * px_per_cell, 0.35 * (up - 3.0) + 0.5);
+                float a8 = clamp((up - 3.0) / 4.0, 0.0, 1.0);
+                river = max(river, a8 * clamp(wpx - dpx + 0.5, 0.0, 1.0));
             }
         }
     }

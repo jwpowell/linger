@@ -47,6 +47,9 @@ pub struct Global {
     pub discharge: Vec<f64>,
     /// River flags (`river::RIVER`, the direction out, directions in), 0 off the rivers.
     pub river: Vec<u8>,
+    /// Drainage flags (`river::DRAIN`, the direction out, directions in) of every land cell, 0 at
+    /// sea (decision 0025). Derived from `flow_to`, so the digest does not repeat it.
+    pub drain: Vec<u8>,
     /// Local relief proxy for the refinement cascade (m): how rough terrain under this cell is.
     pub roughness: Vec<f64>,
     pub biome: Vec<Biome>,
@@ -299,6 +302,22 @@ impl Global {
                 river::flags(out, in_mask)
             })
             .collect();
+        let drains = |c: usize| elevation[c] >= 0.0 && flow_to[c] != u32::MAX;
+        let drain: Vec<u8> = (0..n)
+            .map(|c| {
+                if !drains(c) {
+                    return 0;
+                }
+                let out = nbr[c].iter().position(|&k| k == flow_to[c]).expect("drains to a neighbour");
+                let mut in_mask = 0u8;
+                for (d, &k) in nbr[c].iter().enumerate() {
+                    if flow_to[k as usize] == c as u32 && drains(k as usize) {
+                        in_mask |= 1 << d;
+                    }
+                }
+                river::drain_flags(out, in_mask)
+            })
+            .collect();
 
         let temperature_sl: Vec<f64> = (0..n).map(|c| sea_level_temperature(dir[c])).collect();
         let temperature: Vec<f64> = (0..n).map(|c| temperature_at(temperature_sl[c], elevation[c])).collect();
@@ -327,6 +346,7 @@ impl Global {
             flow_to,
             discharge,
             river,
+            drain,
             roughness,
             biome,
         }

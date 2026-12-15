@@ -9,14 +9,13 @@ In progress: "Mountain fronts are as steep as real ones (50 to 70% slopes where 
 drainage statistics of a generated region sit within the range of real elevation data for the same kind of terrain."
 
 - Measure: `relief gen` against ten real DEM regions (docs/references/dem.md); real young ranges: 30 m slope median
-  0.49 to 0.66, pits under 2%, concavity 0.20 to 0.44, axis bias and seams about 1.0.
-- Done: smooth mean correction (seams 2.65 to 1.58, no grid lines by eye); pre-replan tests deleted (Jeremy's rule).
-- Two tries at drainage failed: per-block channels (a lattice), gullies scaled by setting (slopes right at 0.46 to
-  0.54, but combed noise: pits 15 to 29%, concavity 0.05, inland holes below sea level; not committed).
-- What is wrong: relief is added level by level from one ring of parents, so no level can make valleys that join
-  into networks. Design: docs/decisions/0025 (drainage tree carried down the levels, valleys carved from channel
-  curves). Jeremy said start, 2026-12-14. Next: its step 1, drainage on every land cell plus a channels map layer;
-  check Hack's law.
+  0.49 to 0.66, pits under 2%, concavity 0.20 to 0.44, Hack 0.41 to 0.50, axis bias and seams about 1.0.
+- Plan: docs/decisions/0025 (drainage tree carried down the levels, valleys carved from channel curves).
+- Step 1 done: every land cell drains at every level (`river::drain_block`, generator 14); rivers laid first, so
+  elevation and rivers are bit for bit as before. Map layer `channels` (L key). `relief chan`: Hack 0.46 to 0.63
+  at 600 m to 10 m cells, all three kinds of terrain. Seen on the map: courses step along the lattice and divides
+  run on block edges (geometry still cells, as expected).
+- Next: step 2, channels as curves through shared edge crossings, drawn on the map; no channel on a grid line.
 
 ## Before the replan (history)
 

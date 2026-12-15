@@ -1,6 +1,6 @@
 # 0025 Valleys follow a drainage tree carried down the levels
 
-Date: 2026-12-14. Status: proposed (for Jeremy's read before it is built).
+Date: 2026-12-14. Status: accepted (Jeremy said start, 2026-12-14). Step 1 built: `river::drain_block`, map layer `channels`, Hack 0.46 to 0.63 (`relief chan`).
 
 Serves the M1 done-when line: "Mountain fronts are as steep as real ones (50 to 70% slopes where ranges are young),
 and slope and drainage statistics of a generated region sit within the range of real elevation data for the same

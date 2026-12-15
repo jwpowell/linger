@@ -112,6 +112,10 @@ pub fn digest(g: &Global, id: TileId) -> u64 {
         h.u64(r as u64);
     }
     h.f64s(&grid.flow);
+    for &d in &grid.drain {
+        h.u64(d as u64);
+    }
+    h.f64s(&grid.q);
     h.finish()
 }
 

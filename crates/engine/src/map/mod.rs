@@ -23,6 +23,8 @@ use gpu::{HEADER, MapGpu, PixelStats, SLOTS, TABLE};
 use view::View;
 
 const EMPTY: u64 = u64::MAX;
+/// Mean level-0 cell edge (m): a quarter of the circumference over 128 cells.
+const CELL0_M: f64 = 78_200.0;
 /// Pixels beyond the window edge whose tiles are fetched ahead of a pan.
 const PREFETCH_MARGIN_PX: f64 = 256.0;
 
@@ -80,17 +82,36 @@ impl Packed {
         for k in 0..n {
             let t = linger_planet::global::temperature_at(grid.tsl[k], grid.elev[k]);
             let biome = linger_planet::global::biome_of(t, grid.rain[k], grid.elev[k]);
-            layers.push(half(grid.uplift[k]) | half(t) << 16);
-            // Rivers: the bit, the direction out, and a discharge class (doublings above the
-            // threshold) for the line's width.
-            let r = grid.river[k];
-            let river = if linger_planet::river::is_river(r) {
-                let q = (grid.flow[k] / linger_planet::river::RIVER_MIN_DISCHARGE).max(1.0).log2().min(15.0) as u32;
-                1 | (linger_planet::river::out_dir(r) as u32) << 1 | q << 3
+            // Temperature to 1/8 °C from -70 °C (10 bits), and the drainage class: how many
+            // cells' rain a cell carries (discharge over the rain on one cell of this level), in
+            // half-doublings (6 bits), for a channel's width at any zoom.
+            let tq = ((t + 70.0) * 8.0).round().clamp(0.0, 1023.0) as u32;
+            let d = grid.drain[k];
+            let dq = if linger_planet::river::drains(d) {
+                let cell_m = CELL0_M / (1u64 << grid.level) as f64;
+                let own = grid.rain[k].max(10.0) * 1e-3 * cell_m * cell_m;
+                (2.0 * (grid.q[k] / own).max(1.0).log2()).round().min(63.0) as u32
             } else {
                 0
             };
-            layers.push(half(grid.rain[k]) | (grid.plate[k] as u32 & 0x1f) << 16 | (biome as u32) << 21 | river << 25);
+            layers.push(half(grid.uplift[k]) | tq << 16 | dq << 26);
+            // Drainage: the bit and the direction out (a river cell drains the way it flows);
+            // rivers: the bit and a discharge class (doublings above the threshold, 3 bits).
+            let r = grid.river[k];
+            let rq = if linger_planet::river::is_river(r) {
+                1 | ((grid.flow[k] / linger_planet::river::RIVER_MIN_DISCHARGE).max(1.0).log2().min(7.0) as u32) << 1
+            } else {
+                0
+            };
+            let drain =
+                if linger_planet::river::drains(d) { 1 | (linger_planet::river::out_dir(d) as u32) << 1 } else { 0 };
+            layers.push(
+                half(grid.rain[k])
+                    | (grid.plate[k] as u32 & 0x1f) << 16
+                    | (biome as u32) << 21
+                    | drain << 25
+                    | rq << 28,
+            );
         }
         Packed { base, rel, layers }
     }
@@ -106,10 +127,11 @@ pub enum Layer {
     Rainfall,
     Biomes,
     Rivers,
+    Channels,
 }
 
 impl Layer {
-    pub const ALL: [Layer; 7] = [
+    pub const ALL: [Layer; 8] = [
         Layer::Relief,
         Layer::Plates,
         Layer::Uplift,
@@ -117,6 +139,7 @@ impl Layer {
         Layer::Rainfall,
         Layer::Biomes,
         Layer::Rivers,
+        Layer::Channels,
     ];
 
     pub fn name(self) -> &'static str {
@@ -128,6 +151,7 @@ impl Layer {
             Layer::Rainfall => "rainfall",
             Layer::Biomes => "biomes",
             Layer::Rivers => "rivers",
+            Layer::Channels => "channels",
         }
     }
 

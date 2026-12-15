@@ -4,9 +4,10 @@
 //! relief dem              measure .dem-cache (scripts/dem_fetch.py), write docs/references/dem-stats.json
 //! relief gen [seed]       measure generated windows of each kind and print them beside the references
 //! relief img SEED CELL LEVEL OUT.pgm   a 1024 px hillshade around a level-0 cell
+//! relief chan [seed]      Hack's exponent of the carried drainage network (decision 0025)
 use linger_planet::cube;
 use linger_planet::relief::{self, Stats};
-use linger_planet::{Global, cascade};
+use linger_planet::{Global, cascade, river};
 use serde::{Deserialize, Serialize};
 
 #[derive(Serialize, Deserialize)]
@@ -184,6 +185,63 @@ fn generated(seed: u64) {
     }
 }
 
+/// Hack's exponent of the drainage layer in a window around level-0 cell `c` at `level`.
+fn channel_stats(g: &Global, c: usize, level: u8, side: usize) -> (f64, f64, usize) {
+    let cell = cube::cell_at(0, c);
+    let s = 1i64 << level;
+    let (ci, cj) = (cell.i as i64 * s + s / 2, cell.j as i64 * s + s / 2);
+    let (i0, j0) = (ci - side as i64 / 2, cj - side as i64 / 2);
+    let win = cascade::window(g, cell.face, level, i0, j0, side, side);
+    let d = |i: i64, j: i64| cube::Cell { face: cell.face, level, i: i as u32, j: j as u32 }.dir();
+    let ang = |a: [f64; 3], b: [f64; 3]| linger_planet::det::dot(a, b).clamp(-1.0, 1.0).acos();
+    let dx = ang(d(ci, cj), d(ci + 1, cj)) * g.radius_m;
+    let dy = ang(d(ci, cj), d(ci, cj + 1)) * g.radius_m;
+    let n = side * side;
+    let mut heads = 0;
+    let recv: Vec<usize> = (0..n)
+        .map(|k| {
+            let f = win.drain[k];
+            if !river::drains(f) {
+                return usize::MAX;
+            }
+            if f >> river::IN_SHIFT & 0xf == 0 {
+                heads += 1;
+            }
+            let (i, j) = ((k % side) as i64, (k / side) as i64);
+            let on_face = |i: i64, j: i64| cube::wrap(cell.face, level, i0 + i, j0 + j).face == cell.face;
+            let (di, dj) = river::STEP[river::out_dir(f)];
+            let (ni, nj) = (i + di, j + dj);
+            if !on_face(i, j) || ni < 0 || nj < 0 || ni >= side as i64 || nj >= side as i64 || !on_face(ni, nj) {
+                return usize::MAX;
+            }
+            nj as usize * side + ni as usize
+        })
+        .collect();
+    let (h, a) = relief::network_hack(&recv, side, dx, dy);
+    (h, a, heads)
+}
+
+fn channels(seed: u64) {
+    let g = Global::generate(seed);
+    println!("{:12} {:22} {:>5} {:>6} {:>8} {:>6}", "kind", "region", "level", "hack", "Amax km²", "heads");
+    for (kind, c) in places(&g) {
+        let d = g.dir[c];
+        eprintln!("{kind} cell {c}: lat {:.4} lon {:.4}", d[1].asin().to_degrees(), (-d[2]).atan2(d[0]).to_degrees());
+        for level in [7u8, 9, 11, 13] {
+            let (h, a, heads) = channel_stats(&g, c, level, 512);
+            println!(
+                "{:12} {:22} {:5} {:6.3} {:8.1} {:5.1}%",
+                kind,
+                format!("seed {seed} cell {c}"),
+                level,
+                h,
+                a / 1e6,
+                100.0 * heads as f64 / (512.0 * 512.0)
+            );
+        }
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     match args.get(1).map(|s| s.as_str()) {
@@ -198,6 +256,7 @@ fn main() {
             let level = args[4].parse().unwrap();
             image(&g, c, level, 1024, &args[5]);
         }
+        Some("chan") => channels(args.get(2).and_then(|s| s.parse().ok()).unwrap_or(1)),
         Some("gen") => generated(args.get(2).and_then(|s| s.parse().ok()).unwrap_or(1)),
         _ => eprintln!("usage: relief dem | relief gen [seed]"),
     }
