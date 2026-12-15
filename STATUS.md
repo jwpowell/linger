@@ -4,21 +4,14 @@ Updated 2026-12-13.
 
 ## Now
 
-Updated 2026-12-14. Milestone M1 (map). Branch `claude/relief` (worktree .claude/worktrees/relief, not merged).
-In progress: "Mountain fronts are as steep as real ones (50 to 70% slopes where ranges are young), and slope and
-drainage statistics of a generated region sit within the range of real elevation data for the same kind of terrain."
-
-- Measure: `relief gen` against ten real DEM regions (docs/references/dem.md); real young ranges: 30 m slope median
-  0.49 to 0.66, pits under 2%, concavity 0.20 to 0.44, Hack 0.41 to 0.50, axis bias and seams about 1.0.
-- Plan: docs/decisions/0025 (drainage tree carried down the levels, valleys carved from channel curves).
-- Step 1 done: every land cell drains at every level (`river::drain_block`, generator 14); rivers laid first, so
-  elevation and rivers are bit for bit as before. Map layer `channels` (L key). `relief chan`: Hack 0.46 to 0.63
-  at 600 m to 10 m cells, all three kinds of terrain. Seen on the map: courses step along the lattice and divides
-  run on block edges (geometry still cells, as expected).
-- Open: the 100 ms tile line no longer holds on this branch. map_check jumps max 161 ms before step 1 (smooth
-  correction's wider rings), 175 ms after (p95 125 to 141 ms); flight still passes (max 61 ms). Step 3 adds two
-  to three times the tile cost, so this has to be solved before or with step 3.
-- Next: step 2, channels as curves through shared edge crossings, drawn on the map; no channel on a grid line.
+Updated 2026-12-14. M1 (map), branch `claude/relief` (unmerged). In progress: "Mountain fronts are as steep as real
+ones (50 to 70% slopes where ranges are young), and slope and drainage statistics ... within the range of real data."
+- Plan: docs/decisions/0025. Measure: `relief gen` against ten real DEMs (young ranges: slope median 0.49 to 0.66,
+  pits under 2%, concavity 0.20 to 0.44, Hack 0.41 to 0.50).
+- Step 1 done: every land cell drains at every level (generator 14; elevation and rivers unchanged); map layer
+  `channels`; `relief chan` Hack 0.46 to 0.63. Courses still step on the lattice (expected until step 2).
+- Open: map_check jumps max 175 ms against 100 ms (161 ms before step 1); solve before or with step 3.
+- Next: step 2, channels as curves through shared edge crossings; no channel on a grid line.
 
 ## Before the replan (history)
 
