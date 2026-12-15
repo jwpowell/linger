@@ -8,14 +8,14 @@ Updated 2026-12-14. Milestone M1 (map). Branch `claude/relief` (worktree .claude
 In progress: "Mountain fronts are as steep as real ones (50 to 70% slopes where ranges are young), and slope and
 drainage statistics of a generated region sit within the range of real elevation data for the same kind of terrain."
 
-- Measure: `relief gen` against ten real DEM regions (docs/references/dem.md). Real young ranges: 30 m slope median
-  0.49 to 0.66, 1 km front p90 0.59 to 0.84; axis bias and seams about 1.0. Main: median 0.055, front 0.06,
-  12 to 24% of area in closed pits, seams 2.65 (the map's block grid lines).
-- Tried and dropped: drainage assigned per 2x2 block (WIP commit); numbers moved, the hillshade became a lattice.
-- Uncommitted: smooth mean correction in the cascade. Seams 2.65 to 1.58, axis bias 1.15 to 1.03, no grid lines
-  by eye; planet tests pass; tiles 2 to 11 ms. It moves the M3 site about 400 m, and the near-field bank test
-  then fails (drawn bank zigzag 1.6 m against 0.3 x triangles) at the new wash.
-- Next: settle the site question (see the session report), then valleys as continuous fields scaled by setting.
+- Measure: `relief gen` against ten real DEM regions (docs/references/dem.md); real young ranges: 30 m slope median
+  0.49 to 0.66, pits under 2%, concavity 0.20 to 0.44, axis bias and seams about 1.0.
+- Done: smooth mean correction (seams 2.65 to 1.58, no grid lines by eye); pre-replan tests deleted (Jeremy's rule).
+- Two tries at drainage failed: per-block channels (a lattice), gullies scaled by setting (slopes right at 0.46 to
+  0.54, but combed noise: pits 15 to 29%, concavity 0.05, inland holes below sea level; not committed).
+- What is wrong: relief is added level by level from one ring of parents, so no level can make valleys that join
+  into networks. Next: carry the drainage tree down the levels as data (as rivers are) and carve valleys as a
+  continuous field from distance to those channels, under the smooth correction. Design first, then build.
 
 ## Before the replan (history)
 
