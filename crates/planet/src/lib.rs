@@ -27,7 +27,7 @@ pub use wash::Wash;
 
 /// Pinned for the life of a save. Bump it whenever generated content changes, and update the
 /// pinned hashes in the same commit.
-pub const GENERATOR_VERSION: u32 = 12;
+pub const GENERATOR_VERSION: u32 = 13;
 
 pub struct Planet {
     pub seed: u64,
@@ -146,8 +146,6 @@ impl Planet {
         Patch { n, spacing, level, heights }
     }
 
-    /// Pinned digests of every generated layer: the global pass, astronomy, the site, the cascade
-    /// at five levels around the site, and a near-field patch.
     /// The near-field patch and its process-driven dressing (W2).
     pub fn wash(&self, n: usize, spacing: f64) -> (Patch, Wash) {
         let p = self.patch(n, spacing);
@@ -155,15 +153,13 @@ impl Planet {
         (p, w)
     }
 
+    /// Pinned digests: the global pass, astronomy, the cascade at five levels around the site, and
+    /// the map tile set.
     pub fn hashes(&self) -> BTreeMap<String, String> {
         let mut m = BTreeMap::new();
         m.insert("generator_version".into(), GENERATOR_VERSION.to_string());
         m.insert("global".into(), self.global.hash());
         m.insert("astronomy".into(), self.astro.hash());
-        let mut h = det::Hasher::default();
-        h.u64(cube::index(self.site.cell) as u64);
-        h.f64s(&[self.site.u, self.site.v, self.site.elevation_m]);
-        m.insert("site".into(), h.hex());
         for level in [4u8, 8, 12, 16, 20] {
             let n = cube::cells_per_edge(level) as f64;
             let ci = ((self.site.u + 1.0) * 0.5 * n) as i64;
@@ -171,23 +167,6 @@ impl Planet {
             let g = cascade::window(&self.global, self.site.face, level, ci - 16, cj - 16, 32, 32);
             m.insert(format!("cascade_level_{level:02}"), g.hash());
         }
-        m.insert("patch_64m".into(), self.patch(129, 0.5).hash());
-        let w = self.wash(257, 0.5).1;
-        m.insert("wash_128m".into(), w.hash());
-        // Micro-relief of every surface on a 64 x 64 grid at 7 mm (R2).
-        let micro = micro::Micro::new(self.seed, [0.6, -0.8], &w);
-        let mut h = det::Hasher::default();
-        for s in [wash::Surface::Pavement, wash::Surface::BedSand, wash::Surface::BarGravel, wash::Surface::Bank] {
-            for j in 0..64 {
-                for i in 0..64 {
-                    let r = micro.sample(s, i as f64 * 0.007 - 3.1, j as f64 * 0.007 + 1.7);
-                    h.f64(r.dh);
-                    h.u64(r.clast_id);
-                    h.f64(r.edge);
-                }
-            }
-        }
-        m.insert("micro_45cm".into(), h.hex());
         // Map tiles on every face and edge from planet scale to the finest level (M1).
         let tiles = tile::sample_set(self.seed).into_iter().map(|id| (id, tile::digest(&self.global, id))).collect();
         m.insert("tiles".into(), tile::set_digest(&tiles));

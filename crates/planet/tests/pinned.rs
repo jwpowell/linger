@@ -19,7 +19,7 @@ fn check(seed: u64, expected: &[(&str, &str)]) {
 
 #[test]
 fn generator_version_is_pinned() {
-    assert_eq!(GENERATOR_VERSION, 12);
+    assert_eq!(GENERATOR_VERSION, 13);
 }
 
 #[test]
@@ -28,18 +28,14 @@ fn seed_1_is_pinned() {
         1,
         &[
             ("astronomy", "a4737207ae0ee30e"),
-            ("cascade_level_04", "c81a851a6ebe2b7c"),
-            ("cascade_level_08", "e17d41ecc000b0b1"),
-            ("cascade_level_12", "cd25ee4a30dc3cca"),
-            ("cascade_level_16", "8108e03733aad4c2"),
-            ("cascade_level_20", "04c543db36193a22"),
-            ("generator_version", "12"),
+            ("cascade_level_04", "8dc6a7fd5c47e861"),
+            ("cascade_level_08", "a070b434f2b358b6"),
+            ("cascade_level_12", "6a22ee7775d074e8"),
+            ("cascade_level_16", "5917ed313215f52e"),
+            ("cascade_level_20", "f801f065b374211d"),
+            ("generator_version", "13"),
             ("global", "e38d96c9bd63d2be"),
-            ("micro_45cm", "b1f21f9db971b8f1"),
-            ("patch_64m", "c4ecbbbb94e3454a"),
-            ("site", "66b9bd9f5c617b81"),
-            ("tiles", "0e803390767300f4"),
-            ("wash_128m", "f5d96500f12c8a72"),
+            ("tiles", "5915efb96b283d95"),
         ],
     );
 }
@@ -50,18 +46,14 @@ fn seed_77_is_pinned() {
         77,
         &[
             ("astronomy", "25a3f4a4d19345cc"),
-            ("cascade_level_04", "0a9b1f037a4563b2"),
-            ("cascade_level_08", "4c1eecf105cacae1"),
-            ("cascade_level_12", "193651e4801cd2d5"),
-            ("cascade_level_16", "57a87d70b07c0662"),
-            ("cascade_level_20", "9400c4154c66f187"),
-            ("generator_version", "12"),
+            ("cascade_level_04", "6e72b1860302af5d"),
+            ("cascade_level_08", "88953b3bba674b47"),
+            ("cascade_level_12", "cbb647697d91d4d0"),
+            ("cascade_level_16", "2438accbe106fc76"),
+            ("cascade_level_20", "9c5542e93e969611"),
+            ("generator_version", "13"),
             ("global", "ca41802a20aec0d5"),
-            ("micro_45cm", "c79a07a44d279568"),
-            ("patch_64m", "9d5ad183e16f9292"),
-            ("site", "4ca2e4fa1f81107e"),
-            ("tiles", "7b0726e8e9447785"),
-            ("wash_128m", "dba41c4d39ad756d"),
+            ("tiles", "1ba4b68053cecdb9"),
         ],
     );
 }

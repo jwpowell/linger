@@ -212,11 +212,20 @@ fn gather(grids: &[Option<Grid>; 6], face: u8, level: u8, i0: i64, j0: i64, w: u
     out
 }
 
-/// Parent cells a child window needs: every parent of a child, plus two rings: one for the
-/// subdivision stencil and one more for the slope at the neighbouring parents (gullies).
+/// Iterations of the smooth mean correction (see `refine`): each leaves at most 0.6 of the
+/// slowest part of the residual; four leave the seams where eight do (relief seam 1.58).
+const SMOOTH_ITERS: i64 = 4;
+const SMOOTH_STEP: f64 = 1.6;
+/// Parent rings the correction reads beyond the blocks it corrects: one per iteration, one for
+/// the final subdivision.
+const SMOOTH_RING: i64 = SMOOTH_ITERS + 1;
+
+/// Parent cells a child window needs: every parent of a child, the correction's rings, one ring
+/// for the subdivision stencil and one more for the slope at the neighbouring parents (gullies).
 fn parent_span(i0: i64, j0: i64, w: usize, h: usize) -> (i64, i64, usize, usize) {
-    let (pi0, pj0) = ((i0 >> 1) - 2, (j0 >> 1) - 2);
-    let (pi1, pj1) = (((i0 + w as i64 - 1) >> 1) + 2, ((j0 + h as i64 - 1) >> 1) + 2);
+    let ring = SMOOTH_RING + 2;
+    let (pi0, pj0) = ((i0 >> 1) - ring, (j0 >> 1) - ring);
+    let (pi1, pj1) = (((i0 + w as i64 - 1) >> 1) + ring, ((j0 + h as i64 - 1) >> 1) + ring);
     (pi0, pj0, (pi1 - pi0 + 1) as usize, (pj1 - pj0 + 1) as usize)
 }
 
@@ -344,13 +353,14 @@ fn refine(g: &Global, parent: &Grid, face: u8, level: u8, i0: i64, j0: i64, w: u
         let v = ((1.0 - re / m) * 0.5).max(0.0).sqrt();
         amp_sum * m * v
     };
-    // Valley depths over the rectangle grown to whole 2x2 blocks, each computed once: a child's
-    // value and its block mean read the same table, so the bits match computing them in place.
     // Every child value over the rectangle grown to whole 2x2 blocks, computed once: a child's
     // value and its block mean read the same table, so the bits match computing them in place.
-    let (gi0, gj0) = (i0 & !1, j0 & !1);
-    let gw = (((i0 + w as i64 - 1) | 1) - gi0 + 1) as usize;
-    let gh = (((j0 + h as i64 - 1) | 1) - gj0 + 1) as usize;
+    // The blocks to correct, and the children of the blocks the correction reads around them.
+    let (bi0, bj0) = (i0 & !1, j0 & !1);
+    let bw = ((((i0 + w as i64 - 1) | 1) - bi0 + 1) / 2) as usize;
+    let bh = ((((j0 + h as i64 - 1) | 1) - bj0 + 1) / 2) as usize;
+    let (gi0, gj0) = (bi0 - 2 * SMOOTH_RING, bj0 - 2 * SMOOTH_RING);
+    let (gw, gh) = (2 * (bw + 2 * SMOOTH_RING as usize), 2 * (bh + 2 * SMOOTH_RING as usize));
     let pk = |i: i64, j: i64| {
         let i = i.clamp(parent.i0, parent.i0 + parent.w as i64 - 1);
         let j = j.clamp(parent.j0, parent.j0 + parent.h as i64 - 1);
@@ -391,11 +401,78 @@ fn refine(g: &Global, parent: &Grid, face: u8, level: u8, i0: i64, j0: i64, w: u
         }
     }
     let at = |ci: i64, cj: i64| &pre[(cj - gj0) as usize * gw + (ci - gi0) as usize];
+
+    // The mean correction (I3). A child's own value is subdivision plus detail; each block's
+    // residual r (the parent less the four children's mean) must be added back so the block
+    // keeps its parent's mean. Adding it as a constant per block leaves a step on every block
+    // edge wherever the detail has energy at the block's scale (the grid lines once seen on the
+    // map). Instead the correction is the same smooth subdivision S of a field y chosen so that
+    // M S y = r, M the block mean: Richardson iterations y += ω (r - M S y), where M S is the
+    // 6/64, 1/64 stencil below with eigenvalues in [1/4, 1]. Each iteration reads one parent
+    // ring further, so the window carries SMOOTH_RING rings, and a cell's value is the same
+    // arithmetic whichever window asks for it (I1). What the iterations leave is added per
+    // block, so the mean is exact to rounding.
+    let candidate = |q: &Pre, pr: f64| q.sub + amp * pr * q.noise + q.gully;
+    let (rw, rh) = (gw / 2, gh / 2);
+    let mut res = vec![0.0; rw * rh];
+    for (b, r) in res.iter_mut().enumerate() {
+        let (pi, pj) = ((gi0 >> 1) + (b % rw) as i64, (gj0 >> 1) + (b / rw) as i64);
+        let pc = pk(pi, pj);
+        let (ci, cj) = (2 * pi, 2 * pj);
+        let pr = parent.rough[pc];
+        let m = (candidate(at(ci, cj), pr)
+            + candidate(at(ci + 1, cj), pr)
+            + candidate(at(ci, cj + 1), pr)
+            + candidate(at(ci + 1, cj + 1), pr))
+            * 0.25;
+        *r = parent.elev[pc] - m;
+    }
+    let mut y = res.clone();
+    let mut next = y.clone();
+    for n in 1..=SMOOTH_ITERS as usize {
+        for bj in n..rh - n {
+            for bi in n..rw - n {
+                let v = |di: isize, dj: isize| y[(bj as isize + dj) as usize * rw + (bi as isize + di) as usize];
+                let ms = (36.0 * v(0, 0)
+                    + 6.0 * (v(1, 0) + v(-1, 0) + v(0, 1) + v(0, -1))
+                    + (v(1, 1) + v(-1, 1) + v(1, -1) + v(-1, -1)))
+                    * (1.0 / 64.0);
+                let b = bj * rw + bi;
+                next[b] = y[b] + SMOOTH_STEP * (res[b] - ms);
+            }
+        }
+        std::mem::swap(&mut y, &mut next);
+        next.copy_from_slice(&y);
+    }
+    // The correction at each child of the blocks: S y, plus what remains of its block's residual.
+    let ring = SMOOTH_RING as usize;
+    let yv = |pi: i64, pj: i64| y[(pj - (gj0 >> 1)) as usize * rw + (pi - (gi0 >> 1)) as usize];
+    let sy = |ci: i64, cj: i64| {
+        let (pi, pj) = (ci >> 1, cj >> 1);
+        let ni = if ci & 1 == 0 { pi - 1 } else { pi + 1 };
+        let nj = if cj & 1 == 0 { pj - 1 } else { pj + 1 };
+        0.5625 * yv(pi, pj) + 0.1875 * yv(ni, pj) + 0.1875 * yv(pi, nj) + 0.0625 * yv(ni, nj)
+    };
+    let mut corr = vec![0.0; 4 * bw * bh];
+    for b in 0..bw * bh {
+        let (pi, pj) = ((bi0 >> 1) + (b % bw) as i64, (bj0 >> 1) + (b / bw) as i64);
+        let (ci, cj) = (2 * pi, 2 * pj);
+        let x = [sy(ci, cj), sy(ci + 1, cj), sy(ci, cj + 1), sy(ci + 1, cj + 1)];
+        let left = res[(b / bw + ring) * rw + b % bw + ring] - (x[0] + x[1] + x[2] + x[3]) * 0.25;
+        for k in 0..4 {
+            corr[4 * b + k] = x[k] + left;
+        }
+    }
+    let corrected = |ci: i64, cj: i64| {
+        let b = ((cj - bj0) >> 1) as usize * bw + ((ci - bi0) >> 1) as usize;
+        let pr = parent.rough[pk(ci >> 1, cj >> 1)];
+        candidate(at(ci, cj), pr) + corr[4 * b + ((cj & 1) * 2 + (ci & 1)) as usize]
+    };
+
     // Rivers: the block of every river parent, once (river::refine_block, I3).
-    let (bw, bh) = (gw / 2, gh / 2);
     let blocks: Vec<Option<river::Block>> = (0..bw * bh)
         .map(|b| {
-            let (pi, pj) = ((gi0 >> 1) + (b % bw) as i64, (gj0 >> 1) + (b / bw) as i64);
+            let (pi, pj) = ((bi0 >> 1) + (b % bw) as i64, (bj0 >> 1) + (b / bw) as i64);
             let pc = pk(pi, pj);
             if !river::is_river(parent.river[pc]) {
                 return None;
@@ -413,7 +490,7 @@ fn refine(g: &Global, parent: &Grid, face: u8, level: u8, i0: i64, j0: i64, w: u
             Some(river::refine_block(seed, face, level, pi, pj, &par))
         })
         .collect();
-    let block_of = |ci: i64, cj: i64| blocks[((cj - gj0) >> 1) as usize * bw + ((ci - gi0) >> 1) as usize].as_ref();
+    let block_of = |ci: i64, cj: i64| blocks[((cj - bj0) >> 1) as usize * bw + ((ci - bi0) >> 1) as usize].as_ref();
     let mut out = Grid::with_capacity(face, level, i0, j0, w, h);
     for cj in j0..j0 + h as i64 {
         for ci in i0..i0 + w as i64 {
@@ -422,36 +499,29 @@ fn refine(g: &Global, parent: &Grid, face: u8, level: u8, i0: i64, j0: i64, w: u
             let mean = |f: fn(&Pre) -> f64| sibs.iter().map(|q| f(q)).sum::<f64>() * 0.25;
             let me = at(ci, cj);
             let pc = pk(ci >> 1, cj >> 1);
-            let (pe, pr) = (parent.elev[pc], parent.rough[pc]);
+            let pe = parent.elev[pc];
             // Roughness itself varies a little from cell to cell (patchy terrain), never below zero.
             let mut r = (me.rough * (1.0 + 0.12 * noise(T_ROUGH, ci, cj))).max(0.0);
             if level > ROUGH_RELAX_FROM {
                 r = SURFACE_ROUGHNESS_M + (r - SURFACE_ROUGHNESS_M) * ROUGH_RELAX;
             }
-            let regular = |q: &Pre| {
-                let mut e = q.sub + (pe - mean(|q| q.sub)) + amp * pr * (q.noise - mean(|q| q.noise));
-                if gullies {
-                    e += q.gully - mean(|q| q.gully);
-                }
-                e
-            };
             let kid = ((cj - bj) * 2 + (ci - bi)) as usize;
             let (e, rf, fl) = match block_of(ci, cj) {
-                None => (regular(me), 0, 0.0),
+                None => (corrected(ci, cj), 0, 0.0),
                 Some(b) if river::is_river(b.flags[kid]) => (b.bed[kid], b.flags[kid], b.flow[kid]),
                 Some(b) => {
                     // A bank: its own relief, raised with the other banks of the block so the four
                     // children still average to the parent (I3).
                     let (mut sum, mut banks) = (0.0, 0.0);
-                    for (k, q) in sibs.iter().enumerate() {
+                    for (k, &(x, y)) in [(bi, bj), (bi + 1, bj), (bi, bj + 1), (bi + 1, bj + 1)].iter().enumerate() {
                         if river::is_river(b.flags[k]) {
                             sum += b.bed[k];
                         } else {
-                            sum += regular(q);
+                            sum += corrected(x, y);
                             banks += 1.0;
                         }
                     }
-                    (regular(me) + (4.0 * pe - sum) / banks, 0, 0.0)
+                    (corrected(ci, cj) + (4.0 * pe - sum) / banks, 0, 0.0)
                 }
             };
             out.elev.push(e);

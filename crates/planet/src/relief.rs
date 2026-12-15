@@ -207,7 +207,11 @@ pub fn measure(h: &[f64], w: usize, ht: usize, dx: f64, dy: f64) -> Stats {
                 if j % p == 0 { (on, non) = (on + sy, non + 1) } else { (off, noff) = (off + sy, noff + 1) }
             }
         }
-        seam = seam.max((on / non as f64) / (off / noff as f64));
+        let ratio = (on / non as f64) / (off / noff as f64);
+        if std::env::var_os("RELIEF_SEAMS").is_some() {
+            eprintln!("  seam p={p}: {ratio:.3}");
+        }
+        seam = seam.max(ratio);
         p *= 2;
     }
     s.seam = seam;

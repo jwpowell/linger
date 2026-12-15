@@ -148,7 +148,7 @@ fn image(g: &Global, c: usize, level: u8, side: usize, path: &str) {
             let gx = (e(i + 1, j) - e(i.saturating_sub(1), j)) / (2.0 * dx);
             let gy = (e(i, j + 1) - e(i, j.saturating_sub(1))) / (2.0 * dx);
             let n = [-gx, -gy, 1.0];
-            let l = [-0.5, -0.5, 0.7071];
+            let l = [-0.5, -0.5, std::f64::consts::FRAC_1_SQRT_2];
             let v = (n[0] * l[0] + n[1] * l[1] + n[2] * l[2]) / (n[0] * n[0] + n[1] * n[1] + 1.0).sqrt();
             let water = win.elev[j * side + i] < 0.0;
             px.push(if water { 40 } else { (v.clamp(0.0, 1.0) * 235.0 + 20.0) as u8 });
