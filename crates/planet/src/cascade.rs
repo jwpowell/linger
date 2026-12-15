@@ -9,6 +9,7 @@
 use crate::cube;
 use crate::det;
 use crate::global::{self, Biome, Global};
+use crate::river;
 
 /// Finest level: about 1.2 cm cells at the centre of a face for an Earth-sized planet.
 pub const MAX_LEVEL: u8 = 21;
@@ -60,6 +61,10 @@ pub struct Grid {
     pub rain: Vec<f64>,
     /// Tectonic plate.
     pub plate: Vec<u16>,
+    /// River flags (`river::RIVER` and directions), 0 off the rivers.
+    pub river: Vec<u8>,
+    /// Discharge of river cells (m³/yr), 0 elsewhere.
+    pub flow: Vec<f64>,
 }
 
 /// Every layer of one cell. Temperature and biome are derived from the refined fields by the
@@ -72,6 +77,7 @@ pub struct Layers {
     pub precipitation: f64,
     pub plate: u16,
     pub biome: Biome,
+    pub river: u8,
 }
 
 impl Grid {
@@ -91,6 +97,8 @@ impl Grid {
             tsl: v(),
             rain: v(),
             plate: Vec::with_capacity(n),
+            river: Vec::with_capacity(n),
+            flow: v(),
         }
     }
 
@@ -101,6 +109,8 @@ impl Grid {
         self.tsl.push(o.tsl[k]);
         self.rain.push(o.rain[k]);
         self.plate.push(o.plate[k]);
+        self.river.push(o.river[k]);
+        self.flow.push(o.flow[k]);
     }
 
     pub fn index(&self, i: i64, j: i64) -> usize {
@@ -118,6 +128,7 @@ impl Grid {
             precipitation: p,
             plate: self.plate[k],
             biome: global::biome_of(t, p, e),
+            river: self.river[k],
         }
     }
 
@@ -139,6 +150,10 @@ impl Grid {
         for &p in &self.plate {
             h.u64(p as u64);
         }
+        for &r in &self.river {
+            h.u64(r as u64);
+        }
+        h.f64s(&self.flow);
         h.hex()
     }
 
@@ -265,6 +280,8 @@ fn root(g: &Global, face: u8, r: Rect) -> Grid {
             out.tsl.push(g.temperature_sl[k]);
             out.rain.push(g.precipitation[k]);
             out.plate.push(g.plate[k]);
+            out.river.push(g.river[k]);
+            out.flow.push(if g.river[k] != 0 { g.discharge[k] } else { 0.0 });
         }
     }
     out
@@ -374,6 +391,29 @@ fn refine(g: &Global, parent: &Grid, face: u8, level: u8, i0: i64, j0: i64, w: u
         }
     }
     let at = |ci: i64, cj: i64| &pre[(cj - gj0) as usize * gw + (ci - gi0) as usize];
+    // Rivers: the block of every river parent, once (river::refine_block, I3).
+    let (bw, bh) = (gw / 2, gh / 2);
+    let blocks: Vec<Option<river::Block>> = (0..bw * bh)
+        .map(|b| {
+            let (pi, pj) = ((gi0 >> 1) + (b % bw) as i64, (gj0 >> 1) + (b / bw) as i64);
+            let pc = pk(pi, pj);
+            if !river::is_river(parent.river[pc]) {
+                return None;
+            }
+            let nb = river::STEP.map(|(di, dj)| pk(pi + di, pj + dj));
+            let par = river::Parent {
+                elev: parent.elev[pc],
+                flags: parent.river[pc],
+                flow: parent.flow[pc],
+                nbr_elev: nb.map(|k| parent.elev[k]),
+                nbr_flow: nb.map(|k| parent.flow[k]),
+                // The river bit means the same in every face's frame (directions do not).
+                out_is_river: river::is_river(parent.river[nb[river::out_dir(parent.river[pc])]]),
+            };
+            Some(river::refine_block(seed, face, level, pi, pj, &par))
+        })
+        .collect();
+    let block_of = |ci: i64, cj: i64| blocks[((cj - gj0) >> 1) as usize * bw + ((ci - gi0) >> 1) as usize].as_ref();
     let mut out = Grid::with_capacity(face, level, i0, j0, w, h);
     for cj in j0..j0 + h as i64 {
         for ci in i0..i0 + w as i64 {
@@ -388,12 +428,36 @@ fn refine(g: &Global, parent: &Grid, face: u8, level: u8, i0: i64, j0: i64, w: u
             if level > ROUGH_RELAX_FROM {
                 r = SURFACE_ROUGHNESS_M + (r - SURFACE_ROUGHNESS_M) * ROUGH_RELAX;
             }
-            let mut e = me.sub + (pe - mean(|q| q.sub)) + amp * pr * (me.noise - mean(|q| q.noise));
-            if gullies {
-                e += me.gully - mean(|q| q.gully);
-            }
+            let regular = |q: &Pre| {
+                let mut e = q.sub + (pe - mean(|q| q.sub)) + amp * pr * (q.noise - mean(|q| q.noise));
+                if gullies {
+                    e += q.gully - mean(|q| q.gully);
+                }
+                e
+            };
+            let kid = ((cj - bj) * 2 + (ci - bi)) as usize;
+            let (e, rf, fl) = match block_of(ci, cj) {
+                None => (regular(me), 0, 0.0),
+                Some(b) if river::is_river(b.flags[kid]) => (b.bed[kid], b.flags[kid], b.flow[kid]),
+                Some(b) => {
+                    // A bank: its own relief, raised with the other banks of the block so the four
+                    // children still average to the parent (I3).
+                    let (mut sum, mut banks) = (0.0, 0.0);
+                    for (k, q) in sibs.iter().enumerate() {
+                        if river::is_river(b.flags[k]) {
+                            sum += b.bed[k];
+                        } else {
+                            sum += regular(q);
+                            banks += 1.0;
+                        }
+                    }
+                    (regular(me) + (4.0 * pe - sum) / banks, 0, 0.0)
+                }
+            };
             out.elev.push(e);
             out.rough.push(r);
+            out.river.push(rf);
+            out.flow.push(fl);
 
             // Smooth layers: subdivided, then corrected so each 2x2 block keeps its parent's mean
             // exactly (to rounding), like elevation (I3). Uplift and temperature shift additively;

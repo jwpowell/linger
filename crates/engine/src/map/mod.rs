@@ -81,7 +81,16 @@ impl Packed {
             let t = linger_planet::global::temperature_at(grid.tsl[k], grid.elev[k]);
             let biome = linger_planet::global::biome_of(t, grid.rain[k], grid.elev[k]);
             layers.push(half(grid.uplift[k]) | half(t) << 16);
-            layers.push(half(grid.rain[k]) | (grid.plate[k] as u32 & 0xff) << 16 | (biome as u32) << 24);
+            // Rivers: the bit, the direction out, and a discharge class (doublings above the
+            // threshold) for the line's width.
+            let r = grid.river[k];
+            let river = if linger_planet::river::is_river(r) {
+                let q = (grid.flow[k] / linger_planet::river::RIVER_MIN_DISCHARGE).max(1.0).log2().min(15.0) as u32;
+                1 | (linger_planet::river::out_dir(r) as u32) << 1 | q << 3
+            } else {
+                0
+            };
+            layers.push(half(grid.rain[k]) | (grid.plate[k] as u32 & 0x1f) << 16 | (biome as u32) << 21 | river << 25);
         }
         Packed { base, rel, layers }
     }
@@ -96,11 +105,19 @@ pub enum Layer {
     Temperature,
     Rainfall,
     Biomes,
+    Rivers,
 }
 
 impl Layer {
-    pub const ALL: [Layer; 6] =
-        [Layer::Relief, Layer::Plates, Layer::Uplift, Layer::Temperature, Layer::Rainfall, Layer::Biomes];
+    pub const ALL: [Layer; 7] = [
+        Layer::Relief,
+        Layer::Plates,
+        Layer::Uplift,
+        Layer::Temperature,
+        Layer::Rainfall,
+        Layer::Biomes,
+        Layer::Rivers,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -110,6 +127,7 @@ impl Layer {
             Layer::Temperature => "temperature",
             Layer::Rainfall => "rainfall",
             Layer::Biomes => "biomes",
+            Layer::Rivers => "rivers",
         }
     }
 

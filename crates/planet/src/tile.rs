@@ -67,6 +67,65 @@ pub fn build(g: &Global, id: TileId) -> Grid {
     cascade::window(g, id.face, id.level, i0 - b, j0 - b, SIDE as usize, SIDE as usize)
 }
 
+/// Levels the pinned tile set samples: planet scale to the finest level.
+pub const SAMPLE_LEVELS: [u8; 8] = [0, 1, 3, 6, 9, 13, 17, MAX_LEVEL];
+
+/// A fixed set of tiles for pinning (M1: "the same seed gives the same planet bit for bit on two
+/// machines, whatever order tiles were asked for"). On every face at each of SAMPLE_LEVELS: the
+/// four corner tiles, whose borders cross two face edges and a cube corner, a tile on the middle of
+/// each edge, and two interior tiles placed by hash. Sorted, without repeats.
+pub fn sample_set(seed: u64) -> Vec<TileId> {
+    let mut v = Vec::new();
+    for face in 0..6u8 {
+        for level in SAMPLE_LEVELS {
+            let n = TileId::tiles_per_edge(level);
+            let m = n / 2;
+            let mut put = |x: u32, y: u32| v.push(TileId { face, level, x, y });
+            for (x, y) in [(0, 0), (n - 1, 0), (0, n - 1), (n - 1, n - 1), (m, 0), (0, m), (n - 1, m), (m, n - 1)] {
+                put(x, y);
+            }
+            for k in 0..2 {
+                let h = crate::det::hash(seed, 0x711E, face as i64, level as i64, k, 0);
+                put((h % n as u64) as u32, ((h >> 32) % n as u64) as u32);
+            }
+        }
+    }
+    v.sort();
+    v.dedup();
+    v
+}
+
+/// Bit-exact digest of a tile: every layer of every cell, border included.
+pub fn digest(g: &Global, id: TileId) -> u64 {
+    let mut h = crate::det::Hasher::default();
+    h.u64(id.key());
+    let grid = build(g, id);
+    h.f64s(&grid.elev);
+    h.f64s(&grid.rough);
+    h.f64s(&grid.uplift);
+    h.f64s(&grid.tsl);
+    h.f64s(&grid.rain);
+    for &p in &grid.plate {
+        h.u64(p as u64);
+    }
+    for &r in &grid.river {
+        h.u64(r as u64);
+    }
+    h.f64s(&grid.flow);
+    h.finish()
+}
+
+/// One digest over tiles' digests, taken in the order of their ids so it names the set, not the
+/// order it was built in.
+pub fn set_digest(digests: &std::collections::BTreeMap<TileId, u64>) -> String {
+    let mut h = crate::det::Hasher::default();
+    for (id, d) in digests {
+        h.u64(id.key());
+        h.u64(*d);
+    }
+    h.hex()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
