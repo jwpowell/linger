@@ -25,6 +25,16 @@ const ROUGH_RELAX: f64 = 0.8;
 const ROUGH_RELAX_FROM: u8 = 6;
 const SURFACE_ROUGHNESS_M: f64 = 2.0;
 
+/// Gullies (levels GULLY_FROM to GULLY_TO, about 600 m down to 10 m cells): water cuts slopes
+/// into valleys that run downhill, deeper where the slope is steeper (stream power grows with
+/// slope). Each level adds V-shaped valleys across the parent's downhill direction, one per
+/// parent cell, with relief GULLY_K times the drop across that width. Later levels cut the walls
+/// the earlier ones made, which branches the valleys. After Phacelle noise (Runevision, 2025):
+/// stripes oriented by a smooth direction field, blended as phasors so neighbours never cancel.
+const GULLY_FROM: u8 = 7;
+const GULLY_TO: u8 = 13;
+const GULLY_K: f64 = 0.4;
+
 const T_DETAIL: u64 = 101;
 const T_ROUGH: u64 = 102;
 const T_PLATE: u64 = 104;
@@ -51,12 +61,10 @@ pub struct Grid {
     pub rain: Vec<f64>,
     /// Tectonic plate.
     pub plate: Vec<u16>,
-    /// Drainage flags (`river::DRAIN`, `river::RIVER` and directions), 0 at sea.
+    /// River flags (`river::RIVER` and directions), 0 off the rivers.
     pub river: Vec<u8>,
-    /// Discharge (m³/yr) of draining cells, 0 at sea.
+    /// Discharge of river cells (m³/yr), 0 elsewhere.
     pub flow: Vec<f64>,
-    /// Channel floor depth below the cell's mean elevation (m), 0 at sea (decision 0025).
-    pub gap: Vec<f64>,
 }
 
 /// Every layer of one cell. Temperature and biome are derived from the refined fields by the
@@ -91,7 +99,6 @@ impl Grid {
             plate: Vec::with_capacity(n),
             river: Vec::with_capacity(n),
             flow: v(),
-            gap: v(),
         }
     }
 
@@ -104,7 +111,6 @@ impl Grid {
         self.plate.push(o.plate[k]);
         self.river.push(o.river[k]);
         self.flow.push(o.flow[k]);
-        self.gap.push(o.gap[k]);
     }
 
     pub fn index(&self, i: i64, j: i64) -> usize {
@@ -148,7 +154,6 @@ impl Grid {
             h.u64(r as u64);
         }
         h.f64s(&self.flow);
-        h.f64s(&self.gap);
         h.hex()
     }
 
@@ -277,7 +282,6 @@ fn root(g: &Global, face: u8, r: Rect) -> Grid {
             out.plate.push(g.plate[k]);
             out.river.push(g.river[k]);
             out.flow.push(if g.river[k] != 0 { g.discharge[k] } else { 0.0 });
-            out.gap.push(g.gap[k]);
         }
     }
     out
@@ -306,6 +310,42 @@ fn refine(g: &Global, parent: &Grid, face: u8, level: u8, i0: i64, j0: i64, w: u
         (0.5625 * a + 0.1875 * b + 0.1875 * c + 0.0625 * d, 0.5625 * ra + 0.1875 * rb + 0.1875 * rc + 0.0625 * rd)
     };
     let noise = |tag: u64, ci: i64, cj: i64| det::gauss(det::hash(seed, tag, face as i64, level as i64, ci, cj));
+    let gullies = (GULLY_FROM..=GULLY_TO).contains(&level);
+    // Valley depth at child cell (ci, cj), before the block mean is taken out.
+    let gully = |ci: i64, cj: i64| {
+        // Child centre in parent lattice units, and the four parent centres around it.
+        let (x, y) = ((ci as f64 + 0.5) * 0.5 - 0.5, (cj as f64 + 0.5) * 0.5 - 0.5);
+        let (qx, qy) = (x.floor(), y.floor());
+        let (tx, ty) = (x - qx, y - qy);
+        let (mut re, mut im, mut amp_sum) = (0.0, 0.0, 0.0);
+        for (dx, dy, wq) in
+            [(0, 0, (1.0 - tx) * (1.0 - ty)), (1, 0, tx * (1.0 - ty)), (0, 1, (1.0 - tx) * ty), (1, 1, tx * ty)]
+        {
+            let (qi, qj) = (qx as i64 + dx, qy as i64 + dy);
+            // Downhill gradient at the parent, metres per parent cell.
+            let gx = (p(qi + 1, qj).0 - p(qi - 1, qj).0) * 0.5;
+            let gy = (p(qi, qj + 1).0 - p(qi, qj - 1).0) * 0.5;
+            let g = (gx * gx + gy * gy).sqrt();
+            if g <= 0.0 {
+                continue;
+            }
+            // Across-slope coordinate in parent cells; one valley per parent cell.
+            let across = (x * -gy + y * gx) / g;
+            re += wq * det::cos_turn(across);
+            im += wq * det::sin_turn(across);
+            amp_sum += wq * GULLY_K * g;
+        }
+        let m = (re * re + im * im).sqrt();
+        if m <= 1e-12 {
+            return 0.0;
+        }
+        // A V valley where the blended phase is zero: |sin(θ/2)| = sqrt((1 - cos θ) / 2), in
+        // [0, 1]. Where directions disagree the phasors partly cancel (m < 1) and the valleys fade.
+        let v = ((1.0 - re / m) * 0.5).max(0.0).sqrt();
+        amp_sum * m * v
+    };
+    // Valley depths over the rectangle grown to whole 2x2 blocks, each computed once: a child's
+    // value and its block mean read the same table, so the bits match computing them in place.
     // Every child value over the rectangle grown to whole 2x2 blocks, computed once: a child's
     // value and its block mean read the same table, so the bits match computing them in place.
     let (gi0, gj0) = (i0 & !1, j0 & !1);
@@ -329,6 +369,7 @@ fn refine(g: &Global, parent: &Grid, face: u8, level: u8, i0: i64, j0: i64, w: u
         sub: f64,
         rough: f64,
         noise: f64,
+        gully: f64,
         uplift: f64,
         tsl: f64,
         rain: f64,
@@ -342,6 +383,7 @@ fn refine(g: &Global, parent: &Grid, face: u8, level: u8, i0: i64, j0: i64, w: u
                 sub,
                 rough,
                 noise: noise(T_DETAIL, ci, cj),
+                gully: if gullies { gully(ci, cj) } else { 0.0 },
                 uplift: smooth(&parent.uplift, &k),
                 tsl: smooth(&parent.tsl, &k),
                 rain: smooth(&parent.rain, &k),
@@ -349,64 +391,26 @@ fn refine(g: &Global, parent: &Grid, face: u8, level: u8, i0: i64, j0: i64, w: u
         }
     }
     let at = |ci: i64, cj: i64| &pre[(cj - gj0) as usize * gw + (ci - gi0) as usize];
-    // Detail before the drainage: smooth subdivision, the block-mean correction and noise.
-    let regular = |q: &Pre, sibs: &[&Pre; 4], pe: f64, pr: f64| {
-        let mean = |f: fn(&Pre) -> f64| sibs.iter().map(|q| f(q)).sum::<f64>() * 0.25;
-        q.sub + (pe - mean(|q| q.sub)) + amp * pr * (q.noise - mean(|q| q.noise))
-    };
-    let cell_m = g.radius_m * std::f64::consts::FRAC_PI_2 / cube::cells_per_edge(level) as f64;
-    // Drainage: the block of every draining parent, once (river::refine_block, decision 0025).
-    // Children on the channel take their floors and gaps from it; the others keep their own
-    // detail and are raised so the four average to the parent exactly (I3), then take gaps.
-    struct Drained {
-        elev: [f64; 4],
-        gap: [f64; 4],
-        flags: [u8; 4],
-        flow: [f64; 4],
-    }
+    // Rivers: the block of every river parent, once (river::refine_block, I3).
     let (bw, bh) = (gw / 2, gh / 2);
-    let blocks: Vec<Option<Drained>> = (0..bw * bh)
-        .map(|bk| {
-            let (pi, pj) = ((gi0 >> 1) + (bk % bw) as i64, (gj0 >> 1) + (bk / bw) as i64);
+    let blocks: Vec<Option<river::Block>> = (0..bw * bh)
+        .map(|b| {
+            let (pi, pj) = ((gi0 >> 1) + (b % bw) as i64, (gj0 >> 1) + (b / bw) as i64);
             let pc = pk(pi, pj);
-            if !river::drains(parent.river[pc]) {
+            if !river::is_river(parent.river[pc]) {
                 return None;
             }
             let nb = river::STEP.map(|(di, dj)| pk(pi + di, pj + dj));
             let par = river::Parent {
                 elev: parent.elev[pc],
-                gap: parent.gap[pc],
                 flags: parent.river[pc],
                 flow: parent.flow[pc],
                 nbr_elev: nb.map(|k| parent.elev[k]),
-                nbr_gap: nb.map(|k| parent.gap[k]),
                 nbr_flow: nb.map(|k| parent.flow[k]),
-                // The drain bit means the same in every face's frame (directions do not).
-                out_drains: river::drains(parent.river[nb[river::out_dir(parent.river[pc])]]),
+                // The river bit means the same in every face's frame (directions do not).
+                out_is_river: river::is_river(parent.river[nb[river::out_dir(parent.river[pc])]]),
             };
-            let (bi, bj) = (2 * pi, 2 * pj);
-            let sibs = [(bi, bj), (bi + 1, bj), (bi, bj + 1), (bi + 1, bj + 1)].map(|(x, y)| at(x, y));
-            let (pe, pr) = (parent.elev[pc], parent.rough[pc]);
-            let smooth = sibs.map(|q| regular(q, &sibs, pe, pr));
-            let mut b = river::refine_block(seed, face, level, pi, pj, &par, &smooth);
-            let mut elev = [0.0; 4];
-            let (mut sum, mut banks) = (0.0, 0.0);
-            for k in 0..4 {
-                elev[k] = if b.on[k] { b.elev[k] } else { smooth[k] };
-                sum += elev[k];
-                banks += (!b.on[k]) as u8 as f64;
-            }
-            for k in 0..4 {
-                if banks == 0.0 {
-                    // The channel fills the block: centred on the parent.
-                    elev[k] += pe - sum * 0.25;
-                } else if !b.on[k] {
-                    elev[k] += (4.0 * pe - sum) / banks;
-                }
-            }
-            let want = std::array::from_fn(|k| river::want_gap(sibs[k].uplift, elev[k], cell_m));
-            river::finish(&mut b, &elev, &want);
-            Some(Drained { elev, gap: b.gap, flags: b.flags, flow: b.flow })
+            Some(river::refine_block(seed, face, level, pi, pj, &par))
         })
         .collect();
     let block_of = |ci: i64, cj: i64| blocks[((cj - gj0) >> 1) as usize * bw + ((ci - gi0) >> 1) as usize].as_ref();
@@ -424,16 +428,36 @@ fn refine(g: &Global, parent: &Grid, face: u8, level: u8, i0: i64, j0: i64, w: u
             if level > ROUGH_RELAX_FROM {
                 r = SURFACE_ROUGHNESS_M + (r - SURFACE_ROUGHNESS_M) * ROUGH_RELAX;
             }
+            let regular = |q: &Pre| {
+                let mut e = q.sub + (pe - mean(|q| q.sub)) + amp * pr * (q.noise - mean(|q| q.noise));
+                if gullies {
+                    e += q.gully - mean(|q| q.gully);
+                }
+                e
+            };
             let kid = ((cj - bj) * 2 + (ci - bi)) as usize;
-            let (e, rf, fl, gp) = match block_of(ci, cj) {
-                None => (regular(me, &sibs, pe, pr), 0, 0.0, 0.0),
-                Some(b) => (b.elev[kid], b.flags[kid], b.flow[kid], b.gap[kid]),
+            let (e, rf, fl) = match block_of(ci, cj) {
+                None => (regular(me), 0, 0.0),
+                Some(b) if river::is_river(b.flags[kid]) => (b.bed[kid], b.flags[kid], b.flow[kid]),
+                Some(b) => {
+                    // A bank: its own relief, raised with the other banks of the block so the four
+                    // children still average to the parent (I3).
+                    let (mut sum, mut banks) = (0.0, 0.0);
+                    for (k, q) in sibs.iter().enumerate() {
+                        if river::is_river(b.flags[k]) {
+                            sum += b.bed[k];
+                        } else {
+                            sum += regular(q);
+                            banks += 1.0;
+                        }
+                    }
+                    (regular(me) + (4.0 * pe - sum) / banks, 0, 0.0)
+                }
             };
             out.elev.push(e);
             out.rough.push(r);
             out.river.push(rf);
             out.flow.push(fl);
-            out.gap.push(gp);
 
             // Smooth layers: subdivided, then corrected so each 2x2 block keeps its parent's mean
             // exactly (to rounding), like elevation (I3). Uplift and temperature shift additively;

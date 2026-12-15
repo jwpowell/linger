@@ -4,19 +4,18 @@ Updated 2026-12-13.
 
 ## Now
 
-Updated 2026-12-14. Milestone M1 (map), branch `claude/determinism` (on `claude/rivers`, both unmerged). Met:
-face-edge tiles, tiles on demand with no holes, layers average to parents, rivers keep course (decision 0023).
+Updated 2026-12-14. Milestone M1 (map). Branch `claude/relief` (worktree .claude/worktrees/relief, not merged).
+In progress: "Mountain fronts are as steep as real ones (50 to 70% slopes where ranges are young), and slope and
+drainage statistics of a generated region sit within the range of real elevation data for the same kind of terrain."
 
-- Met 2026-12-14: "The same seed gives the same planet bit for bit on two machines, whatever order
-  tiles were asked for." `tiles` digest in pinned.rs (390 map tiles a seed, every layer, all faces, edges and
-  corners, levels 0 to 21) matches in debug and release builds; tile_order.rs builds them in id
-  order, reversed with another planet interleaved, on 8 threads shuffled, finest first: identical (catches 1e-9 m
-  in one cell).
-- Seen on the map, for "looks like a map of a real place": square 78 km river detours, no river valleys on flat
-  land, block-edge grid lines at 50 km, 1 km, 10 m, plate boundaries as long straight coasts. No catchments layer.
-- Open, before M2: the game fails the budget suite (B1) on main: 25 to 48 fps, GPU p99 23 to 24 ms.
-- Next: "Mountain fronts are as steep as real ones (50 to 70% slopes ...)" and the "looks like a real place" work
-  above, river courses and valleys first.
+- Measure: `relief gen` against ten real DEM regions (docs/references/dem.md). Real young ranges: 30 m slope median
+  0.49 to 0.66, 1 km front p90 0.59 to 0.84; axis bias and seams about 1.0. Main: median 0.055, front 0.06,
+  12 to 24% of area in closed pits, seams 2.65 (the map's block grid lines).
+- Tried and dropped: drainage assigned per 2x2 block (WIP commit); numbers moved, the hillshade became a lattice.
+- Uncommitted: smooth mean correction in the cascade. Seams 2.65 to 1.58, axis bias 1.15 to 1.03, no grid lines
+  by eye; planet tests pass; tiles 2 to 11 ms. It moves the M3 site about 400 m, and the near-field bank test
+  then fails (drawn bank zigzag 1.6 m against 0.3 x triangles) at the new wash.
+- Next: settle the site question (see the session report), then valleys as continuous fields scaled by setting.
 
 ## Before the replan (history)
 

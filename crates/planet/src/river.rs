@@ -25,29 +25,23 @@ use crate::det;
 
 /// A cell on a river.
 pub const RIVER: u8 = 0x80;
-/// A land cell with a drainage direction: every land cell at every level (decision 0025).
-pub const DRAIN: u8 = 0x40;
-/// Bits 0-1: the direction the water leaves by.
+/// Bits 0-1: the direction the river leaves by.
 pub const OUT_MASK: u8 = 0x03;
-/// Bits 2-5: directions water enters by (bit 2 + d).
+/// Bits 2-5: directions rivers enter by (bit 2 + d).
 pub const IN_SHIFT: u8 = 2;
 
-/// Discharge (m³/yr of precipitation over the catchment) from which a cell carries a river:
-/// about 800 m³/s, a large river. Decided at level 0; a finer cell is a river where the flow it
-/// carries passes this, which only happens inside a level-0 river cell.
+/// Discharge (m³/yr of precipitation over the catchment) from which a level-0 cell carries a
+/// river: about 800 m³/s, a large river. Smaller streams are finer levels' business.
 pub const RIVER_MIN_DISCHARGE: f64 = 2.5e10;
 
 pub const STEP: [(i64, i64); 4] = [(1, 0), (-1, 0), (0, 1), (0, -1)];
 
 const T_EDGE: u64 = 201;
+const T_HEAD: u64 = 202;
 const T_BEND: u64 = 203;
 
 pub fn is_river(f: u8) -> bool {
     f & RIVER != 0
-}
-
-pub fn drains(f: u8) -> bool {
-    f & DRAIN != 0
 }
 
 pub fn out_dir(f: u8) -> usize {
@@ -58,31 +52,8 @@ pub fn enters_from(f: u8, d: usize) -> bool {
     f & (1 << (IN_SHIFT + d as u8)) != 0
 }
 
-pub fn flags(out: usize, in_mask: u8, river: bool) -> u8 {
-    DRAIN | if river { RIVER } else { 0 } | out as u8 | in_mask << IN_SHIFT
-}
-
-fn smoothstep(a: f64, b: f64, x: f64) -> f64 {
-    let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
-}
-
-/// Valley side gradient a setting calls for: steep where convergence uplift is young, moderate on
-/// high old ground, gentle on low plains (tuned against docs/references/dem-stats.json).
-pub fn side_gradient(uplift: f64, elev: f64) -> f64 {
-    0.02 + 0.4 * smoothstep(100.0, 1200.0, uplift) + 0.12 * smoothstep(300.0, 1500.0, elev)
-}
-
-/// Relief a setting reaches however wide the view: valleys no deeper than this below the ridges.
-pub fn relief_limit(uplift: f64, elev: f64) -> f64 {
-    60.0 + 3000.0 * smoothstep(100.0, 1200.0, uplift) + 600.0 * smoothstep(300.0, 1500.0, elev)
-}
-
-/// The gap a cell `cell_m` wide wants: a V valley with side gradient g centred in the cell holds
-/// g c / 4 of mean height above its floor, up to half the setting's relief, and never more than
-/// half the cell's height above the sea.
-pub fn want_gap(uplift: f64, elev: f64, cell_m: f64) -> f64 {
-    (0.25 * side_gradient(uplift, elev) * cell_m).min(0.5 * relief_limit(uplift, elev)).min(0.5 * elev.max(0.0))
+pub fn flags(out: usize, in_mask: u8) -> u8 {
+    RIVER | out as u8 | in_mask << IN_SHIFT
 }
 
 /// The opposite direction.
@@ -100,7 +71,7 @@ fn edge_local(d: usize, r: usize) -> (usize, usize) {
     }
 }
 
-/// Which of the two children along the edge of parent (pi, pj) in direction `d` the water crosses
+/// Which of the two children along the edge of parent (pi, pj) in direction `d` the river crosses
 /// at, for children at `level`. Decided by the pair of parent cells and the pair of child pairs
 /// by global index, so the cell on the other side (on another face too) makes the same choice.
 fn edge_offset(seed: u64, face: u8, level: u8, pi: i64, pj: i64, d: usize) -> usize {
@@ -118,37 +89,33 @@ fn edge_offset(seed: u64, face: u8, level: u8, pi: i64, pj: i64, d: usize) -> us
     if (key(0) < key(1)) == (bit == 0) { 0 } else { 1 }
 }
 
-/// The drainage through one parent cell's four children.
+/// The river through one parent cell's four children.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Block {
-    /// Child flags, indexed y * 2 + x.
+    /// Child flags (0 for no river), indexed y * 2 + x.
     pub flags: [u8; 4],
-    /// Discharge each child carries out (m³/yr).
+    /// Child discharge (m³/yr), 0 off the river.
     pub flow: [f64; 4],
-    /// On the parent's channel (the path from where water enters to where it leaves).
-    pub on: [bool; 4],
-    /// The child each child drains to inside the block; None for the exit child.
-    pub recv: [Option<usize>; 4],
-    /// Channel floor and gap (cell mean less floor) of every child; for children off the
-    /// channel only once `finish` has run.
-    pub floor: [f64; 4],
-    pub gap: [f64; 4],
-    /// Elevation of the children on the channel (floor plus gap).
-    pub elev: [f64; 4],
+    /// Bed elevation of river children (m).
+    pub bed: [f64; 4],
 }
 
-/// Parent-level facts a block needs: its own elevation, gap, flags and discharge, and the same
-/// of the parent's four neighbours (face frame, `STEP` order).
+impl Block {
+    pub fn rivers(&self) -> usize {
+        self.flags.iter().filter(|&&f| is_river(f)).count()
+    }
+}
+
+/// Parent-level facts a block needs: its own elevation, flags and discharge, and the elevation
+/// and discharge of the parent's four neighbours (face frame, `STEP` order).
 pub struct Parent {
     pub elev: f64,
-    pub gap: f64,
     pub flags: u8,
     pub flow: f64,
     pub nbr_elev: [f64; 4],
-    pub nbr_gap: [f64; 4],
     pub nbr_flow: [f64; 4],
-    /// Whether the cell the water leaves to drains on (land), else the water meets the sea.
-    pub out_drains: bool,
+    /// Whether the cell the river leaves to is a river cell (else the river meets the sea).
+    pub out_is_river: bool,
 }
 
 fn dir_between(a: (usize, usize), b: (usize, usize)) -> usize {
@@ -164,10 +131,6 @@ fn idx(c: (usize, usize)) -> usize {
     c.1 * 2 + c.0
 }
 
-fn xy(k: usize) -> (usize, usize) {
-    (k & 1, k >> 1)
-}
-
 /// Paths through a block's children while they are laid.
 #[derive(Default)]
 struct Paths {
@@ -175,31 +138,33 @@ struct Paths {
     next: [Option<usize>; 4],
     on: [bool; 4],
     in_mask: [u8; 4],
+    flow: [f64; 4],
 }
 
 impl Paths {
-    /// Lay the channel from child `from` to child `to` (adjacent, equal, or round a corner chosen
-    /// by `bend`).
-    fn route(&mut self, from: (usize, usize), to: (usize, usize), exit: usize, bend: bool) {
-        let mut cells = [from; 3];
-        let mut n = 1;
+    /// Lay the river from child `from` to child `to` (adjacent, equal, or round a corner chosen by
+    /// `bend`); new children carry `flow`.
+    fn route(&mut self, from: (usize, usize), to: (usize, usize), exit: usize, flow: f64, bend: bool) {
+        let mut cells = vec![from];
         if from != to {
             if from.0 != to.0 && from.1 != to.1 {
-                cells[n] = if bend { (from.0, to.1) } else { (to.0, from.1) };
-                n += 1;
+                cells.push(if bend { (from.0, to.1) } else { (to.0, from.1) });
             }
-            cells[n] = to;
-            n += 1;
+            cells.push(to);
         }
-        for w in cells[..n].windows(2) {
+        for w in cells.windows(2) {
             let (a, c) = (idx(w[0]), idx(w[1]));
             if self.next[a].is_none() && a != exit {
                 self.next[a] = Some(c);
                 self.in_mask[c] |= 1 << dir_between(w[1], w[0]);
             }
         }
-        for &c in &cells[..n] {
-            self.on[idx(c)] = true;
+        for &c in &cells {
+            let k = idx(c);
+            if !self.on[k] {
+                self.on[k] = true;
+                self.flow[k] = flow;
+            }
         }
     }
 
@@ -213,250 +178,76 @@ impl Paths {
     }
 }
 
-/// The channel floor where water crosses from parent A into parent B, shared by both blocks: the
-/// mean of their floors (floor = elevation less gap). Floors fall strictly along the flow at the
-/// parent level, so the crossing into a cell lies above the crossing out of it (I3).
-fn crossing_floor(ea: f64, ga: f64, eb: f64, gb: f64) -> f64 {
-    0.5 * ((ea - ga) + (eb - gb))
-}
-
-/// The gap of a child on the channel at a crossing: half the parents' mean gap, since a cell
-/// half as wide holds half the valley side above its floor. Gaps never grow downstream.
-fn crossing_gap(ga: f64, gb: f64) -> f64 {
-    0.25 * (ga + gb)
-}
-
-/// Refine one draining cell (pi, pj) of `face` at level `level - 1` into its children at
-/// `level`: the channel through it, where every other child drains, the discharge of each, and
-/// the floor, gap and elevation of the children on the channel. Children off the channel get
-/// their gap and floor from `finish` once their elevations are known.
-///
-/// `smooth` is each child's elevation from subdivision and detail alone: a channel child keeps it
-/// where it falls inside the child's share of the floor band, so the channel follows the surface
-/// wherever the surface already drains.
-pub fn refine_block(seed: u64, face: u8, level: u8, pi: i64, pj: i64, p: &Parent, smooth: &[f64; 4]) -> Block {
+/// Refine one river cell (pi, pj) of `face` at level `level - 1` into its children at `level`.
+pub fn refine_block(seed: u64, face: u8, level: u8, pi: i64, pj: i64, p: &Parent) -> Block {
     let mut b = Block::default();
     let out = out_dir(p.flags);
     let exit = edge_local(out, edge_offset(seed, face, level, pi, pj, out));
     // Entries, largest discharge first (the main stem), ties by direction.
-    let mut entries = [0usize; 4];
-    let mut ne = 0;
-    for d in 0..4 {
-        if enters_from(p.flags, d) {
-            entries[ne] = d;
-            ne += 1;
-        }
-    }
-    let entries = &mut entries[..ne];
+    let mut entries: Vec<usize> = (0..4).filter(|&d| enters_from(p.flags, d)).collect();
     entries.sort_by(|&a, &c| p.nbr_flow[c].total_cmp(&p.nbr_flow[a]).then(a.cmp(&c)));
-    let at_edge = |d: usize| edge_local(d, edge_offset(seed, face, level, pi, pj, d));
     let bend = |salt: i64| det::hash(seed, T_BEND, face as i64, level as i64, pi, pj ^ (salt << 40)) & 1 == 0;
     let mut s = Paths::default();
     let start = match entries.first() {
-        Some(&d) => at_edge(d),
-        // A head: the channel begins in the exit child, so the other three stand as banks.
-        None => exit,
-    };
-    // Round a corner on the side where a tributary enters, if one does, so the channel takes in
-    // its entry child and leaves a child free to stand as a bank.
-    let mut main_bend = bend(0);
-    if start.0 != exit.0 && start.1 != exit.1 {
-        let corner = |bd: bool| if bd { (start.0, exit.1) } else { (exit.0, start.1) };
-        for &d in entries.iter().skip(1) {
-            let e = at_edge(d);
-            if e == corner(!main_bend) {
-                main_bend = !main_bend;
-                break;
-            } else if e == corner(main_bend) {
-                break;
-            }
+        Some(&d) => edge_local(d, edge_offset(seed, face, level, pi, pj, d)),
+        None => {
+            let k = (det::hash(seed, T_HEAD, face as i64, level as i64, pi, pj) % 4) as usize;
+            (k & 1, k >> 1)
         }
-    }
-    s.route(start, exit, idx(exit), main_bend);
+    };
+    s.route(start, exit, idx(exit), p.flow, bend(0));
     for (n, &d) in entries.iter().enumerate() {
-        let e = at_edge(d);
+        let e = edge_local(d, edge_offset(seed, face, level, pi, pj, d));
         s.in_mask[idx(e)] |= 1 << d;
         if s.on[idx(e)] {
             continue;
         }
-        // Join an adjacent channel child, the most upstream one; else go round a corner.
-        let mut best: Option<(usize, usize)> = None;
-        for k in 0..4 {
-            if s.on[k] {
-                let key = (std::cmp::Reverse(s.dist(k)), k);
-                let adj = (xy(k).0 == e.0) != (xy(k).1 == e.1);
-                let rank = (!adj as usize, key);
-                if best.is_none_or(|(bk, _)| {
-                    let bkey = (std::cmp::Reverse(s.dist(bk)), bk);
-                    let badj = (xy(bk).0 == e.0) != (xy(bk).1 == e.1);
-                    rank < (!badj as usize, bkey)
-                }) {
-                    best = Some((k, 0));
-                }
-            }
-        }
-        let to = xy(best.expect("the channel has a child").0);
-        s.route(e, to, idx(exit), bend(1 + n as i64));
+        // Join an adjacent river child, the most upstream one; else go round a corner.
+        let mut order: Vec<usize> = (0..4).filter(|&k| s.on[k]).collect();
+        order.sort_by_key(|&k| (std::cmp::Reverse(s.dist(k)), k));
+        let adj = order.iter().map(|&k| (k & 1, k >> 1)).find(|c| (c.0 == e.0) != (c.1 == e.1));
+        let to = adj.unwrap_or((order[0] & 1, order[0] >> 1));
+        s.route(e, to, idx(exit), p.nbr_flow[d], bend(1 + n as i64));
     }
-    b.on = s.on;
+    let (next, on, in_mask) = (s.next, s.on, s.in_mask);
+    b.flow = s.flow;
+    // Distance to the exit along the river, and the bed band.
     let dist: [usize; 4] = std::array::from_fn(|k| s.dist(k));
-    let mut in_mask = s.in_mask;
-    for k in 0..4 {
-        b.recv[k] = s.next[k];
-    }
-
-    // Floors and gaps along the channel: strictly between the crossing below and the lowest
-    // crossing above, ordered by steps to the exit, so the floor falls across block boundaries
-    // as well as within them, and gaps never grow downstream (decision 0025).
-    let fp = p.elev - p.gap;
-    let (fx_out, gx_out) = if p.out_drains {
-        (crossing_floor(p.elev, p.gap, p.nbr_elev[out], p.nbr_gap[out]), crossing_gap(p.gap, p.nbr_gap[out]))
-    } else {
-        // A mouth: the sea beyond may refine to any height near the coast. The floor falls
-        // half way to sea level, and at least a little, by halves per level.
+    let dmax = (0..4).filter(|&k| on[k]).map(|k| dist[k]).max().unwrap_or(0);
+    // The bed stays strictly between the midpoints to the upstream and downstream parents. At a
+    // mouth the downstream parent is sea floor: the bed only needs to reach sea level.
+    let mut lo = 0.5 * (p.elev + p.nbr_elev[out]);
+    if !p.out_is_river {
+        // A mouth: the sea beyond may refine to any height near the coast. The bed falls a little
+        // toward the sea, by halves per level so it never digs more than a metre in all.
         let mut drop = 1.0;
         for _ in 0..level {
             drop *= 0.5;
         }
-        ((0.5 * (fp + p.nbr_elev[out].max(-1.0))).min(fp - drop), 0.5 * crossing_gap(p.gap, 0.0))
-    };
-    // Each channel child stays below every crossing whose water passes through it (a head's
-    // children below the parent's own floor and half gap).
-    let mut fx_in = [fp; 4];
-    let mut gx_in = [0.5 * p.gap; 4];
-    if !entries.is_empty() {
-        fx_in = [f64::INFINITY; 4];
-        gx_in = [f64::INFINITY; 4];
-        for &d in entries.iter() {
-            let (f, g) =
-                (crossing_floor(p.nbr_elev[d], p.nbr_gap[d], p.elev, p.gap), crossing_gap(p.nbr_gap[d], p.gap));
-            let mut k = idx(at_edge(d));
-            loop {
-                fx_in[k] = fx_in[k].min(f);
-                gx_in[k] = gx_in[k].min(g);
-                match s.next[k] {
-                    Some(c) => k = c,
-                    None => break,
-                }
-            }
-        }
+        lo = (0.5 * (p.elev + p.nbr_elev[out].max(-1.0))).min(p.elev - drop);
     }
-    let dmax = (0..4).filter(|&k| b.on[k]).map(|k| dist[k]).max().unwrap_or(0);
-    for k in 0..4 {
-        if b.on[k] {
-            // The child's share of the band, by steps to the exit, with a margin so neighbours
-            // in the band stay strictly ordered.
-            let n = dmax as f64 + 1.0;
-            let (lo, hi) = ((dist[k] as f64 + 0.05) / n, (dist[k] as f64 + 0.95) / n);
-            let t = (dist[k] as f64 + 0.5) / n;
-            b.gap[k] = gx_out + (gx_in[k] - gx_out).max(0.0) * t;
-            let (flo, fhi) = (fx_out + (fx_in[k] - fx_out) * lo, fx_out + (fx_in[k] - fx_out) * hi);
-            let f = smooth[k] - b.gap[k];
-            b.floor[k] = if flo < fhi { f.clamp(flo, fhi) } else { fx_out + (fx_in[k] - fx_out) * t };
-            b.elev[k] = b.floor[k] + b.gap[k];
-        }
+    let mut h = p.elev - lo;
+    for &d in &entries {
+        h = h.min(0.5 * (p.nbr_elev[d] - p.elev));
     }
-
-    // Children off the channel drain to an adjacent channel child (the lower one), or else to
-    // the adjacent child that does.
+    let rank = |k: usize| (dist[k] as f64 + 0.5) / (dmax as f64 + 1.0);
+    let all = on.iter().all(|&x| x);
+    let mean_rank = (0..4).map(rank).sum::<f64>() * 0.25;
     for k in 0..4 {
-        if b.on[k] {
+        if !on[k] {
             continue;
         }
-        let (a, c) = (k ^ 1, k ^ 2);
-        b.recv[k] = Some(match (b.on[a], b.on[c]) {
-            (true, true) => {
-                if b.elev[a] <= b.elev[c] {
-                    a
-                } else {
-                    c
-                }
-            }
-            (true, false) => a,
-            (false, true) => c,
-            (false, false) => usize::MAX,
-        });
-    }
-    for k in 0..4 {
-        if b.recv[k] == Some(usize::MAX) {
-            // Diagonal to the only channel child: through the lower-indexed adjacent bank.
-            b.recv[k] = Some((k ^ 1).min(k ^ 2));
-        }
-    }
-    for k in 0..4 {
-        if !b.on[k] {
-            let r = b.recv[k].unwrap();
-            in_mask[r] |= 1 << dir_between(xy(r), xy(k));
-        }
-    }
-
-    // Discharge: each child's share of the parent's own rain, plus what enters it, accumulated
-    // down the block; the exit carries exactly the parent's discharge.
-    let inflow: f64 = entries.iter().map(|&d| p.nbr_flow[d]).sum();
-    let local = (p.flow - inflow).max(0.0) * 0.25;
-    let mut q = [local; 4];
-    for &d in entries.iter() {
-        q[idx(at_edge(d))] += p.nbr_flow[d];
-    }
-    // Steps to the exit through receivers: at most three.
-    let depth = |mut k: usize| {
-        let mut n = 0;
-        while let Some(r) = b.recv[k] {
-            (k, n) = (r, n + 1);
-        }
-        n
-    };
-    let dep: [usize; 4] = std::array::from_fn(depth);
-    for d in (1..4).rev() {
-        for k in 0..4 {
-            if dep[k] == d {
-                let r = b.recv[k].unwrap();
-                q[r] += q[k];
-            }
-        }
-    }
-    q[idx(exit)] = p.flow;
-    b.flow = q;
-    for k in 0..4 {
-        let o = match b.recv[k] {
-            None => out,
-            Some(r) => dir_between(xy(k), xy(r)),
+        let o = if k == idx(exit) {
+            out
+        } else {
+            dir_between((k & 1, k >> 1), (next[k].unwrap() & 1, next[k].unwrap() >> 1))
         };
-        b.flags[k] = flags(o, in_mask[k], q[k] >= RIVER_MIN_DISCHARGE);
+        b.flags[k] = flags(o, in_mask[k]);
+        // Below the parent (the river cuts its valley) where siblings can carry the difference;
+        // centred on it where the river fills the block.
+        b.bed[k] = if all { p.elev + 0.5 * h * (rank(k) - mean_rank) } else { p.elev + h * (1.5 * rank(k) - 1.0) };
     }
     b
-}
-
-/// Complete a block once the elevations of its children off the channel are known: each takes a
-/// gap toward `want` (the valley depth its size and setting call for), held between its
-/// receiver's gap and its receiver's gap plus half its height above the receiver, so its floor
-/// stays above the receiver's. `elev` holds every child's elevation. Returns the children whose
-/// elevation is not above their receiver's (pits at this level).
-pub fn finish(b: &mut Block, elev: &[f64; 4], want: &[f64; 4]) -> usize {
-    let mut pits = 0;
-    // Banks draining to a channel child first, then a bank draining to a bank.
-    for pass in 0..2 {
-        for k in 0..4 {
-            if b.on[k] {
-                continue;
-            }
-            let r = b.recv[k].unwrap();
-            if b.on[r] != (pass == 0) {
-                continue;
-            }
-            let (gr, er) = (b.gap[r], elev[r]);
-            let rise = elev[k] - er;
-            let g = if rise > 0.0 {
-                want[k].clamp(gr, gr + 0.5 * rise)
-            } else {
-                pits += 1;
-                gr
-            };
-            b.gap[k] = g;
-            b.floor[k] = elev[k] - g;
-        }
-    }
-    pits
 }
 
 /// M1 done-when: "A river traced at planet scale is the same river at 10 m: same course, same
