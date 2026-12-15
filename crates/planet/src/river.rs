@@ -223,7 +223,15 @@ fn join(
         if s.on[idx(e)] {
             continue;
         }
-        let mut order: Vec<usize> = (0..4).filter(|&k| s.on[k]).collect();
+        let mut order = [0usize; 4];
+        let mut m = 0;
+        for k in 0..4 {
+            if s.on[k] {
+                order[m] = k;
+                m += 1;
+            }
+        }
+        let order = &mut order[..m];
         order.sort_by_key(|&k| (std::cmp::Reverse(s.dist(k)), k));
         let adj = order.iter().map(|&k| (k & 1, k >> 1)).find(|c| (c.0 == e.0) != (c.1 == e.1));
         let to = adj.unwrap_or((order[0] & 1, order[0] >> 1));
@@ -334,7 +342,12 @@ pub struct DrainBlock {
 /// branching comes from: every level starts new channels between the ones above.
 pub fn drain_block(seed: u64, face: u8, level: u8, pi: i64, pj: i64, p: &DrainParent) -> DrainBlock {
     let out = out_dir(p.flags);
-    let at = |d: usize| edge_local(d, edge_offset(seed, face, level, pi, pj, d));
+    // Edge crossings, once per edge the water uses (each is a few cube::wrap calls).
+    let used = p.flags >> IN_SHIFT & 0xf | 1 << out_dir(p.flags);
+    let cross: [(usize, usize); 4] = std::array::from_fn(|d| {
+        if used >> d & 1 != 0 { edge_local(d, edge_offset(seed, face, level, pi, pj, d)) } else { (0, 0) }
+    });
+    let at = |d: usize| cross[d];
     let exit = at(out);
     let bend = bend_of(seed, face, level, pi, pj);
     let mut s = Paths::default();

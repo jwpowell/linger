@@ -15,6 +15,9 @@ drainage statistics of a generated region sit within the range of real elevation
   elevation and rivers are bit for bit as before. Map layer `channels` (L key). `relief chan`: Hack 0.46 to 0.63
   at 600 m to 10 m cells, all three kinds of terrain. Seen on the map: courses step along the lattice and divides
   run on block edges (geometry still cells, as expected).
+- Open: the 100 ms tile line no longer holds on this branch. map_check jumps max 161 ms before step 1 (smooth
+  correction's wider rings), 175 ms after (p95 125 to 141 ms); flight still passes (max 61 ms). Step 3 adds two
+  to three times the tile cost, so this has to be solved before or with step 3.
 - Next: step 2, channels as curves through shared edge crossings, drawn on the map; no channel on a grid line.
 
 ## Before the replan (history)
