@@ -1,6 +1,6 @@
 //! M1 done-when: "The same seed gives the same planet bit for bit on two machines, whatever order
-//! tiles were asked for." The pinned `tiles` digest in pinned.rs covers the two machines (CI runs it
-//! on x86-64 and aarch64); this test covers the order. The same tile set is built four ways: in id
+//! tiles were asked for." The pinned `tiles` digest in pinned.rs covers runs at different times;
+//! this test covers the order. The same tile set is built four ways: in id
 //! order, in reverse with another planet's tiles interleaved, shuffled on eight threads sharing one
 //! planet, and finest level first on a planet generated again. Every tile must give the same bits
 //! every time (I1, P4).

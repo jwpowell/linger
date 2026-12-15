@@ -1,7 +1,7 @@
-//! W1 done-when: the generator's output is pinned bit for bit. CI runs this on x86-64 and on
-//! aarch64 runners, so passing on both means matching hashes on two machines (I1, P4). A deliberate
-//! generator change bumps GENERATOR_VERSION and updates these values in the same commit. `tiles`
-//! pins the map tile set of `tile::sample_set` (M1: the same planet bit for bit on two machines).
+//! The generator's output is pinned bit for bit, so a run at any later time, on this machine or an
+//! identical one, must give the same planet (I1, P4). A deliberate generator change bumps
+//! GENERATOR_VERSION and updates these values in the same commit. `tiles` pins the map tile set of
+//! `tile::sample_set` (M1: "the same seed gives the same planet bit for bit on two machines").
 
 use linger_planet::{GENERATOR_VERSION, Planet};
 
@@ -14,7 +14,7 @@ fn check(seed: u64, expected: &[(&str, &str)]) {
         }
     }
     assert_eq!(got.len(), expected.len(), "a digest was added or removed");
-    assert!(wrong.is_empty(), "seed {seed}, {}: {:#?}", std::env::consts::ARCH, wrong);
+    assert!(wrong.is_empty(), "seed {seed}: {wrong:#?}");
 }
 
 #[test]

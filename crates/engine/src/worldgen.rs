@@ -100,7 +100,7 @@ fn cut_quads(patch: &Patch, wash: &Wash) -> Vec<bool> {
     out
 }
 
-/// Integer hash of a seed and lattice coordinates. Bit-identical everywhere.
+/// Integer hash of a seed and lattice coordinates.
 pub fn hash3(seed: u64, x: i64, y: i64, z: i64) -> u64 {
     det::hash(seed, 0x5745_4c31, x, y, z, 0)
 }
