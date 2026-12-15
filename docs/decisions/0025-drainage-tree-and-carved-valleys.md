@@ -1,6 +1,7 @@
 # 0025 Valleys follow a drainage tree carried down the levels
 
-Date: 2026-12-14. Status: accepted (Jeremy said start, 2026-12-14). Step 1 built: `river::drain_block`, map layer `channels`, Hack 0.46 to 0.63 (`relief chan`).
+Date: 2026-12-14. Status: accepted (Jeremy said start, 2026-12-14). Step 1 built: `river::drain_block`, map layer `channels`, Hack 0.46 to 0.63 (`relief chan`). Step 2 built
+(2026-12-14): `channel.rs`, generator 15; see "Step 2 as built" below.
 
 Serves the M1 done-when line: "Mountain fronts are as steep as real ones (50 to 70% slopes where ranges are young),
 and slope and drainage statistics of a generated region sit within the range of real elevation data for the same
@@ -102,6 +103,25 @@ The level-0 rivers' "never uphill at any level" test is exact, and the weighted 
 by a fraction of a metre. River children keep today's band rule (0023): after the correction, river cells are set
 inside their band and the block's other children carry the difference. Small channels rely on the weighting, and
 the done-when test bounds the pits that remain.
+
+## Step 2 as built
+
+- Each draining cell stores one crossing, for its out edge: position along the edge and lean (sine of the
+  angle from the edge normal, at most 0.6). Only the upstream cell stores it; the downstream cell reads it in
+  its own frame. Stored canonically: inside a face `s` runs the face's way; on a face edge it runs the way
+  x + y + z grows along that cube edge, which both faces agree on. A test checks that both sides put the
+  crossing on the same point of the sphere, across face edges and at a cube corner.
+- The child topology follows the parent's curve, not the other way round: the children a stem passes
+  through, in order, are the channel's children (loops cut). Rivers take the river part of the same route, so
+  rivers and drainage can never disagree.
+- Child crossings: the exit child's comes from the parent's, moved by at most a quarter of a child; internal
+  ones are where the parent curve crosses the half line; a side child that starts a new channel leans
+  downstream (tributaries join at acute angles, not as combs). Crossings placed by hash avoid the middle
+  of an edge (0.42 to 0.58), where a straight stem would run along the line between the children.
+- Measure (`no_channel_runs_on_a_grid_line`): share of channel length within 0.05 cell of a cell or child
+  line and within 20 degrees of it. A channel with no grid preference scores 9%. Levels 0 to 14: 2.4 to 5.3%.
+- Differs from the plan above: curves are cubics tangent to the flow at both crossings (the plan said
+  quadratics through a hashed control point), so courses are smooth through every crossing.
 
 ## How it is proved
 

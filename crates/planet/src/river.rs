@@ -6,10 +6,10 @@
 //!   flow into it. Level 0 takes them from the global drainage (cells whose discharge passes
 //!   RIVER_MIN_DISCHARGE).
 //! - A river cell's four children carry the river on a path from the child at the edge it enters
-//!   by to the child at the edge it leaves by. Which child of the two along a shared edge is
-//!   decided by the edge itself (a hash of the two cells' global indices), so both sides agree,
-//!   across face edges too. A finer river never leaves its parent's cells: same course, same
-//!   direction, by construction.
+//!   by to the child at the edge it leaves by: the children its channel curve passes through
+//!   (`channel`, decision 0025). Where the river crosses a shared edge is stored once, with the
+//!   upstream cell, and read by both sides in their own frames, across face edges too. A finer
+//!   river never leaves its parent's cells: same course, same direction, by construction.
 //! - Beds descend: each river child is set inside a band below its parent's elevation, ordered by
 //!   its distance to the block's exit, and the block's other children are raised so the four still
 //!   average to the parent exactly (I3). The band lies strictly between the midpoints to the
@@ -20,8 +20,10 @@
 //! always in the cell's own face frame; a block only reads its own parent's flags (same face),
 //! never a neighbour's, so no flag is ever read in another face's frame.
 
+use crate::channel::{self, Crossing, Path};
 use crate::cube;
 use crate::det;
+use crate::global::Global;
 
 /// A cell on a river.
 pub const RIVER: u8 = 0x80;
@@ -36,10 +38,9 @@ pub const RIVER_MIN_DISCHARGE: f64 = 2.5e10;
 
 pub const STEP: [(i64, i64); 4] = [(1, 0), (-1, 0), (0, 1), (0, -1)];
 
-const T_EDGE: u64 = 201;
 const T_HEAD: u64 = 202;
-const T_BEND: u64 = 203;
 const T_BANK: u64 = 204;
+const T_CROSS: u64 = 205;
 
 /// A land cell in the drainage layer (decision 0025): every land cell at every level drains by one
 /// direction out, with the same bit layout as river flags.
@@ -74,34 +75,6 @@ pub fn back(d: usize) -> usize {
     d ^ 1
 }
 
-/// Local child (x, y in {0, 1}) at a block's edge in direction `d`, at offset `r` along it.
-fn edge_local(d: usize, r: usize) -> (usize, usize) {
-    match d {
-        0 => (1, r),
-        1 => (0, r),
-        2 => (r, 1),
-        _ => (r, 0),
-    }
-}
-
-/// Which of the two children along the edge of parent (pi, pj) in direction `d` the river crosses
-/// at, for children at `level`. Decided by the pair of parent cells and the pair of child pairs
-/// by global index, so the cell on the other side (on another face too) makes the same choice.
-fn edge_offset(seed: u64, face: u8, level: u8, pi: i64, pj: i64, d: usize) -> usize {
-    let (di, dj) = STEP[d];
-    let key = |r: usize| {
-        let (x, y) = edge_local(d, r);
-        let (ci, cj) = (2 * pi + x as i64, 2 * pj + y as i64);
-        let a = cube::index(cube::wrap(face, level, ci, cj));
-        let b = cube::index(cube::wrap(face, level, ci + di, cj + dj));
-        a.min(b)
-    };
-    let gp = cube::index(cube::wrap(face, level - 1, pi, pj)) as i64;
-    let gq = cube::index(cube::wrap(face, level - 1, pi + di, pj + dj)) as i64;
-    let bit = det::hash(seed, T_EDGE, level as i64, gp.min(gq), gp.max(gq), 0) & 1;
-    if (key(0) < key(1)) == (bit == 0) { 0 } else { 1 }
-}
-
 /// The river through one parent cell's four children.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Block {
@@ -131,19 +104,6 @@ pub struct Parent {
     pub out_is_river: bool,
 }
 
-fn dir_between(a: (usize, usize), b: (usize, usize)) -> usize {
-    match (b.0 as i64 - a.0 as i64, b.1 as i64 - a.1 as i64) {
-        (1, 0) => 0,
-        (-1, 0) => 1,
-        (0, 1) => 2,
-        _ => 3,
-    }
-}
-
-fn idx(c: (usize, usize)) -> usize {
-    c.1 * 2 + c.0
-}
-
 /// Paths through a block's children while they are laid.
 #[derive(Default)]
 struct Paths {
@@ -152,43 +112,51 @@ struct Paths {
     on: [bool; 4],
     in_mask: [u8; 4],
     flow: [f64; 4],
+    /// Where the curve leaves each child for the next, if a curve gives it.
+    xing: [Option<channel::Step>; 4],
 }
 
 impl Paths {
-    /// Lay the river from child `from` to child `to` (adjacent, equal, or round a corner chosen by
-    /// `bend`); new children carry `flow`.
-    fn route(&mut self, from: (usize, usize), to: (usize, usize), exit: usize, flow: f64, bend: bool) {
-        let mut cells = vec![from];
-        if from != to {
-            if from.0 != to.0 && from.1 != to.1 {
-                cells.push(if bend { (from.0, to.1) } else { (to.0, from.1) });
-            }
-            cells.push(to);
-        }
-        for w in cells.windows(2) {
-            let (a, c) = (idx(w[0]), idx(w[1]));
+    /// Lay a path ending at the block's `exit` or at a child already laid; new children carry
+    /// `flow`.
+    fn lay(&mut self, p: &Path, exit: usize, flow: f64) {
+        for (k, w) in p.cells.windows(2).enumerate() {
+            let (a, c) = (w[0], w[1]);
             if self.next[a].is_none() && a != exit {
                 self.next[a] = Some(c);
-                self.in_mask[c] |= 1 << dir_between(w[1], w[0]);
+                self.in_mask[c] |= 1 << channel::dir_between(c, a);
+                self.xing[a] = p.steps[k];
             }
         }
-        for &c in &cells {
-            let k = idx(c);
-            if !self.on[k] {
-                self.on[k] = true;
-                self.flow[k] = flow;
+        for &c in &p.cells {
+            if !self.on[c] {
+                self.on[c] = true;
+                self.flow[c] = flow;
             }
         }
     }
+}
 
-    /// Steps from child `k` to the block's exit.
-    fn dist(&self, mut k: usize) -> usize {
-        let mut s = 0;
-        while let Some(c) = self.next[k] {
-            (k, s) = (c, s + 1);
-        }
-        s
+/// Make a tributary's path end on a child already laid: the walk of its curve can miss when the
+/// stem's own walk cut a loop. Steps to an adjacent laid child, else round a corner.
+fn connect(p: &mut Path, on: &[bool; 4]) {
+    let l = p.last();
+    if on[l] {
+        return;
     }
+    if let Some(t) = (0..4).find(|&t| on[t] && (t ^ l).count_ones() == 1) {
+        p.push(t);
+        return;
+    }
+    let corner = l ^ 1;
+    match p.cells.iter().position(|&q| q == corner) {
+        Some(m) => {
+            p.cells.truncate(m + 1);
+            p.steps.truncate(m);
+        }
+        None => p.push(corner),
+    }
+    p.push(l ^ 3);
 }
 
 /// Entries of `flags` (directions water enters by), largest `flow` first (the main stem), ties by
@@ -206,69 +174,37 @@ fn sorted_entries(flags: u8, flow: &[f64; 4], skip: u8) -> ([usize; 4], usize) {
     (e, n)
 }
 
-/// Join each entry (in order) to the channel already laid in `s`: at an adjacent channel child,
-/// the most upstream one, else round a corner. Bends are salted from `salt0`.
-fn join(
-    s: &mut Paths,
-    entries: &[usize],
-    flow: &[f64; 4],
-    at: impl Fn(usize) -> (usize, usize),
-    exit: usize,
-    bend: impl Fn(i64) -> bool,
-    salt0: i64,
-) {
-    for (n, &d) in entries.iter().enumerate() {
-        let e = at(d);
-        s.in_mask[idx(e)] |= 1 << d;
-        if s.on[idx(e)] {
-            continue;
+/// The entry a cell's main channel comes in by: in a river cell the largest river entering,
+/// else the entry carrying the most water. None for a head.
+pub fn main_entry(flags: u8, river: u8, nbr_q: &[f64; 4], nbr_rflow: &[f64; 4]) -> Option<usize> {
+    if is_river(river) {
+        let (e, n) = sorted_entries(river, nbr_rflow, 0);
+        if n > 0 {
+            return Some(e[0]);
         }
-        let mut order = [0usize; 4];
-        let mut m = 0;
-        for k in 0..4 {
-            if s.on[k] {
-                order[m] = k;
-                m += 1;
-            }
-        }
-        let order = &mut order[..m];
-        order.sort_by_key(|&k| (std::cmp::Reverse(s.dist(k)), k));
-        let adj = order.iter().map(|&k| (k & 1, k >> 1)).find(|c| (c.0 == e.0) != (c.1 == e.1));
-        let to = adj.unwrap_or((order[0] & 1, order[0] >> 1));
-        s.route(e, to, exit, flow[d], bend(salt0 + n as i64));
     }
+    let (e, n) = sorted_entries(flags, nbr_q, 0);
+    (n > 0).then(|| e[0])
 }
 
-/// The child a river with no river entering starts in.
-fn head_child(seed: u64, face: u8, level: u8, pi: i64, pj: i64) -> (usize, usize) {
-    let k = (det::hash(seed, T_HEAD, face as i64, level as i64, pi, pj) % 4) as usize;
-    (k & 1, k >> 1)
-}
-
-fn bend_of(seed: u64, face: u8, level: u8, pi: i64, pj: i64) -> impl Fn(i64) -> bool {
-    move |salt: i64| det::hash(seed, T_BEND, face as i64, level as i64, pi, pj ^ (salt << 40)) & 1 == 0
-}
-
-/// Refine one river cell (pi, pj) of `face` at level `level - 1` into its children at `level`.
-pub fn refine_block(seed: u64, face: u8, level: u8, pi: i64, pj: i64, p: &Parent) -> Block {
+/// Refine one river cell into its children at `level`, along the river route its drainage block
+/// laid (`DrainBlock::river`).
+pub fn refine_block(level: u8, p: &Parent, r: &RiverRoute) -> Block {
     let mut b = Block::default();
     let out = out_dir(p.flags);
-    let at = |d: usize| edge_local(d, edge_offset(seed, face, level, pi, pj, d));
-    let exit = at(out);
     let (e, ne) = sorted_entries(p.flags, &p.nbr_flow, 0);
     let entries = &e[..ne];
-    let bend = bend_of(seed, face, level, pi, pj);
-    let mut s = Paths::default();
-    let start = match entries.first() {
-        Some(&d) => at(d),
-        None => head_child(seed, face, level, pi, pj),
+    let (next, on, in_mask, exit) = (r.next, r.on, r.in_mask, r.exit);
+    b.flow = r.flow;
+    let dist_of = |mut k: usize| {
+        let mut s = 0;
+        while let Some(c) = next[k] {
+            (k, s) = (c, s + 1);
+        }
+        s
     };
-    s.route(start, exit, idx(exit), p.flow, bend(0));
-    join(&mut s, entries, &p.nbr_flow, at, idx(exit), &bend, 1);
-    let (next, on, in_mask) = (s.next, s.on, s.in_mask);
-    b.flow = s.flow;
     // Distance to the exit along the river, and the bed band.
-    let dist: [usize; 4] = std::array::from_fn(|k| s.dist(k));
+    let dist: [usize; 4] = std::array::from_fn(dist_of);
     let dmax = (0..4).filter(|&k| on[k]).map(|k| dist[k]).max().unwrap_or(0);
     // The bed stays strictly between the midpoints to the upstream and downstream parents. At a
     // mouth the downstream parent is sea floor: the bed only needs to reach sea level.
@@ -293,11 +229,7 @@ pub fn refine_block(seed: u64, face: u8, level: u8, pi: i64, pj: i64, p: &Parent
         if !on[k] {
             continue;
         }
-        let o = if k == idx(exit) {
-            out
-        } else {
-            dir_between((k & 1, k >> 1), (next[k].unwrap() & 1, next[k].unwrap() >> 1))
-        };
+        let o = if k == exit { out } else { channel::dir_between(k, next[k].unwrap()) };
         b.flags[k] = flags(o, in_mask[k]);
         // Below the parent (the river cuts its valley) where siblings can carry the difference;
         // centred on it where the river fills the block.
@@ -314,10 +246,28 @@ pub struct DrainParent {
     pub river: u8,
     /// Discharge it carries out (m³/yr).
     pub q: f64,
+    /// Its river discharge (0 off the rivers).
+    pub rflow: f64,
     /// Discharge of the four neighbours (face frame, `STEP` order).
     pub nbr_q: [f64; 4],
     /// River discharge of the four neighbours as `Parent::nbr_flow` has it (0 off the rivers).
     pub nbr_rflow: [f64; 4],
+    /// Its out crossing, canonical (`channel`).
+    pub cross: Crossing,
+    /// The neighbours' out crossings, canonical; read where they drain into this cell.
+    pub nbr_cross: [Crossing; 4],
+}
+
+/// The river children of a river cell's block, as the drainage route laid them.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RiverRoute {
+    pub on: [bool; 4],
+    pub next: [Option<usize>; 4],
+    /// Directions rivers enter each river child by.
+    pub in_mask: [u8; 4],
+    pub flow: [f64; 4],
+    /// The child the water leaves the block by.
+    pub exit: usize,
 }
 
 /// The drainage through one parent cell's four children.
@@ -329,47 +279,61 @@ pub struct DrainBlock {
     pub q: [f64; 4],
     /// Children on the parent's channel (where water enters to where it leaves).
     pub on: [bool; 4],
+    /// Each child's out crossing, canonical.
+    pub cross: [Crossing; 4],
+    /// In a river cell, the river's children.
+    pub river: RiverRoute,
 }
 
-/// Refine one draining cell's drainage into its four children (decision 0025, step 1).
+/// Refine one draining cell's drainage into its four children (decision 0025, steps 1 and 2).
 ///
-/// The channel through the block is laid the way rivers are: from where the main inflow enters
-/// to where the water leaves, crossing each edge where `edge_offset` says, so both sides of an
-/// edge agree, across face edges too. In a river cell the rivers are laid first with exactly
-/// `refine_block`'s choices, so a river child drains where the river flows. The other inflows
-/// join as tributaries. A cell nothing flows into is a head: its channel starts in the exit
-/// child and the other three drain to it, and become heads one level down. That is where
-/// branching comes from: every level starts new channels between the ones above.
+/// The parent's channel is a curve (`channel::stem`) from where its main inflow enters to where
+/// the water leaves; tributaries are curves to it. The children it passes through, in order, are
+/// the channel's children, so the lattice topology follows the curve and never the other way.
+/// Each child on it crosses to the next where the curve does, and the exit child leaves where the
+/// parent does, moved by at most a quarter of a child. Both sides of an edge read the upstream
+/// cell's stored crossing, so they agree across face edges too. In a river cell the river is the
+/// stem plus the river tributaries, laid first. A cell nothing flows into is a head: its channel
+/// starts inside the exit child and the other three drain to it, and become heads one level
+/// down. That is where branching comes from: every level starts new channels between the ones
+/// above.
 pub fn drain_block(seed: u64, face: u8, level: u8, pi: i64, pj: i64, p: &DrainParent) -> DrainBlock {
     let out = out_dir(p.flags);
-    // Edge crossings, once per edge the water uses (each is a few cube::wrap calls).
-    let used = p.flags >> IN_SHIFT & 0xf | 1 << out_dir(p.flags);
-    let cross: [(usize, usize); 4] = std::array::from_fn(|d| {
-        if used >> d & 1 != 0 { edge_local(d, edge_offset(seed, face, level, pi, pj, d)) } else { (0, 0) }
-    });
-    let at = |d: usize| cross[d];
-    let exit = at(out);
-    let bend = bend_of(seed, face, level, pi, pj);
-    let mut s = Paths::default();
-    let mut salt = 1;
+    let cin = cell_in(seed, face, level - 1, pi, pj, p);
+    let entry = |d: usize| cin.entries[d].expect("an entry");
+    let exit = channel::quadrant(channel::edge_point(out, cin.exit.s));
+    let at = |d: usize| channel::quadrant(channel::edge_point(d, entry(d).s));
     let river = is_river(p.river);
+    let main = cin.main.map(|m| m.0);
+    let stem = channel::stem(&cin);
+    let stem_path = Path::of(&stem, |q| q == exit);
+    debug_assert_eq!(stem_path.last(), exit);
+    let mut s = Paths::default();
+    let trib = |s: &mut Paths, d: usize, flow: f64| {
+        s.in_mask[at(d)] |= 1 << d;
+        if Some(d) == main {
+            return;
+        }
+        let c = channel::tributary(&stem, d, entry(d));
+        let mut path = Path::of(&c, |q| s.on[q]);
+        connect(&mut path, &s.on);
+        s.lay(&path, exit, flow);
+    };
+    let mut rr = RiverRoute { exit, ..Default::default() };
     if river {
+        s.lay(&stem_path, exit, p.rflow);
         let (e, ne) = sorted_entries(p.river, &p.nbr_rflow, 0);
-        let start = match e[..ne].first() {
-            Some(&d) => at(d),
-            None => head_child(seed, face, level, pi, pj),
-        };
-        s.route(start, exit, idx(exit), 0.0, bend(0));
-        join(&mut s, &e[..ne], &p.nbr_rflow, at, idx(exit), &bend, salt);
-        salt += ne as i64;
+        for &d in &e[..ne] {
+            trib(&mut s, d, p.nbr_rflow[d]);
+        }
+        rr = RiverRoute { on: s.on, next: s.next, in_mask: s.in_mask, flow: s.flow, exit };
+    } else {
+        s.lay(&stem_path, exit, 0.0);
     }
     let (e, ne) = sorted_entries(p.flags, &p.nbr_q, if river { p.river } else { 0 });
-    let others = &e[..ne];
-    if !river {
-        let start = others.first().map_or(exit, |&d| at(d));
-        s.route(start, exit, idx(exit), 0.0, bend(0));
+    for &d in &e[..ne] {
+        trib(&mut s, d, 0.0);
     }
-    join(&mut s, others, &p.nbr_q, at, idx(exit), &bend, salt);
 
     // Every other child drains to an adjacent channel child (of two, chosen by hash), or through
     // an adjacent child to the only one, diagonal to it.
@@ -400,8 +364,32 @@ pub fn drain_block(seed: u64, face: u8, level: u8, pi: i64, pj: i64, p: &DrainPa
             }
         };
         recv[k] = Some(r);
-        in_mask[r] |= 1 << dir_between(xy(r), xy(k));
+        in_mask[r] |= 1 << channel::dir_between(r, k);
     }
+
+    // Crossings: the exit child's from the parent's (canonical: the child edge lies on the parent
+    // edge, so it is oriented the same way), the others where the curve crosses, or placed by
+    // hash where no curve passes (a child draining to its neighbour starts a new channel).
+    let cross = std::array::from_fn(|k| {
+        let h = det::hash(seed, T_CROSS, face as i64, level as i64, 2 * pi + (k & 1) as i64, 2 * pj + (k >> 1) as i64);
+        let (u, v) = (det::unit(h), det::unit(det::mix(h)));
+        if k == exit {
+            let c = p.cross;
+            Crossing::clamped(2.0 * c.s - c.half() as f64 + 0.5 * (u - 0.5), c.lean + 0.3 * (v - 0.5))
+        } else if let Some(st) = s.xing[k] {
+            channel::child_crossing(&st)
+        } else {
+            // A side child joins its neighbour's channel at an acute angle, leaning the way that
+            // channel flows (tributaries point downstream).
+            let r = recv[k].expect("a side child drains to a neighbour");
+            let flow = match recv[r] {
+                Some(n) => channel::outward(channel::dir_between(r, n)),
+                None => channel::outward(out),
+            };
+            let lean = 0.5 * channel::dot(flow, channel::along(channel::dir_between(k, r)));
+            Crossing::clamped(channel::hashed_s(u), lean + 0.3 * (v - 0.5))
+        }
+    });
 
     // Discharge: each child's share of the parent's own rain plus what enters it, passed down to
     // the exit, which carries exactly the parent's discharge.
@@ -409,7 +397,7 @@ pub fn drain_block(seed: u64, face: u8, level: u8, pi: i64, pj: i64, p: &DrainPa
     let local = (p.q - inflow).max(0.0) * 0.25;
     let mut q = [local; 4];
     for d in (0..4).filter(|&d| enters_from(p.flags, d)) {
-        q[idx(at(d))] += p.nbr_q[d];
+        q[at(d)] += p.nbr_q[d];
     }
     let depth = |mut k: usize| {
         let mut n = 0;
@@ -427,19 +415,63 @@ pub fn drain_block(seed: u64, face: u8, level: u8, pi: i64, pj: i64, p: &DrainPa
             }
         }
     }
-    q[idx(exit)] = p.q;
+    q[exit] = p.q;
     let flags = std::array::from_fn(|k| {
         let o = match recv[k] {
             None => out,
-            Some(r) => dir_between(xy(k), xy(r)),
+            Some(r) => channel::dir_between(k, r),
         };
         drain_flags(o, in_mask[k])
     });
-    DrainBlock { flags, q, on: s.on }
+    DrainBlock { flags, q, on: s.on, cross, river: rr }
 }
 
-fn xy(k: usize) -> (usize, usize) {
-    (k & 1, k >> 1)
+/// A draining cell's channel inputs in its own local frame: cell (i, j) of `face` at `level`
+/// (on the face). The curves `drain_block` lays through its children are these cells' curves.
+pub fn cell_in(seed: u64, face: u8, level: u8, i: i64, j: i64, p: &DrainParent) -> channel::CellIn {
+    let canon = |d: usize| channel::canonical(face, level, i, j, d);
+    let out = out_dir(p.flags);
+    let exit = p.cross.flip(canon(out));
+    let entries = std::array::from_fn(|d| enters_from(p.flags, d).then(|| p.nbr_cross[d].flip(canon(d))));
+    let main = main_entry(p.flags, p.river, &p.nbr_q, &p.nbr_rflow).map(|d| (d, p.nbr_cross[d].flip(canon(d))));
+    let hh = det::hash(seed, T_HEAD, face as i64, level as i64 + 1, i, j);
+    let exit_child = channel::quadrant(channel::edge_point(out, exit.s));
+    let head = channel::head_point(exit_child, det::unit(hh), det::unit(det::mix(hh)));
+    channel::CellIn { out, exit, main, head, entries }
+}
+
+/// The out crossing of level-0 cell `c` (draining), canonical. Its position is placed by hash;
+/// its lean follows the line from where the cell's channel enters to where the next cell's
+/// leaves, so a course that steps across the lattice runs straight through it (within a face;
+/// across a face edge, or into the sea, it leaves square).
+pub fn crossing0(g: &Global, c: usize) -> Crossing {
+    let s_of =
+        |k: usize| Crossing::clamped(channel::hashed_s(det::unit(det::hash(g.seed, T_CROSS, 0, k as i64, 0, 0))), 0.0);
+    let cell = cube::cell_at(0, c);
+    let canon = |x: cube::Cell, d: usize| channel::canonical(x.face, 0, x.i as i64, x.j as i64, d);
+    let out = out_dir(g.drain[c]);
+    let sc = s_of(c);
+    let x = channel::edge_point(out, sc.flip(canon(cell, out)).s);
+    let q = |k: usize| if drains(g.drain[k]) { g.discharge[k] } else { 0.0 };
+    let rf = |k: usize| if is_river(g.river[k]) { g.discharge[k] } else { 0.0 };
+    let nb = g.nbr[c].map(|k| k as usize);
+    let e = match main_entry(g.drain[c], g.river[c], &nb.map(q), &nb.map(rf)) {
+        Some(m) => channel::edge_point(m, s_of(nb[m]).flip(canon(cell, m)).s),
+        None => [0.5, 0.5],
+    };
+    let dn = nb[out];
+    let dc = cube::cell_at(0, dn);
+    let o = channel::outward(out);
+    let xd = if drains(g.drain[dn]) && dc.face == cell.face {
+        let od = out_dir(g.drain[dn]);
+        let p = channel::edge_point(od, s_of(dn).flip(canon(dc, od)).s);
+        [o[0] + p[0], o[1] + p[1]]
+    } else {
+        [x[0] + 0.5 * o[0], x[1] + 0.5 * o[1]]
+    };
+    let t = [xd[0] - e[0], xd[1] - e[1]];
+    let lean = if channel::dot(t, o) > 0.0 { channel::dot(t, channel::along(out)) / channel::len(t) } else { 0.0 };
+    Crossing::clamped(sc.s, if canon(cell, out) { lean } else { -lean })
 }
 
 /// M1 done-when: "A river traced at planet scale is the same river at 10 m: same course, same
@@ -651,6 +683,14 @@ pub mod tests {
                     if d == out_dir(f) && drains(fd) {
                         assert!(enters_from(fd, back), "{n:?} takes the water of {c:?}");
                         assert!(w.q[kn] >= w.q[k], "discharge falls from {c:?} to {n:?}");
+                        // Step 2: the crossing is one point on the sphere, read from either side.
+                        let x = w.cross[k];
+                        let canon = |c: Cell, d: usize| channel::canonical(c.face, level, c.i as i64, c.j as i64, d);
+                        let a = point3(c, d, x.flip(canon(c, d)).s);
+                        let b = point3(n, back, x.flip(canon(n, back)).s);
+                        let cell = 2.0 / cube::cells_per_edge(level) as f64;
+                        let gap = crate::det::dot(crate::det::sub(a, b), crate::det::sub(a, b)).sqrt();
+                        assert!(gap < 1e-6 * cell, "{c:?} -> {n:?}: crossing {gap:e} apart ({x:?})");
                     }
                     if enters_from(f, d) {
                         assert!(drains(fd) && out_dir(fd) == back, "{n:?} drains into {c:?} as it says");
@@ -663,6 +703,71 @@ pub mod tests {
             }
         }
         (cells, heads)
+    }
+
+    /// The point at `s` along edge `d` of cell `c`, on the sphere.
+    fn point3(c: Cell, d: usize, s: f64) -> [f64; 3] {
+        let p = channel::edge_point(d, s);
+        let n = cube::cells_per_edge(c.level) as f64;
+        cube::dir_of(c.face, -1.0 + (c.i as f64 + p[0]) * 2.0 / n, -1.0 + (c.j as f64 + p[1]) * 2.0 / n)
+    }
+
+    /// Step 2 of decision 0025, "no channel on a grid line": of the channel length in a window
+    /// (cells with water entering), the share within 0.05 cells of a cell edge or a child edge and
+    /// within 20 degrees of running along it. Returns (curves, share).
+    pub fn along_grid(g: &Global, face: u8, level: u8, i0: i64, j0: i64, side: i64) -> (usize, f64) {
+        let w = cascade::window(g, face, level, i0 - 1, j0 - 1, side as usize + 2, side as usize + 2);
+        let (mut n, mut total, mut along) = (0, 0.0, 0.0);
+        let cos20 = 20f64.to_radians().cos();
+        for j in j0..j0 + side {
+            for i in i0..i0 + side {
+                let Some(cv) = w.curves(g.seed, i, j) else { continue };
+                if w.drain[w.index(i, j)] >> IN_SHIFT & 0xf == 0 {
+                    continue;
+                }
+                for c in std::iter::once(&cv.stem).chain(cv.tribs[..cv.n_tribs].iter().map(|t| &t.1)) {
+                    n += 1;
+                    const M: usize = 64;
+                    for m in 0..M {
+                        let (a, b) = (c.at(m as f64 / M as f64), c.at((m + 1) as f64 / M as f64));
+                        let seg = [b[0] - a[0], b[1] - a[1]];
+                        let l = channel::len(seg);
+                        if l == 0.0 {
+                            continue;
+                        }
+                        let mid = [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5];
+                        let near = |x: f64| [0.0, 0.5, 1.0].iter().any(|&g| (x - g).abs() < 0.05);
+                        // Along x (a horizontal line, y fixed) or along y.
+                        let par =
+                            (near(mid[1]) && seg[0].abs() / l > cos20) || (near(mid[0]) && seg[1].abs() / l > cos20);
+                        total += l;
+                        if par {
+                            along += l;
+                        }
+                    }
+                }
+            }
+        }
+        (n, if total > 0.0 { along / total } else { 0.0 })
+    }
+
+    #[test]
+    fn no_channel_runs_on_a_grid_line() {
+        let g = Global::generate(2);
+        let course = &test_rivers(&g)[0];
+        let a = cube::cell_at(0, course[course.len() / 2]);
+        let mut worst: f64 = 0.0;
+        for level in [0u8, 2, 5, 8, 11, 14] {
+            let s = 1i64 << level;
+            let (ci, cj) = (a.i as i64 * s + s / 2, a.j as i64 * s + s / 2);
+            let (n, share) = along_grid(&g, a.face, level, ci - 20, cj - 20, 40);
+            println!("level {level:2}: {n} curves, {:.1}% of length along a grid line", share * 100.0);
+            worst = worst.max(share);
+            assert!(n > 50, "level {level}: {n} curves");
+        }
+        // A channel with no grid preference scores 9% (random headings and places); lattice paths
+        // between cell centres score near 100%.
+        assert!(worst < 0.08, "{:.1}% along grid lines", worst * 100.0);
     }
 
     #[test]

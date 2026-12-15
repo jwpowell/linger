@@ -55,10 +55,12 @@ layout(std430, binding = 3) readonly buffer Slots {
 
 // Per sample: x = half uplift (m) | temperature (1/8 °C from -70, 10 bits) << 16 | drainage class
 // (log2 of the cells' rain it carries, half steps, 6) << 26; y = half rainfall (mm/yr) | plate (5 bits) << 16 |
-// biome (4) << 21 | drains (1) << 25 | out direction (2) << 26 | river (1) << 28 | river class (3) << 29
-// (crates/engine/src/map/mod.rs, Packed::new).
+// biome (4) << 21 | drains (1) << 25 | out direction (2) << 26 | river (1) << 28 | river class (3) << 29;
+// z = channel (decision 0025, the cell's own frame): exit position (63rds) | exit lean (15ths from -1, 5)
+// << 6 | main entry position << 11 | main entry lean << 17 | main direction (2) << 22 | has main << 24 |
+// entries (4) << 25, 0 where not given (crates/engine/src/map/mod.rs, Packed::new).
 layout(std430, binding = 5) readonly buffer Layers {
-    uvec2 v[];
+    uint v[];
 } L;
 
 layout(std430, binding = 4) buffer Stats {
@@ -100,10 +102,67 @@ float texel(uint slot, int x, int y) {
     return A.h[slot * SIDE * SIDE + uint(y) * SIDE + uint(x)];
 }
 
-uvec2 layer_texel(uint slot, int x, int y) {
+uint sample_index(uint slot, int x, int y) {
     x = clamp(x, 0, int(SIDE) - 1);
     y = clamp(y, 0, int(SIDE) - 1);
-    return L.v[slot * SIDE * SIDE + uint(y) * SIDE + uint(x)];
+    return (slot * SIDE * SIDE + uint(y) * SIDE + uint(x)) * 3u;
+}
+
+uvec2 layer_texel(uint slot, int x, int y) {
+    uint i = sample_index(slot, x, y);
+    return uvec2(L.v[i], L.v[i + 1u]);
+}
+
+uint chan_texel(uint slot, int x, int y) {
+    return L.v[sample_index(slot, x, y) + 2u];
+}
+
+// Channel curves in a cell's unit square (crates/planet/src/channel.rs): cubics tangent to the
+// flow at the crossings they join.
+const ivec2 CSTEP[4] = ivec2[](ivec2(1, 0), ivec2(-1, 0), ivec2(0, 1), ivec2(0, -1));
+vec2 edge_pt(uint d, float s) {
+    return d == 0u ? vec2(1, s) : d == 1u ? vec2(0, s) : d == 2u ? vec2(s, 1) : vec2(s, 0);
+}
+vec2 flow_dir(uint d, float lean, bool leaving) {
+    vec2 n = vec2(CSTEP[d]) * (leaving ? 1.0 : -1.0);
+    vec2 al = d < 2u ? vec2(0, 1) : vec2(1, 0);
+    return n * sqrt(max(1.0 - lean * lean, 0.0)) + al * lean;
+}
+float cs(uint z) { return float(z & 63u) / 63.0; }
+float cl(uint z) { return (float(z & 31u) - 15.0) / 15.0; }
+struct Bez { vec2 p0, p1, p2, p3; };
+Bez hermite(vec2 a, vec2 ta, vec2 b, vec2 tb) {
+    float k = length(b - a) / 3.0;
+    return Bez(a, a + ta * k, b - tb * k, b);
+}
+vec2 bez_at(Bez c, float t) {
+    float u = 1.0 - t;
+    return u * u * u * c.p0 + 3.0 * u * u * t * c.p1 + 3.0 * u * t * t * c.p2 + t * t * t * c.p3;
+}
+float bez_dist(Bez c, vec2 q) {
+    float best = 1e9;
+    vec2 a = c.p0;
+    for (int k = 1; k <= 16; k++) {
+        vec2 b = bez_at(c, float(k) / 16.0);
+        vec2 ab = b - a;
+        float t = clamp(dot(q - a, ab) / max(dot(ab, ab), 1e-12), 0.0, 1.0);
+        best = min(best, length(q - (a + ab * t)));
+        a = b;
+    }
+    return best;
+}
+// A tributary from edge d at (s, lean) to the nearest point of the stem.
+Bez tributary(Bez stem, uint d, float s, float lean) {
+    vec2 a = edge_pt(d, s);
+    float bt = 0.0, bd = 1e9;
+    for (int k = 0; k <= 16; k++) {
+        float t = float(k) / 16.0;
+        float dd = length(bez_at(stem, t) - a);
+        if (dd < bd) { bd = dd; bt = t; }
+    }
+    vec2 m = bez_at(stem, bt);
+    vec2 tg = bez_at(stem, min(bt + 0.02, 1.0)) - bez_at(stem, max(bt - 0.02, 0.0));
+    return hermite(a, flow_dir(d, lean, false), m, normalize(tg + 1e-9));
 }
 
 // Continuous layers as (uplift, temperature, rainfall).
@@ -256,59 +315,65 @@ void main() {
     } else if (P.layer == 5) {
         c = BIOME[min(biome, 10u)];
     }
-    // Rivers: a line from each river cell's centre to the centre it flows into, wider with
-    // discharge. Cells past the face edge are skipped (their directions are in the other face's frame).
+    // Rivers (layer 6) and channels (layer 7, decision 0025): each cell's stem from its main
+    // entry to its exit, and its tributaries to the stem, as the generator lays them
+    // (crates/planet/src/channel.rs). Rivers draw river cells, wider with discharge; channels
+    // draw every draining cell, wider with the cells upstream, so heads vanish and trunks stand
+    // out at every zoom. Cells past the face edge are skipped (their frame is another face's).
     float river = 0.0;
-    if (P.layer == 6) {
+    if (P.layer == 6 || P.layer == 7) {
         c = mix(vec3(0.55), tint(e), 0.35);
-        const ivec2 STEP[4] = ivec2[](ivec2(1, 0), ivec2(-1, 0), ivec2(0, 1), ivec2(0, -1));
         int n = int(128u << uint(level));
         float px_per_cell = float(double(si.cell_m) / foot);
-        for (int dy = -1; dy <= 1; dy++) {
-            for (int dx = -1; dx <= 1; dx++) {
-                ivec2 k = ni + ivec2(dx, dy);
-                ivec2 gc = ivec2(int(tx * TILE), int(ty * TILE)) + k - int(BORDER);
-                if (gc.x < 0 || gc.y < 0 || gc.x >= n || gc.y >= n) continue;
-                uint f = layer_texel(sl, k.x, k.y).y >> 25;
-                if ((f & 8u) == 0u) continue;
-                vec2 a = vec2(k), b = a + vec2(STEP[(f >> 1) & 3u]);
-                vec2 ab = b - a;
-                float tt = clamp(dot(lp - a, ab) / dot(ab, ab), 0.0, 1.0);
-                float dpx = length(lp - (a + ab * tt)) * px_per_cell;
-                // Bankfull width about 4 sqrt(Q) m (Leopold and Maddock 1953), Q from the class:
-                // 2.5e10 m³/yr (790 m³/s) doubled per class. Never under a pixel.
-                float q = 790.0 * exp2(float(f >> 4));
-                float wpx = max(4.0 * sqrt(q) / float(double(si.cell_m) / px_per_cell), 0.75 + 0.25 * float(f >> 4)) * 0.5;
-                river = max(river, clamp(wpx - dpx + 0.5, 0.0, 1.0));
-            }
-        }
-    }
-    // Channels (decision 0025): the drainage every land cell carries, a line from each cell's
-    // centre to the centre it drains to. Width grows with the cells upstream (discharge over the
-    // rain on one cell), so heads vanish and trunks stand out at every zoom.
-    if (P.layer == 7) {
-        c = mix(vec3(0.55), tint(e), 0.35);
-        const ivec2 STEP[4] = ivec2[](ivec2(1, 0), ivec2(-1, 0), ivec2(0, 1), ivec2(0, -1));
-        int n = int(128u << uint(level));
-        float px_per_cell = float(double(si.cell_m) / foot);
+        // Line width in pixels and opacity for a cell's packed layers.
         for (int dy = -1; dy <= 1; dy++) {
             for (int dx = -1; dx <= 1; dx++) {
                 ivec2 k = ni + ivec2(dx, dy);
                 ivec2 gc = ivec2(int(tx * TILE), int(ty * TILE)) + k - int(BORDER);
                 if (gc.x < 0 || gc.y < 0 || gc.x >= n || gc.y >= n) continue;
                 uvec2 lt = layer_texel(sl, k.x, k.y);
+                uint z = chan_texel(sl, k.x, k.y);
                 uint f = lt.y >> 25;
-                if ((f & 1u) == 0u) continue;
-                float up = float(lt.x >> 26) * 0.5;
-                if (up < 3.0) continue;
-                vec2 a = vec2(k), b = a + vec2(STEP[(f >> 1) & 3u]);
-                vec2 ab = b - a;
-                float tt = clamp(dot(lp - a, ab) / dot(ab, ab), 0.0, 1.0);
-                float dpx = length(lp - (a + ab * tt)) * px_per_cell;
-                // From 8 cells' rain up: a hairline, a pixel wider per three doublings.
-                float wpx = min(0.2 * (up - 2.0) * px_per_cell, 0.35 * (up - 3.0) + 0.5);
-                float a8 = clamp((up - 3.0) / 4.0, 0.0, 1.0);
-                river = max(river, a8 * clamp(wpx - dpx + 0.5, 0.0, 1.0));
+                if ((f & 1u) == 0u || z == 0u) continue;
+                vec2 q = lp - (vec2(k) - 0.5);
+                if (any(lessThan(q, vec2(-0.5))) || any(greaterThan(q, vec2(1.5)))) continue;
+                uint out_d = (f >> 1) & 3u;
+                vec2 x = edge_pt(out_d, cs(z));
+                vec2 tx_ = flow_dir(out_d, cl(z >> 6), true);
+                bool has_main = ((z >> 24) & 1u) != 0u;
+                uint md = (z >> 22) & 3u;
+                if (!has_main) continue; // a head: too little water to draw
+                Bez stem = hermite(edge_pt(md, cs(z >> 11)), flow_dir(md, cl(z >> 17), false), x, tx_);
+                for (int m = -1; m < 4; m++) {
+                    Bez cv = stem;
+                    uvec2 lw = lt;
+                    if (m >= 0) {
+                        uint d = uint(m);
+                        if (d == md || ((z >> (25u + d)) & 1u) == 0u) continue;
+                        ivec2 kn = k + CSTEP[d];
+                        uint zn = chan_texel(sl, kn.x, kn.y);
+                        if (zn == 0u) continue;
+                        cv = tributary(stem, d, cs(zn), cl(zn >> 6));
+                        lw = layer_texel(sl, kn.x, kn.y);
+                    }
+                    float dpx = bez_dist(cv, q) * px_per_cell;
+                    if (P.layer == 6) {
+                        uint fr = lw.y >> 28;
+                        if ((fr & 1u) == 0u || (f & 8u) == 0u) continue;
+                        // Bankfull width about 4 sqrt(Q) m (Leopold and Maddock 1953), Q from the
+                        // class: 2.5e10 m³/yr (790 m³/s) doubled per class. Never under a pixel.
+                        float qr = 790.0 * exp2(float(fr >> 1));
+                        float wpx = max(4.0 * sqrt(qr) / float(double(si.cell_m) / px_per_cell), 0.75 + 0.25 * float(fr >> 1)) * 0.5;
+                        river = max(river, clamp(wpx - dpx + 0.5, 0.0, 1.0));
+                    } else {
+                        float up = float(lw.x >> 26) * 0.5;
+                        if (up < 3.0) continue;
+                        // From 8 cells' rain up: a hairline, a pixel wider per three doublings.
+                        float wpx = min(0.2 * (up - 2.0) * px_per_cell, 0.35 * (up - 3.0) + 0.5);
+                        float a8 = clamp((up - 3.0) / 4.0, 0.0, 1.0);
+                        river = max(river, a8 * clamp(wpx - dpx + 0.5, 0.0, 1.0));
+                    }
+                }
             }
         }
     }

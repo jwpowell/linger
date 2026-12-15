@@ -101,9 +101,9 @@ impl MapGpu {
         let params = ctx.create_buffer((HEADER + TABLE * 16) as u64, usage, MemoryLocation::CpuToGpu, "map params")?;
         let atlas =
             ctx.create_buffer((SLOTS * SIDE * SIDE * 4) as u64, usage, MemoryLocation::CpuToGpu, "map atlas")?;
-        // The other layers, packed two words a sample (see `Tiles::upload` and map.comp).
+        // The other layers, packed three words a sample (see `Tiles::upload` and map.comp).
         let layers =
-            ctx.create_buffer((SLOTS * SIDE * SIDE * 8) as u64, usage, MemoryLocation::CpuToGpu, "map layers")?;
+            ctx.create_buffer((SLOTS * SIDE * SIDE * 12) as u64, usage, MemoryLocation::CpuToGpu, "map layers")?;
         let slots = ctx.create_buffer((SLOTS * 16) as u64, usage, MemoryLocation::CpuToGpu, "map slots")?;
         let stats = ctx.create_buffer(16, usage, MemoryLocation::GpuToCpu, "map stats")?;
         let cmd = unsafe {

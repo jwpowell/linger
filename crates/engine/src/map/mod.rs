@@ -66,7 +66,7 @@ fn half(x: f64) -> u32 {
 }
 
 /// A tile as the GPU holds it, made on the worker that built it: heights relative to the tile's
-/// mean in f32, and the other layers packed two words a sample (as map.comp reads them).
+/// mean in f32, and the other layers packed three words a sample (as map.comp reads them).
 struct Packed {
     base: f32,
     rel: Vec<f32>,
@@ -74,11 +74,12 @@ struct Packed {
 }
 
 impl Packed {
-    fn new(grid: &Grid) -> Packed {
+    fn new(grid: &Grid, seed: u64) -> Packed {
         let n = (SIDE * SIDE) as usize;
         let base = (grid.elev.iter().sum::<f64>() / n as f64) as f32;
         let rel = grid.elev.iter().map(|&e| (e - base as f64) as f32).collect();
-        let mut layers = Vec::with_capacity(n * 2);
+        let mut layers = Vec::with_capacity(n * 3);
+        let cells = linger_planet::cube::cells_per_edge(grid.level) as i64;
         for k in 0..n {
             let t = linger_planet::global::temperature_at(grid.tsl[k], grid.elev[k]);
             let biome = linger_planet::global::biome_of(t, grid.rain[k], grid.elev[k]);
@@ -112,6 +113,29 @@ impl Packed {
                     | drain << 25
                     | rq << 28,
             );
+            // Channel curves (decision 0025): the exit crossing and the main entry in the cell's
+            // own frame, and the entries (heads carry too little water to be drawn). Only for cells on the tile's face with
+            // their neighbours in the tile (the shader skips the rest).
+            let (i, j) = (grid.i0 + (k % grid.w) as i64, grid.j0 + (k / grid.w) as i64);
+            let inside = (0..cells).contains(&i) && (0..cells).contains(&j);
+            let edge = k % grid.w == 0 || k / grid.w == 0 || k % grid.w == grid.w - 1 || k / grid.w == grid.h - 1;
+            let ci = if inside && !edge { grid.cell_in(seed, i, j) } else { None };
+            let mut z = 0u32;
+            if let Some(c) = ci {
+                // Position along the edge in 63rds (6 bits), lean in 15ths from -1 (5 bits).
+                let s6 = |s: f64| (s * 63.0).round().clamp(0.0, 63.0) as u32;
+                let l5 = |l: f64| (l * 15.0 + 15.0).round().clamp(0.0, 31.0) as u32;
+                z = s6(c.exit.s) | l5(c.exit.lean) << 6;
+                if let Some((m, e)) = c.main {
+                    z |= s6(e.s) << 11 | l5(e.lean) << 17 | (m as u32) << 22 | 1 << 24;
+                }
+                for (d, e) in c.entries.iter().enumerate() {
+                    if e.is_some() {
+                        z |= 1 << (25 + d);
+                    }
+                }
+            }
+            layers.push(z);
         }
         Packed { base, rel, layers }
     }
@@ -229,7 +253,7 @@ impl Tiles {
         for f in 0..6u8 {
             let id = TileId::root(f);
             let grid = tile::build(&self.global, id);
-            self.upload(id, &Packed::new(&grid), g, 0);
+            self.upload(id, &Packed::new(&grid, self.global.seed), g, 0);
         }
     }
 
@@ -348,7 +372,7 @@ impl Tiles {
         };
         let n = (SIDE * SIDE) as usize;
         g.atlas.write(slot as usize * n * 4, &grid.rel);
-        g.layers.write(slot as usize * n * 8, &grid.layers);
+        g.layers.write(slot as usize * n * 12, &grid.layers);
         g.slots.write(slot as usize * 16, &[grid.base, view::cell_m(&self.global, id) as f32, 0.0, 0.0]);
         self.resident.insert(id, Resident { slot, used: frame });
         true
@@ -407,7 +431,7 @@ fn worker(shared: &(Mutex<Queue>, Condvar), tx: &Sender<Built>) {
             (id, q.epoch, q.global.clone())
         };
         let t = Instant::now();
-        let grid = Packed::new(&tile::build(&global, id));
+        let grid = Packed::new(&tile::build(&global, id), global.seed);
         if tx.send(Built { id, epoch, grid, ms: t.elapsed().as_secs_f64() * 1e3, started: t }).is_err() {
             return;
         }

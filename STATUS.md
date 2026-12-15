@@ -8,10 +8,11 @@ Updated 2026-12-14. M1 (map), branch `claude/relief` (unmerged). In progress: "M
 ones (50 to 70% slopes where ranges are young), and slope and drainage statistics ... within the range of real data."
 - Plan: docs/decisions/0025. Measure: `relief gen` against ten real DEMs (young ranges: slope median 0.49 to 0.66,
   pits under 2%, concavity 0.20 to 0.44, Hack 0.41 to 0.50).
-- Step 1 done: every land cell drains at every level (generator 14; elevation and rivers unchanged); map layer
-  `channels`; `relief chan` Hack 0.46 to 0.63. Courses still step on the lattice (expected until step 2).
-- Open: map_check jumps max 175 ms against 100 ms (161 ms before step 1); solve before or with step 3.
-- Next: step 2, channels as curves through shared edge crossings; no channel on a grid line.
+- Step 1 done: every land cell drains at every level; map layer `channels`.
+- Step 2 done: channels are curves through shared edge crossings (generator 15). Length along a grid line
+  2.4 to 5.3% at levels 0 to 14 (9% for no grid preference). Hillshade still shows block-edge grid lines.
+- Open: map_check jumps max 175 ms against 100 ms (before step 2); solve before or with step 3.
+- Next: step 3, channel floors, the carve and the weighted correction; relief table and hillshades.
 
 ## Before the replan (history)
 

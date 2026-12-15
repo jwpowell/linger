@@ -6,6 +6,7 @@
 //! exponent 0.75). Every value depends only on the seed and the cell's address, never on which
 //! window was asked for, so any tile at any level regenerates bit for bit (I1, P4).
 
+use crate::channel::Crossing;
 use crate::cube;
 use crate::det;
 use crate::global::{self, Biome, Global};
@@ -69,6 +70,8 @@ pub struct Grid {
     pub drain: Vec<u8>,
     /// Discharge every draining cell carries out (m³/yr), 0 at sea.
     pub q: Vec<f64>,
+    /// Where each draining cell's channel leaves it, canonical (`channel`, decision 0025).
+    pub cross: Vec<Crossing>,
 }
 
 /// Every layer of one cell. Temperature and biome are derived from the refined fields by the
@@ -105,6 +108,7 @@ impl Grid {
             flow: v(),
             drain: Vec::with_capacity(n),
             q: v(),
+            cross: Vec::with_capacity(n),
         }
     }
 
@@ -119,6 +123,38 @@ impl Grid {
         self.flow.push(o.flow[k]);
         self.drain.push(o.drain[k]);
         self.q.push(o.q[k]);
+        self.cross.push(o.cross[k]);
+    }
+
+    /// What a drainage block needs of draining cell `k`, whose four neighbours (`river::STEP`
+    /// order, the cell's own frame) are at `nb`.
+    pub fn drain_parent(&self, k: usize, nb: [usize; 4]) -> river::DrainParent {
+        river::DrainParent {
+            flags: self.drain[k],
+            river: self.river[k],
+            q: self.q[k],
+            rflow: self.flow[k],
+            nbr_q: nb.map(|n| self.q[n]),
+            nbr_rflow: nb.map(|n| self.flow[n]),
+            cross: self.cross[k],
+            nbr_cross: nb.map(|n| self.cross[n]),
+        }
+    }
+
+    /// The channel inputs of draining cell (i, j), in its local frame. The cell must be on the
+    /// grid's face with its four neighbours in the grid.
+    pub fn cell_in(&self, seed: u64, i: i64, j: i64) -> Option<crate::channel::CellIn> {
+        let k = self.index(i, j);
+        if !river::drains(self.drain[k]) {
+            return None;
+        }
+        let nb = river::STEP.map(|(di, dj)| self.index(i + di, j + dj));
+        Some(river::cell_in(seed, self.face, self.level, i, j, &self.drain_parent(k, nb)))
+    }
+
+    /// The channel curves of draining cell (i, j), as `cell_in`.
+    pub fn curves(&self, seed: u64, i: i64, j: i64) -> Option<crate::channel::Curves> {
+        self.cell_in(seed, i, j).map(|c| c.curves())
     }
 
     pub fn index(&self, i: i64, j: i64) -> usize {
@@ -166,6 +202,10 @@ impl Grid {
             h.u64(d as u64);
         }
         h.f64s(&self.q);
+        for c in &self.cross {
+            h.f64(c.s);
+            h.f64(c.lean);
+        }
         h.hex()
     }
 
@@ -305,6 +345,7 @@ fn root(g: &Global, face: u8, r: Rect) -> Grid {
             out.flow.push(if g.river[k] != 0 { g.discharge[k] } else { 0.0 });
             out.drain.push(g.drain[k]);
             out.q.push(if g.drain[k] != 0 { g.discharge[k] } else { 0.0 });
+            out.cross.push(if river::drains(g.drain[k]) { river::crossing0(g, k) } else { Crossing::default() });
         }
     }
     out
@@ -483,7 +524,19 @@ fn refine(g: &Global, parent: &Grid, face: u8, level: u8, i0: i64, j0: i64, w: u
         candidate(at(ci, cj), pr) + corr[4 * b + ((cj & 1) * 2 + (ci & 1)) as usize]
     };
 
-    // Rivers: the block of every river parent, once (river::refine_block, I3).
+    // Drainage: the block of every draining parent, once (river::drain_block, decision 0025).
+    let drains: Vec<Option<river::DrainBlock>> = (0..bw * bh)
+        .map(|b| {
+            let (pi, pj) = ((bi0 >> 1) + (b % bw) as i64, (bj0 >> 1) + (b / bw) as i64);
+            let pc = pk(pi, pj);
+            if !river::drains(parent.drain[pc]) {
+                return None;
+            }
+            let par = parent.drain_parent(pc, river::STEP.map(|(di, dj)| pk(pi + di, pj + dj)));
+            Some(river::drain_block(seed, face, level, pi, pj, &par))
+        })
+        .collect();
+    // Rivers: the block of every river parent, once, along its drainage route (river::refine_block, I3).
     let blocks: Vec<Option<river::Block>> = (0..bw * bh)
         .map(|b| {
             let (pi, pj) = ((bi0 >> 1) + (b % bw) as i64, (bj0 >> 1) + (b / bw) as i64);
@@ -491,6 +544,7 @@ fn refine(g: &Global, parent: &Grid, face: u8, level: u8, i0: i64, j0: i64, w: u
             if !river::is_river(parent.river[pc]) {
                 return None;
             }
+            let route = &drains[b].as_ref().expect("a river cell drains").river;
             let nb = river::STEP.map(|(di, dj)| pk(pi + di, pj + dj));
             let par = river::Parent {
                 elev: parent.elev[pc],
@@ -501,29 +555,10 @@ fn refine(g: &Global, parent: &Grid, face: u8, level: u8, i0: i64, j0: i64, w: u
                 // The river bit means the same in every face's frame (directions do not).
                 out_is_river: river::is_river(parent.river[nb[river::out_dir(parent.river[pc])]]),
             };
-            Some(river::refine_block(seed, face, level, pi, pj, &par))
+            Some(river::refine_block(level, &par, route))
         })
         .collect();
     let block_of = |ci: i64, cj: i64| blocks[((cj - bj0) >> 1) as usize * bw + ((ci - bi0) >> 1) as usize].as_ref();
-    // Drainage: the block of every draining parent, once (river::drain_block, decision 0025).
-    let drains: Vec<Option<river::DrainBlock>> = (0..bw * bh)
-        .map(|b| {
-            let (pi, pj) = ((bi0 >> 1) + (b % bw) as i64, (bj0 >> 1) + (b / bw) as i64);
-            let pc = pk(pi, pj);
-            if !river::drains(parent.drain[pc]) {
-                return None;
-            }
-            let nb = river::STEP.map(|(di, dj)| pk(pi + di, pj + dj));
-            let par = river::DrainParent {
-                flags: parent.drain[pc],
-                river: parent.river[pc],
-                q: parent.q[pc],
-                nbr_q: nb.map(|k| parent.q[k]),
-                nbr_rflow: nb.map(|k| parent.flow[k]),
-            };
-            Some(river::drain_block(seed, face, level, pi, pj, &par))
-        })
-        .collect();
     let mut out = Grid::with_capacity(face, level, i0, j0, w, h);
     for cj in j0..j0 + h as i64 {
         for ci in i0..i0 + w as i64 {
@@ -565,10 +600,12 @@ fn refine(g: &Global, parent: &Grid, face: u8, level: u8, i0: i64, j0: i64, w: u
                 Some(d) => {
                     out.drain.push(d.flags[kid]);
                     out.q.push(d.q[kid]);
+                    out.cross.push(d.cross[kid]);
                 }
                 None => {
                     out.drain.push(0);
                     out.q.push(0.0);
+                    out.cross.push(Crossing::default());
                 }
             }
 
