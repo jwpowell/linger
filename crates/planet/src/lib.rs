@@ -10,6 +10,7 @@ pub mod cube;
 pub mod det;
 pub mod global;
 pub mod micro;
+pub mod relief;
 pub mod river;
 pub mod site;
 pub mod tile;

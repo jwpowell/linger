@@ -12,5 +12,9 @@ serde_json.workspace = true
 name = "planet-hash"
 path = "src/bin/planet_hash.rs"
 
+[[bin]]
+name = "relief"
+path = "src/bin/relief.rs"
+
 [lints]
 workspace = true
