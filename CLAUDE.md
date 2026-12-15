@@ -62,7 +62,9 @@ Cite the id in a code comment where a rule shapes the code.
 - Keep `WORKLIST.md` (gitignored) current. A Stop hook refuses to end a turn with open items unless a `WAITING:`
   line says why. Long commands and waits run in the background (a hook enforces it). Checkpoints never stop work.
 - Prove a milestone with its done-when line turned into a test or check; record numbers in STATUS.md. Never weaken
-  or delete a test to make it pass. Write a decision record when choosing between real alternatives.
+  or delete a test to make it pass. Tests from before the replan (2026-12-13) stay only if they support code the
+  current work uses or test an implementation the plan will actually use; delete the rest rather than preserve them,
+  so old design does not harden into new milestones. Write a decision record when choosing between real alternatives.
 - At the start of every session read `docs/Linger.md` and `STATUS.md` before anything else. On a bare "continue",
   state the done-when line being picked up and a five-line plan, then work. If STATUS.md does not say what is next,
   say so; don't guess.
