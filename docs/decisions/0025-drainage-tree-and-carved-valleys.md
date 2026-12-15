@@ -1,0 +1,144 @@
+# 0025 Valleys follow a drainage tree carried down the levels
+
+Date: 2026-12-14. Status: proposed (for Jeremy's read before it is built).
+
+Serves the M1 done-when line: "Mountain fronts are as steep as real ones (50 to 70% slopes where ranges are young),
+and slope and drainage statistics of a generated region sit within the range of real elevation data for the same
+kind of terrain." It also serves "Jeremy pans around for ten minutes and does not find a place that looks like
+noise", since what reads as noise today is relief with no drainage behind it.
+
+## Where things stand
+
+Measured with `relief gen` against ten real regions (docs/references/dem.md), 30 m cells:
+
+| | 30 m slope median | pits (area share) | concavity θ | Hack h | seam |
+| --- | --- | --- | --- | --- | --- |
+| Real young ranges | 0.49 to 0.66 | 0.005 to 0.017 | 0.20 to 0.44 | 0.41 to 0.50 | 1.00 to 1.02 |
+| main | 0.055 | 0.12 to 0.29 | 0.02 to 0.04 | 0.33 to 0.51 | 2.65 |
+| Try 1: channels per 2x2 block | 0.26 to 0.39 | 0.03 to 0.05 | 0.27 to 0.41 | 0.57 | 4.5 to 5.1 |
+| Try 2: gullies scaled by setting | 0.46 to 0.54 | 0.15 to 0.29 | 0.05 to 0.08 | 0.28 to 0.44 | 1.6 |
+
+The smooth mean correction (commit 89216a0) is in: the cascade no longer steps each block to keep its mean.
+
+The two tries fail in opposite ways, and together they show what is needed:
+
+- **Try 1 had the right network and the wrong geometry.** Carrying a drainage direction for every land cell down the
+  levels gave real concavity and Hack's law and few pits. But it set whole children to channel or bank values, so
+  channels ran along the lattice and every block showed: the hillshade was a quadtree.
+- **Try 2 had the right geometry and no network.** Valleys laid as continuous stripes across the local downhill
+  direction are smooth and steep enough. But each level sees only one ring of parent cells, so no valley knows
+  where the next one goes. They never join, the ground is full of closed hollows, and it reads as combed noise.
+
+Integrated drainage is a non-local result: a valley exists because of the whole catchment above it. A cascade that
+looks one ring around can only produce it if the network itself is carried down the levels as data, the way rivers
+already are (decision 0023). The relief then has to be drawn from that network as a smooth field, not by assigning
+values to whole cells.
+
+## Decision
+
+### 1. Every land cell carries its drainage, at every level
+
+Rivers today (0023) are extended to all land:
+
+- Level 0: every land cell has an outlet direction and the directions water enters by (from the global priority
+  flood), and its discharge. The river bit stays as it is: discharge at least `RIVER_MIN_DISCHARGE`.
+- A cell's four children carry its channel from where the main inflow enters to where it leaves, as rivers do now.
+  Tributaries join it, and the other children drain to it.
+- A cell with no inflow is a head. Its channel starts in the exit child, so the other three are slopes that start
+  new channels one level down. Branching comes from this rule: every level starts new heads between the existing
+  channels, at the spacing of that level.
+- A child is a river where the discharge it carries passes the river threshold, which can only happen inside a
+  level-0 river cell. Same course, same direction (0023 holds by construction).
+
+This was try 1's topology, and its measures (concavity, Hack, few pits) say it is right.
+
+### 2. Channels are curves, not cell paths
+
+Cells say which way water goes. Where it actually runs is a curve:
+
+- Where a channel crosses an edge between two cells, it crosses at a point along that edge. The point is a hash of
+  the two cells' global indices, kept inside the middle 60% of the edge. Both sides compute the same point, across
+  face edges too, as `edge_offset` does now.
+- Inside a cell, the channel is a quadratic curve from the crossing it enters by to the crossing it leaves by, bowed
+  through a control point that is hashed and kept within the cell. Tributaries are curves from their own crossing
+  to the nearest point of the main curve.
+- One level down, the children's crossings are where the parent's curve crosses the child edges, moved a little
+  (by at most a quarter of a child cell, hashed per crossing) so the course gains detail at each scale. It never
+  leaves its cells.
+
+The lattice decides topology. The curves decide geometry, so no channel runs along a grid line.
+
+### 3. Each channel has a floor that falls
+
+- Each draining cell carries a floor: the height of its channel bed (0 at sea). Where water crosses from cell A to
+  cell B, the floor at the crossing is the mean of their floors. Both cells compute the same value, and it falls
+  strictly along the flow whenever the parents' floors do. That holds at level 0 (the global pass already makes
+  every land cell stand at least 0.5 m above the one it drains to) and so at every level, by construction.
+- Along a curve inside a cell, the floor runs from the entry crossing to the exit crossing in proportion to the
+  distance travelled.
+
+Try 1 proved this rule (falls by construction) but used it on whole cells.
+
+### 4. Valleys are carved as a smooth field
+
+For each child the cascade forms its candidate value as now (smooth subdivision plus detail), then carves:
+
+  e = min(candidate, floor at the nearest channel point + g · distance to that channel)
+
+That is, the ground can be no higher than a V of side gradient g around each channel near it (the channels of the
+parent cell and its neighbours, all inside the parent ring the cascade already reads). Here g is the setting's
+side gradient (steep under young uplift, gentle on plains: try 2's functions, tuned against the references), and
+the V widens to a flat floor for large discharge. The carve is continuous, because distances and floors are, and
+its sharp edges are where valleys meet.
+
+The smooth mean correction then puts each block's mean back. It would also lift the channels. So the correction
+is weighted by distance from the channel: about 0.2 on a channel line, 1 a quarter valley away. The weighted
+version is solved the same way (Richardson iterations of the weighted operator). Mass taken out of valleys goes
+back onto the slopes and ridges between them, which is where ridges come from.
+
+### 5. Rivers keep their exact rule
+
+The level-0 rivers' "never uphill at any level" test is exact, and the weighted correction can move a channel cell
+by a fraction of a metre. River children keep today's band rule (0023): after the correction, river cells are set
+inside their band and the block's other children carry the difference. Small channels rely on the weighting, and
+the done-when test bounds the pits that remain.
+
+## How it is proved
+
+- **The done-when line as a test** (`relief` tests, seeds 1 and 2, four windows of each kind). For young ranges:
+  30 m slope median within the real range widened by 15% either side, 1 km front p90 at least 0.5, pits at most
+  twice the real maximum, concavity 0.2 to 0.6, Hack 0.4 to 0.6. Old ranges and plains get the same treatment
+  against their references. Axis bias and seams at most 1.15 everywhere.
+- Existing tests stay: exact parent means at every level, rivers keep their course, face edges, tiles in any order.
+- By eye: hillshades of each kind next to the real ones, with a judge subagent comparing photo sheets.
+
+## Order of work, first visible result early
+
+1. Drainage everywhere and a **channels layer on the map**: the network drawn at every zoom. Check Hack's law.
+   (Mostly from try 1, without its elevation part.)
+2. Curves with shared crossings, drawn on the map. Check by eye that no channel runs on a grid line.
+3. Floors, the carve and the weighted correction. Run the relief table and hillshades.
+4. Tune the setting functions against the references, write the done-when test, then STATUS and a playtest.
+
+## Cost
+
+Per child, distances to the curves of up to nine parent cells (a few quadratic segments each), plus one more
+weighted solve. Tiles take 2 to 11 ms today; expect two to three times that, inside the 100 ms budget. Measured
+after step 3.
+
+## Ruled out
+
+- **Channels set per block (try 1):** lattice geometry and block steps.
+- **Valleys from local direction alone (try 2):** no network, closed hollows.
+- **An erosion simulation per tile:** it depends on the whole catchment, so a tile would depend on what was
+  computed around it (breaks I1) or need the whole planet at every level.
+- **A stored high-resolution planet:** about 10^15 cells at 1 m.
+- **Global erosion at level 0 only:** keeps 78 km valleys and leaves every finer scale without a network.
+
+## Limits, known
+
+- Valleys are V or flat-floored by discharge. Glacial U valleys, canyons in layered rock and fault scarps (the
+  basin-and-range front) need their own forms later. The scarp is M3's business.
+- Lakes in real closed basins (Death Valley, the Great Basin) are not modelled. The level-0 priority flood fills
+  them, and the carve keeps them drained.
+- It is a heightfield, as M1 to M3 require. Nothing here rules out overhangs later: the carve acts on heights only.
