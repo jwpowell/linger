@@ -11,6 +11,7 @@ ones (50 to 70% slopes where ranges are young), and slope and drainage statistic
 - Step 1 done: every land cell drains at every level; map layer `channels`.
 - Step 2 done: channels are curves through shared edge crossings (generator 15). Length along a grid line
   2.4 to 5.3% at levels 0 to 14 (9% for no grid preference). Hillshade still shows block-edge grid lines.
+  Hack 0.48 to 0.56 (seed 1 plains, levels 7 to 13); tile build 16 ms at most (release, was 2 to 11 ms).
 - Open: map_check jumps max 175 ms against 100 ms (before step 2); solve before or with step 3.
 - Next: step 3, channel floors, the carve and the weighted correction; relief table and hillshades.
 
