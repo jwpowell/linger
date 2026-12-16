@@ -7,11 +7,11 @@ Updated 2026-12-13.
 Updated 2026-12-16. M1 (map), branch `claude/relief` (unmerged). In progress: "Mountain fronts are as steep as real
 ones (50 to 70% slopes where ranges are young), and slope and drainage statistics ... within the range of real data."
 - Plan: docs/decisions/0025. Steps 1 and 2 built (drainage on every land cell; channels as curves, generator 15).
-- Step 3 (carve valleys from the curves) tried four ways, not built. Best: slope 0.38 to 0.50 (real 0.49 to 0.66),
-  pits 0.14 (real under 0.02), but forcing the fall along cell drainage draws the grid (axis 1.45, seam 3). Two
-  tries on the grid without gain: stopped. Numbers in 0025 "Step 3 tried" and "Projected iterations tried".
+- Step 3 tried six ways this session, not built (0025 "Step 3 tried" onward). Found the cause of the pits: the
+  detail noise at levels 1 to 4 (cells 5 to 40 km) digs closed basins; with it removed pits are 0.000. No valley
+  cut at 40 m can drain those, so every fine-level try failed.
 - Tile latency (open): tile build 10.8 ms max (generator 16). Jumps fail: p50 86, max 207 ms against 100.
-- Next: a fresh design read on step 3 (architecture review running), then one experiment chosen from it.
+- Next: make levels 1 to 6 refine along the drainage instead of with free noise, then the carve on top.
 
 ## Before the replan (history)
 

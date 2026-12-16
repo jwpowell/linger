@@ -183,6 +183,34 @@ heights fall along it draws the lattice. The curves are off the lattice, but hei
 Two tries on the lattice without gain: stopped. Next is a fresh look at the design (a constraint on
 per-cell heights versus geometry carried as curves), not a third variant of the projection.
 
+### Where the pits come from (2026-12-16, measured)
+
+An architecture review (design A: bed heights carried on the crossings, ground as a V envelope
+around them) and its prototypes (`relief proto`; the level-by-level version is
+`sessions/0025-designA-proto-levels.patch`) did not lower pits either. The network itself is not
+biased (curve headings: axis 0.92 to 0.96 at levels 5 to 14). In the prototype every cell at every
+level carries a channel, so beds sit kilometres below the means each level must keep, and the
+correction that puts it back makes the hatching. Carving only channels above a start discharge
+(0.3 to 30 hm³/yr) loses the slope and leaves pits at 0.11 to 0.20.
+
+Then the cause, on generator 16 (gullies, no carve), young ranges, seed 1:
+
+| Detail noise removed from level | pits | slope median |
+| --- | --- | --- |
+| none (as built) | 0.10 to 0.20 | 0.055 to 0.061 |
+| 6 (and gullies off) | 0.03 to 0.14 | 0.026 to 0.029 |
+| 5 | 0.02 to 0.12 | 0.027 to 0.029 |
+| 3 | 0.00 to 0.14 | 0.010 to 0.022 |
+| 1 | 0.000 | 0.001 to 0.003 |
+
+The closed hollows are made at levels 1 to 4: isotropic detail noise on cells 5 to 40 km across
+digs basins that size. A valley cut at 40 m cannot drain a 5 km basin, which is why every fine
+level try failed. The pyramid of real DEMs keeps exact means and few pits at every level
+(Annapurna 0.017 at 30 m, 0.013 at 240 m), so the fix belongs at the coarse levels: their detail
+has to drain (relief that follows the carried network) instead of being noise. Next: make levels
+1 to 6 refine along the drainage (try 1's topology worked there; its quadtree look came from the
+fine levels), then lay the carve on top.
+
 ## How it is proved
 
 - **The done-when line as a test** (`relief` tests, seeds 1 and 2, four windows of each kind). For young ranges:
