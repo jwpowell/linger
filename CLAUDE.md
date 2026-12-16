@@ -68,6 +68,8 @@ Cite the id in a code comment where a rule shapes the code.
   say so; don't guess.
 - Update STATUS.md at the end of each session and whenever the work changes line. Its Now section (ten lines at most)
   always names the current milestone, the done-when line in progress and the next step, so Jeremy never has to.
+- Executive reports (HTML, timestamped) live in `docs/reports/`: read `docs/reports/README.md` before writing one.
+  Write one when Jeremy asks; offer one at a milestone's end or after a long run of tries without a gain.
 - Tell Jeremy the exact command to run the game at the end of each session and what to expect. If the current work is not playable, say so instead.
 - Ask Jeremy before sudo or system packages.
 - Subagent models: Fable for architecture, Opus for principal development, Sonnet for well-scoped tasks.
