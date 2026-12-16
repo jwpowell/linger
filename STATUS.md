@@ -4,16 +4,15 @@ Updated 2026-12-13.
 
 ## Now
 
-Updated 2026-12-14. M1 (map), branch `claude/relief` (unmerged). In progress: "Mountain fronts are as steep as real
+Updated 2026-12-16. M1 (map), branch `claude/relief` (unmerged). In progress: "Mountain fronts are as steep as real
 ones (50 to 70% slopes where ranges are young), and slope and drainage statistics ... within the range of real data."
-- Plan: docs/decisions/0025. Measure: `relief gen` against ten real DEMs (young ranges: slope median 0.49 to 0.66,
-  pits under 2%, concavity 0.20 to 0.44, Hack 0.41 to 0.50).
-- Step 1 done: every land cell drains at every level; map layer `channels`.
-- Step 2 done: channels are curves through shared edge crossings (generator 15). Length along a grid line
-  2.4 to 5.3% at levels 0 to 14 (9% for no grid preference). Hillshade still shows block-edge grid lines.
-  Hack 0.48 to 0.56 (seed 1 plains, levels 7 to 13); tile build 16 ms at most (release, was 2 to 11 ms).
-- Open: map_check jumps max 175 ms against 100 ms (before step 2); solve before or with step 3.
-- Next: step 3, channel floors, the carve and the weighted correction; relief table and hillshades.
+- Plan: docs/decisions/0025. Steps 1 and 2 built (drainage on every land cell; channels as curves, generator 15).
+- Step 3 (carve valleys from the curves) tried, not built: slope median reaches 0.31 to 0.50 (real 0.49 to 0.66) but
+  pits stay 0.26 to 0.32 (real under 0.02): channel beds follow their parents' means up and down. The per-block
+  fix makes block steps (seam 10 to 14). Write-up and the proposed fix (projected iterations) in 0025 "Step 3 tried".
+- Tile latency (open): curve math solved on the cubic, tile build 15.7 to 10.8 ms (generator 16). Jumps still fail:
+  p50 86, max 207 ms against 100 (flight max 59 ms). A jump asks for about 260 tiles; queue wait, not build, is most.
+- Next: Jeremy's call on 0025 step 3 (try projected iterations, or rethink), then tile latency.
 
 ## Before the replan (history)
 

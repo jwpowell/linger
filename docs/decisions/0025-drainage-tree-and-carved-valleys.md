@@ -1,7 +1,8 @@
 # 0025 Valleys follow a drainage tree carried down the levels
 
 Date: 2026-12-14. Status: accepted (Jeremy said start, 2026-12-14). Step 1 built: `river::drain_block`, map layer `channels`, Hack 0.46 to 0.63 (`relief chan`). Step 2 built
-(2026-12-14): `channel.rs`, generator 15; see "Step 2 as built" below.
+(2026-12-14): `channel.rs`, generator 15; see "Step 2 as built" below. Step 3 tried 2026-12-16, not
+built: see "Step 3 tried".
 
 Serves the M1 done-when line: "Mountain fronts are as steep as real ones (50 to 70% slopes where ranges are young),
 and slope and drainage statistics of a generated region sit within the range of real elevation data for the same
@@ -122,6 +123,47 @@ the done-when test bounds the pits that remain.
   line and within 20 degrees of it. A channel with no grid preference scores 9%. Levels 0 to 14: 2.4 to 5.3%.
 - Differs from the plan above: curves are cubics tangent to the flow at both crossings (the plan said
   quadratics through a hashed control point), so courses are smooth through every crossing.
+
+## Step 3 tried (2026-12-16): what works and what is actually wrong
+
+Not built. The try is saved locally as `sessions/0025-step3-carve-try.patch` (relief worktree,
+generator 16 base). Measured with `relief gen 1`, young ranges, level 11 (1024² cells, about 40 m):
+
+| | slope median | pits | concavity θ | seam |
+| --- | --- | --- | --- | --- |
+| Real young ranges | 0.49 to 0.66 | 0.005 to 0.017 | 0.20 to 0.44 | 1.00 to 1.02 |
+| Generator 16, no carve | 0.055 to 0.061 | 0.09 to 0.23 | 0.05 to 0.09 | 2.1 |
+| Carve to the floors as planned | 0.89 to 1.11 (p99 12 to 16) | 0.26 to 0.30 | 0.16 to 0.39 | 1.8 |
+| Carve a level's depth at a time, correction weight 0.2 | 0.44 to 0.50 | 0.28 to 0.38 | -0.06 to 0.09 | 2.4 to 2.5 |
+| Same, even correction | 0.31 to 0.38 | 0.26 to 0.32 | 0.02 to 0.09 | 1.8 to 2.0 |
+| Same, plus the river band rule on every draining block | 0.012 to 0.015 | 0.10 to 0.16 | 0.00 to 0.09 | 10 to 14 |
+
+What works. The carve, `e = min(candidate, floor + g · distance to the curves)` over the channels
+of the 3x3 parents, makes relief: the slope median goes from 0.06 to 0.3 to 0.5, and the hillshade
+shows ridges and a long valley. Two corrections to the plan were needed:
+
+- A level resolves valleys only about its own cell deep. Carving to a floor set at level 0 took
+  kilometres out of whole swaths at fine levels (p99 slope 12 to 16). The carve floor has to be
+  `max(stored floor, ground − gap(cell))` at each level, so valleys deepen a level at a time.
+- A correction weighted per child (0.2 on the channels) turns the residual into speckle, because
+  the weight changes from one child to the next. It has to be even.
+
+What is actually wrong. Nothing makes a channel's ground fall along its flow at fine levels. The
+carve's floor follows each parent's mean, and those means rise and fall along a channel, so the
+beds do too: a quarter of the area sits in closed hollows, and concavity stays near zero.
+Forcing the fall per block (the river band rule given to all drainage) puts the children in
+order, but the block then has to absorb the difference to keep its mean, which leaves a step on
+every block edge: try 1's failure again. Exact block means, falling channels and smooth relief
+can only hold together if the fall is part of the smooth correction itself, not a fix-up per
+block after it.
+
+Proposal, not tried: projected iterations. After each Richardson iteration of the correction,
+project the channel children into their bands (no higher than the child upstream, no lower than
+the child downstream); the next iteration spreads what the projection moved smoothly over the
+neighbourhood. That stays local with a fixed ring, so it is window independent (I1). Unknown:
+whether four iterations leave a per-block remainder small enough not to step. Also open in the
+try: channels of parents across a face edge are skipped (the face-edge test fails); their curves
+need mapping into this face's frame.
 
 ## How it is proved
 
