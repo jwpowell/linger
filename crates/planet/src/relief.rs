@@ -154,6 +154,13 @@ fn fill_and_route(h: &[f64], w: usize, ht: usize) -> (Vec<f64>, Vec<usize>, Vec<
     (filled, recv, order)
 }
 
+/// Cells in closed hollows: where filling to drain off the grid raises the ground by more than
+/// `depth` metres (the `pits` statistic counts these with depth 2).
+pub fn hollows(h: &[f64], w: usize, ht: usize, depth: f64) -> Vec<bool> {
+    let (filled, _, _) = fill_and_route(h, w, ht);
+    filled.iter().zip(h).map(|(f, e)| f - e > depth).collect()
+}
+
 /// Statistics of a w x ht grid of heights (row-major), spacings dx (along a row) and dy in metres.
 pub fn measure(h: &[f64], w: usize, ht: usize, dx: f64, dy: f64) -> Stats {
     assert_eq!(h.len(), w * ht);

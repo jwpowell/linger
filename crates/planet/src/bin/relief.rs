@@ -4,6 +4,7 @@
 //! relief dem              measure .dem-cache (scripts/dem_fetch.py), write docs/references/dem-stats.json
 //! relief gen [seed]       measure generated windows of each kind and print them beside the references
 //! relief img SEED CELL LEVEL OUT.pgm   a 1024 px hillshade around a level-0 cell
+//! relief hollows SEED CELL OUT.ppm | relief hollows real NAME OUT.ppm   hillshade, hollows in orange
 //! relief chan [seed]      Hack's exponent of the carried drainage network (decision 0025)
 //! relief proto [seed ks θ smax g σ]   step 3 design A prototype, young ranges (PROTO_IMG=out.pgm)
 use linger_planet::cube;
@@ -537,6 +538,59 @@ fn proto(seed: u64, pr: Proto, img: Option<&str>) {
     }
 }
 
+/// A hillshade (sun from the north-west at 45°) with closed hollows (filled more than 2 m)
+/// tinted orange, as a PPM: for reports, real and generated side by side.
+fn hollow_shade(h: &[f64], side: usize, dx: f64, path: &str) -> f64 {
+    let hol = relief::hollows(h, side, side, 2.0);
+    let mut out = format!("P6 {side} {side} 255\n").into_bytes();
+    for j in 0..side {
+        for i in 0..side {
+            let e = |a: usize, b: usize| h[b.clamp(0, side - 1) * side + a.clamp(0, side - 1)];
+            let gx = (e(i + 1, j) - e(i.saturating_sub(1), j)) / (2.0 * dx);
+            let gy = (e(i, j + 1) - e(i, j.saturating_sub(1))) / (2.0 * dx);
+            let l = [-0.5, -0.5, std::f64::consts::FRAC_1_SQRT_2];
+            let v = (-gx * l[0] - gy * l[1] + l[2]) / (gx * gx + gy * gy + 1.0).sqrt();
+            let g = v.clamp(0.0, 1.0) * 235.0 + 20.0;
+            let px = if hol[j * side + i] {
+                // Orange #f47230 over the shade.
+                [0.45 * g + 0.55 * 244.0, 0.45 * g + 0.55 * 114.0, 0.45 * g + 0.55 * 48.0]
+            } else {
+                [g, g, g]
+            };
+            out.extend(px.map(|c| c as u8));
+        }
+    }
+    std::fs::write(path, out).unwrap();
+    hol.iter().filter(|&&b| b).count() as f64 / hol.len() as f64
+}
+
+fn hollows_cmd(args: &[String]) {
+    if args[2] == "real" {
+        let p = std::path::Path::new(".dem-cache").join(&args[3]);
+        let meta: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(p.with_extension("json")).unwrap()).unwrap();
+        let size = meta["size"].as_u64().unwrap() as usize;
+        let sp = meta["spacing_m"].as_f64().unwrap();
+        let bytes = std::fs::read(p.with_extension("f32")).unwrap();
+        let h: Vec<f64> = bytes.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f64).collect();
+        let share = hollow_shade(&h, size, sp, &args[4]);
+        println!("{} {size} px, {sp:.1} m: {share:.3} in hollows", args[3]);
+        return;
+    }
+    let seed: u64 = args[2].parse().unwrap();
+    let c: usize = args[3].parse().unwrap();
+    let g = Global::generate(seed);
+    let (level, side) = (11u8, 1024usize);
+    let cell = cube::cell_at(0, c);
+    let s = 1i64 << level;
+    let (ci, cj) = (cell.i as i64 * s + s / 2, cell.j as i64 * s + s / 2);
+    let win = cascade::window(&g, cell.face, level, ci - side as i64 / 2, cj - side as i64 / 2, side, side);
+    let d = |i: i64, j: i64| cube::Cell { face: cell.face, level, i: i as u32, j: j as u32 }.dir();
+    let dx = linger_planet::det::dot(d(ci, cj), d(ci + 1, cj)).clamp(-1.0, 1.0).acos() * g.radius_m;
+    let share = hollow_shade(&win.elev, side, dx, &args[4]);
+    println!("seed {seed} cell {c} {side} px, {dx:.1} m: {share:.3} in hollows");
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     match args.get(1).map(|s| s.as_str()) {
@@ -558,6 +612,7 @@ fn main() {
             let img = std::env::var("PROTO_IMG").ok();
             proto(args.get(2).and_then(|s| s.parse().ok()).unwrap_or(1), pr, img.as_deref())
         }
+        Some("hollows") => hollows_cmd(&args),
         Some("gen") => generated(args.get(2).and_then(|s| s.parse().ok()).unwrap_or(1)),
         _ => eprintln!("usage: relief dem | relief gen [seed]"),
     }
