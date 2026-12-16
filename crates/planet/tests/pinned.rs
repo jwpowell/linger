@@ -19,7 +19,7 @@ fn check(seed: u64, expected: &[(&str, &str)]) {
 
 #[test]
 fn generator_version_is_pinned() {
-    assert_eq!(GENERATOR_VERSION, 15);
+    assert_eq!(GENERATOR_VERSION, 16);
 }
 
 #[test]
@@ -28,14 +28,14 @@ fn seed_1_is_pinned() {
         1,
         &[
             ("astronomy", "a4737207ae0ee30e"),
-            ("cascade_level_04", "5afc4a237ae339af"),
-            ("cascade_level_08", "457d3a83837c32bb"),
-            ("cascade_level_12", "c3d1906232353415"),
-            ("cascade_level_16", "a955a795f1f48bde"),
-            ("cascade_level_20", "168e4c3b141722be"),
-            ("generator_version", "15"),
+            ("cascade_level_04", "403c850fcc82989f"),
+            ("cascade_level_08", "be0c86806eb66589"),
+            ("cascade_level_12", "08b1bea2ddec2f25"),
+            ("cascade_level_16", "69380b892e404c9f"),
+            ("cascade_level_20", "9332a6b2e6f91ef3"),
+            ("generator_version", "16"),
             ("global", "e38d96c9bd63d2be"),
-            ("tiles", "e9a92e913ddf7542"),
+            ("tiles", "86fb92fb479ac67c"),
         ],
     );
 }
@@ -46,14 +46,14 @@ fn seed_77_is_pinned() {
         77,
         &[
             ("astronomy", "25a3f4a4d19345cc"),
-            ("cascade_level_04", "509cc9d6a079ced0"),
-            ("cascade_level_08", "0af8f587c25d3e72"),
-            ("cascade_level_12", "c3dbdadfc785d727"),
-            ("cascade_level_16", "ebd17ea579935d0d"),
-            ("cascade_level_20", "0ca4418e86e967f8"),
-            ("generator_version", "15"),
+            ("cascade_level_04", "011a132252d3ed1e"),
+            ("cascade_level_08", "fa4d5ed0a6173cb8"),
+            ("cascade_level_12", "efe386b7a4cebd86"),
+            ("cascade_level_16", "82b90c71cd381328"),
+            ("cascade_level_20", "283bfa4929747bc8"),
+            ("generator_version", "16"),
             ("global", "ca41802a20aec0d5"),
-            ("tiles", "24b0085d993aafd0"),
+            ("tiles", "2dfb46217e9e1625"),
         ],
     );
 }

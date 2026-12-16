@@ -26,8 +26,6 @@ pub const S_MAX: f64 = 0.85;
 pub const LEAN_MAX: f64 = 0.6;
 /// Tangent length of the cubics as a fraction of their chord.
 const TENSION: f64 = 1.0;
-/// Samples per curve for routing and nearest points.
-const SAMPLES: usize = 32;
 
 /// A crossing: position along an edge and lean, in a cell's local frame or canonical.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -159,31 +157,123 @@ impl Cubic {
         if len(d) > 1e-12 { unit(d) } else { unit(sub(self.p[3], self.p[0])) }
     }
 
-    /// The parameter of the nearest point to `q` and the distance to it.
+    /// Power-basis coefficients of one coordinate: c(t) = ((a t + b) t + c) t + d.
+    pub fn poly(&self, axis: usize) -> [f64; 4] {
+        let [p0, p1, p2, p3] = self.p.map(|p| p[axis]);
+        [p3 - p0 + 3.0 * (p1 - p2), 3.0 * (p0 - 2.0 * p1 + p2), 3.0 * (p1 - p0), p0]
+    }
+
+    /// The parameter of the nearest point to `q` and the distance to it: the best of NEAR_SAMPLES
+    /// samples, then Newton steps on (B - q) · B' = 0 kept inside the bracketing samples.
     pub fn nearest(&self, q: P2) -> (f64, f64) {
+        let (px, py) = (self.poly(0), self.poly(1));
+        let pos = |t: f64| [cubic_at(&px, t), cubic_at(&py, t)];
+        let d2 = |t: f64| {
+            let p = pos(t);
+            (p[0] - q[0]) * (p[0] - q[0]) + (p[1] - q[1]) * (p[1] - q[1])
+        };
         let mut best = (0.0, f64::INFINITY);
-        for k in 0..=SAMPLES {
-            let t = k as f64 / SAMPLES as f64;
-            let dd = len(sub(self.at(t), q));
+        for k in 0..=NEAR_SAMPLES {
+            let t = k as f64 / NEAR_SAMPLES as f64;
+            let dd = d2(t);
             if dd < best.1 {
                 best = (t, dd);
             }
         }
-        // Refine by ternary search inside the bracketing samples.
-        let h = 1.0 / SAMPLES as f64;
-        let (mut lo, mut hi) = ((best.0 - h).max(0.0), (best.0 + h).min(1.0));
-        for _ in 0..30 {
-            let (m1, m2) = (lo + (hi - lo) / 3.0, hi - (hi - lo) / 3.0);
-            if len(sub(self.at(m1), q)) <= len(sub(self.at(m2), q)) {
-                hi = m2;
+        let h = 1.0 / NEAR_SAMPLES as f64;
+        let (lo, hi) = ((best.0 - h).max(0.0), (best.0 + h).min(1.0));
+        let mut t = best.0;
+        for _ in 0..4 {
+            let p = pos(t);
+            let (e, d1, dd1) = (sub(p, q), [cubic_d(&px, t), cubic_d(&py, t)], [cubic_dd(&px, t), cubic_dd(&py, t)]);
+            let f = dot(e, d1);
+            let fp = dot(d1, d1) + dot(e, dd1);
+            if fp <= 0.0 {
+                break;
+            }
+            t = (t - f / fp).clamp(lo, hi);
+        }
+        let dt = d2(t);
+        if dt < best.1 { (t, dt.sqrt()) } else { (best.0, best.1.sqrt()) }
+    }
+}
+
+/// Samples for the nearest-point search.
+const NEAR_SAMPLES: usize = 16;
+
+fn cubic_at(c: &[f64; 4], t: f64) -> f64 {
+    ((c[0] * t + c[1]) * t + c[2]) * t + c[3]
+}
+fn cubic_d(c: &[f64; 4], t: f64) -> f64 {
+    (3.0 * c[0] * t + 2.0 * c[1]) * t + c[2]
+}
+fn cubic_dd(c: &[f64; 4], t: f64) -> f64 {
+    6.0 * c[0] * t + 2.0 * c[1]
+}
+
+/// Every t in [0, 1] where the cubic `c` (power basis) crosses `v`, in order: [0, 1] is cut at the
+/// turning points into monotone pieces, and each piece whose ends straddle `v` is solved by
+/// bisection to a 2^-12 bracket finished with one secant step. A touch without a crossing is
+/// not a crossing. Pure f64 arithmetic in a fixed order, so the same on every run (P4).
+fn crossings(c: &[f64; 4], end: f64, v: f64, out: &mut [f64; 3]) -> usize {
+    // Turning points: roots of 3a t² + 2b t + c in (0, 1).
+    let (qa, qb, qc) = (3.0 * c[0], 2.0 * c[1], c[2]);
+    let mut cuts = [0.0, 1.0, 1.0, 1.0];
+    let mut nc = 1;
+    let mut add = |t: f64, cuts: &mut [f64; 4]| {
+        if t > 0.0 && t < 1.0 {
+            cuts[nc] = t;
+            nc += 1;
+        }
+    };
+    if qa.abs() > 1e-12 {
+        let disc = qb * qb - 4.0 * qa * qc;
+        if disc > 0.0 {
+            let s = disc.sqrt();
+            // The numerically stable pair of roots.
+            let k = -0.5 * (qb + if qb >= 0.0 { s } else { -s });
+            let (r0, r1) = (k / qa, if k != 0.0 { qc / k } else { k / qa });
+            let (r0, r1) = if r0 <= r1 { (r0, r1) } else { (r1, r0) };
+            add(r0, &mut cuts);
+            add(r1, &mut cuts);
+        }
+    } else if qb.abs() > 1e-12 {
+        add(-qc / qb, &mut cuts);
+    }
+    cuts[nc] = 1.0;
+    // The ends exactly as the control points have them (the power basis rounds at t = 1).
+    let f = |t: f64| {
+        if t == 0.0 {
+            c[3] - v
+        } else if t == 1.0 {
+            end - v
+        } else {
+            cubic_at(c, t) - v
+        }
+    };
+    let mut n = 0;
+    for w in 0..nc {
+        let (mut a, mut b) = (cuts[w], cuts[w + 1]);
+        let (mut fa, fb) = (f(a), f(b));
+        if (fa >= 0.0) == (fb >= 0.0) {
+            continue;
+        }
+        let sa = fa >= 0.0;
+        let mut fb = fb;
+        while b - a > 1.0 / 4096.0 {
+            let m = 0.5 * (a + b);
+            let fm = f(m);
+            if (fm >= 0.0) == sa {
+                (a, fa) = (m, fm);
             } else {
-                lo = m1;
+                (b, fb) = (m, fm);
             }
         }
-        let t = 0.5 * (lo + hi);
-        let dd = len(sub(self.at(t), q));
-        if dd < best.1 { (t, dd) } else { best }
+        let t = if fb != fa { a - fa * (b - a) / (fb - fa) } else { 0.5 * (a + b) };
+        out[n] = t.clamp(a, b);
+        n += 1;
     }
+    n
 }
 
 /// The quadrant (child) holding a point.
@@ -200,53 +290,31 @@ pub struct Step {
     pub dir: P2,
 }
 
-/// The parameter in [a, b] where coordinate `axis` of the curve crosses one half (it is on
-/// opposite sides at a and b).
-fn crossing_t(c: &Cubic, axis: usize, mut a: f64, mut b: f64) -> f64 {
-    let side = |t: f64| c.at(t)[axis] >= 0.5;
-    let sa = side(a);
-    for _ in 0..40 {
-        let m = 0.5 * (a + b);
-        if side(m) == sa {
-            a = m;
-        } else {
-            b = m;
-        }
-    }
-    0.5 * (a + b)
-}
-
-/// The quadrant the curve starts in and every step from quadrant to quadrant along it. A diagonal
-/// step between samples is split at whichever half line the curve crosses first.
+/// The quadrant the curve starts in and every step from quadrant to quadrant along it: where each
+/// coordinate crosses one half, solved on the cubic itself (`crossings`), in order along the
+/// curve (x first where both cross at once).
 pub fn walk(c: &Cubic) -> (usize, Vec<Step>) {
     let start = quadrant(c.at(0.0));
-    let mut steps = Vec::new();
-    let (mut t0, mut q0) = (0.0, start);
-    for k in 1..=SAMPLES {
-        let t1 = k as f64 / SAMPLES as f64;
-        let q1 = quadrant(c.at(t1));
-        let diff = q0 ^ q1;
-        let mut push = |from: usize, to: usize, t: f64| {
-            let mut at = c.at(t);
-            // Exactly on the half line it crossed.
-            at[if (from ^ to) == 1 { 0 } else { 1 }] = 0.5;
-            steps.push(Step { from, to, at, dir: c.tangent(t) });
+    let (mut tx, mut ty) = ([0.0; 3], [0.0; 3]);
+    let nx = crossings(&c.poly(0), c.p[3][0], 0.5, &mut tx);
+    let ny = crossings(&c.poly(1), c.p[3][1], 0.5, &mut ty);
+    let mut steps = Vec::with_capacity(nx + ny);
+    let (mut a, mut b, mut q) = (0, 0, start);
+    while a < nx || b < ny {
+        let use_x = b >= ny || (a < nx && tx[a] <= ty[b]);
+        let (t, axis) = if use_x {
+            a += 1;
+            (tx[a - 1], 0)
+        } else {
+            b += 1;
+            (ty[b - 1], 1)
         };
-        match diff {
-            0 => {}
-            1 | 2 => push(q0, q1, crossing_t(c, diff - 1, t0, t1)),
-            _ => {
-                let (tx, ty) = (crossing_t(c, 0, t0, t1), crossing_t(c, 1, t0, t1));
-                if tx <= ty {
-                    push(q0, q0 ^ 1, tx);
-                    push(q0 ^ 1, q1, ty);
-                } else {
-                    push(q0, q0 ^ 2, ty);
-                    push(q0 ^ 2, q1, tx);
-                }
-            }
-        }
-        (t0, q0) = (t1, q1);
+        let to = q ^ (1 << axis);
+        let mut at = c.at(t);
+        // Exactly on the half line it crossed.
+        at[axis] = 0.5;
+        steps.push(Step { from: q, to, at, dir: c.tangent(t) });
+        q = to;
     }
     (start, steps)
 }
@@ -403,6 +471,43 @@ mod tests {
         assert_eq!(p.cells, vec![0, 1]);
         let x = child_crossing(p.steps[0].as_ref().unwrap());
         assert!((x.s - 0.6).abs() < 1e-9 && x.lean.abs() < 1e-9, "{x:?}");
+    }
+
+    /// The solved walk visits the quadrants a dense sampling of the curve visits, and its nearest
+    /// point is no farther than the densely sampled one.
+    #[test]
+    fn solved_walk_and_nearest_match_dense_sampling() {
+        let mut agree = 0;
+        let n = 2000;
+        for k in 0..n {
+            let u = |m: u64| crate::det::unit(crate::det::hash(9, 0xC0, k, m as i64, 0, 0));
+            let a = [u(0), u(1)];
+            let b = [u(2), u(3)];
+            let ang = |x: f64| [(x * std::f64::consts::TAU).cos(), (x * std::f64::consts::TAU).sin()];
+            let c = Cubic::hermite(a, ang(u(4)), b, ang(u(5)));
+            let (start, steps) = walk(&c);
+            let mut seq = vec![start];
+            seq.extend(steps.iter().map(|s| s.to));
+            let mut dense = vec![quadrant(c.at(0.0))];
+            for i in 1..=20000 {
+                let q = quadrant(c.at(i as f64 / 20000.0));
+                if q != *dense.last().unwrap() {
+                    // A diagonal hop between samples: either order is fine, take the solved one.
+                    if (q ^ dense.last().unwrap()).count_ones() == 2 {
+                        dense.push(seq.get(dense.len()).copied().unwrap_or(q));
+                    }
+                    dense.push(q);
+                }
+            }
+            agree += (seq == dense) as usize;
+            assert_eq!(*seq.last().unwrap(), quadrant(c.p[3]), "walk ends where the curve does");
+            let q = [u(6) * 1.4 - 0.2, u(7) * 1.4 - 0.2];
+            let (_, d) = c.nearest(q);
+            let dense_d = (0..=20000).map(|i| len(sub(c.at(i as f64 / 20000.0), q))).fold(f64::INFINITY, f64::min);
+            assert!(d <= dense_d + 1e-6, "{k}: nearest {d} vs dense {dense_d}");
+        }
+        // Only touches finer than the dense step may differ.
+        assert!(agree as f64 >= 0.995 * n as f64, "{agree} of {n} agree");
     }
 
     #[test]

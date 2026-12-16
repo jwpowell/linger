@@ -32,6 +32,8 @@ for name, s in (("flight", tour), ("jumps", jumps)):
     l = s["latency_ms"]
     print(f"{name}: {s['tiles_arrived']} tiles, latency p50 {l['p50']} p95 {l['p95']} max {l['max']} ms; "
           f"frames {s['frames']}, with a hole {s['hole_frames']}; frame p99 {s['frame_ms']['p99']} ms")
+    print(f"  queue wait p50 {s['wait_ms']['p50']} p95 {s['wait_ms']['p95']} max {s['wait_ms']['max']} ms; "
+          f"build p50 {s['build_ms']['p50']} max {s['build_ms']['max']} ms")
     if l["max"] >= 100: fail.append(f"{name}: a tile took {l['max']} ms")
     if s["hole_frames"]: fail.append(f"{name}: {s['hole_frames']} frames showed a hole")
 print(f"regenerate at a 10 m view: global pass {regen['generate_ms']} ms, every wanted tile in {regen['regen_ms']} ms")
