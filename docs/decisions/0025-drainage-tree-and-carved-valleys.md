@@ -165,6 +165,24 @@ whether four iterations leave a per-block remainder small enough not to step. Al
 try: channels of parents across a face edge are skipped (the face-edge test fails); their curves
 need mapping into this face's frame.
 
+### Projected iterations tried (2026-12-16, same day): not built
+
+Saved as `sessions/0025-step3-projected-try.patch`. Each pass of the correction lowered every
+child to below the lowest child draining to it, then let a Richardson iteration spread the mass.
+
+| | slope median | pits | θ | axis | seam |
+| --- | --- | --- | --- | --- | --- |
+| Even correction, no projection (above) | 0.31 to 0.38 | 0.26 to 0.32 | 0.02 to 0.09 | | 1.8 to 2.0 |
+| Projected, one child per lowering | 0.38 to 0.50 | 0.14 to 0.15 | -0.07 to 0.08 | 1.47 | 3.3 to 3.5 |
+| Same, plus 4 plain iterations after | same | 0.14 to 0.15 | same | 1.47 | 3.3 to 3.5 |
+| Projected, a trough three children wide | 0.36 to 0.44 | 0.19 to 0.25 | -0.01 to 0.07 | 1.45 | 2.7 to 3.1 |
+
+The hillshades show long straight trenches along the grid: try 1's quadtree again. What is wrong:
+the only drainage the cells carry is one step to one of four neighbours, so any rule that makes
+heights fall along it draws the lattice. The curves are off the lattice, but heights are per cell.
+Two tries on the lattice without gain: stopped. Next is a fresh look at the design (a constraint on
+per-cell heights versus geometry carried as curves), not a third variant of the projection.
+
 ## How it is proved
 
 - **The done-when line as a test** (`relief` tests, seeds 1 and 2, four windows of each kind). For young ranges:
