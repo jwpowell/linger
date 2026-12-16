@@ -751,6 +751,52 @@ pub mod tests {
         (n, if total > 0.0 { along / total } else { 0.0 })
     }
 
+    /// Heading bias of the channel network itself, scored as `relief` scores aspect: the
+    /// length-weighted share of curve within 10 degrees of a grid axis, over the 2/9 an
+    /// unbiased network gives. Valley walls face across their channels, so a network above
+    /// 1.15 fails the relief axis test whatever heights are drawn on it (decision 0025, step 3).
+    #[test]
+    #[ignore = "measure: cargo test --release -p linger-planet curve_heading -- --ignored --nocapture"]
+    fn curve_heading_axis_bias() {
+        let g = Global::generate(1);
+        let course = &test_rivers(&g)[0];
+        let a = cube::cell_at(0, course[course.len() / 2]);
+        for level in [5u8, 8, 11, 14] {
+            let s = 1i64 << level;
+            let (i0, j0, side) = (a.i as i64 * s + s / 2 - 60, a.j as i64 * s + s / 2 - 60, 120i64);
+            let w = cascade::window(&g, a.face, level, i0 - 1, j0 - 1, side as usize + 2, side as usize + 2);
+            let (mut total, mut on, mut heads_total, mut heads_on) = (0.0, 0.0, 0.0, 0.0);
+            let tan10 = 10f64.to_radians().tan();
+            for j in j0..j0 + side {
+                for i in i0..i0 + side {
+                    let Some(cv) = w.curves(g.seed, i, j) else { continue };
+                    let head = w.drain[w.index(i, j)] >> IN_SHIFT & 0xf == 0;
+                    for c in std::iter::once(&cv.stem).chain(cv.tribs[..cv.n_tribs].iter().map(|t| &t.1)) {
+                        const M: usize = 64;
+                        for m in 0..M {
+                            let (p, q) = (c.at(m as f64 / M as f64), c.at((m + 1) as f64 / M as f64));
+                            let (dx, dy) = ((q[0] - p[0]).abs(), (q[1] - p[1]).abs());
+                            let l = (dx * dx + dy * dy).sqrt();
+                            let axis = if dx.min(dy) < tan10 * dx.max(dy) { l } else { 0.0 };
+                            total += l;
+                            on += axis;
+                            if head {
+                                heads_total += l;
+                                heads_on += axis;
+                            }
+                        }
+                    }
+                }
+            }
+            println!(
+                "level {level:2}: axis bias {:.2} (heads {:.2}, head share of length {:.2})",
+                on / total / (2.0 / 9.0),
+                heads_on / heads_total / (2.0 / 9.0),
+                heads_total / total
+            );
+        }
+    }
+
     #[test]
     fn no_channel_runs_on_a_grid_line() {
         let g = Global::generate(2);

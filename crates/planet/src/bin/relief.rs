@@ -5,6 +5,7 @@
 //! relief gen [seed]       measure generated windows of each kind and print them beside the references
 //! relief img SEED CELL LEVEL OUT.pgm   a 1024 px hillshade around a level-0 cell
 //! relief chan [seed]      Hack's exponent of the carried drainage network (decision 0025)
+//! relief proto [seed ks θ smax g σ]   step 3 design A prototype, young ranges (PROTO_IMG=out.pgm)
 use linger_planet::cube;
 use linger_planet::relief::{self, Stats};
 use linger_planet::{Global, cascade, river};
@@ -242,6 +243,285 @@ fn channels(seed: u64) {
     }
 }
 
+/// Prototype of decision 0025 step 3, design A, in one window and outside the generator: channel
+/// beds integrated up the carried network with a slope from discharge, the ground as a V of side
+/// gradient `g` around the channel curves, and the generated elevation's large scale put back as
+/// a smooth residual. Measured like `gen`, plus how often a cell ends no higher than the cell it
+/// drains to (what the per-level correction would have to keep).
+#[derive(Clone, Copy)]
+struct Proto {
+    ks: f64,
+    theta: f64,
+    smax: f64,
+    g: f64,
+    sigma: f64,
+}
+
+fn proto_window(g: &Global, c: usize, level: u8, side: usize, pr: Proto, img: Option<&str>) -> Option<(Stats, f64, f64)> {
+    const M: usize = 96;
+    let full = side + 2 * M;
+    let cell = cube::cell_at(0, c);
+    let s = 1i64 << level;
+    let (ci, cj) = (cell.i as i64 * s + s / 2, cell.j as i64 * s + s / 2);
+    let (i0, j0) = (ci - full as i64 / 2, cj - full as i64 / 2);
+    let n_face = cube::cells_per_edge(level) as i64;
+    if i0 < 1 || j0 < 1 || i0 + full as i64 + 1 > n_face || j0 + full as i64 + 1 > n_face {
+        return None;
+    }
+    // One ring more so every cell's neighbours are in the grid (cell_in).
+    let win = cascade::window(g, cell.face, level, i0 - 1, j0 - 1, full + 2, full + 2);
+    let d = |i: i64, j: i64| cube::Cell { face: cell.face, level, i: i as u32, j: j as u32 }.dir();
+    let ang = |a: [f64; 3], b: [f64; 3]| linger_planet::det::dot(a, b).clamp(-1.0, 1.0).acos();
+    let dx = ang(d(ci, cj), d(ci + 1, cj)) * g.radius_m;
+    let dy = ang(d(ci, cj), d(ci, cj + 1)) * g.radius_m;
+    let n = full * full;
+    let gk = |i: usize, j: usize| win.index(i0 + i as i64, j0 + j as i64);
+    let elev: Vec<f64> = (0..n).map(|k| win.elev[gk(k % full, k / full)]).collect();
+    let recv: Vec<usize> = (0..n)
+        .map(|k| {
+            let f = win.drain[gk(k % full, k / full)];
+            if !river::drains(f) {
+                return usize::MAX;
+            }
+            let (di, dj) = river::STEP[river::out_dir(f)];
+            let (ni, nj) = ((k % full) as i64 + di, (k / full) as i64 + dj);
+            if ni < 0 || nj < 0 || ni >= full as i64 || nj >= full as i64 {
+                return usize::MAX;
+            }
+            nj as usize * full + ni as usize
+        })
+        .collect();
+    // Beds carried down the levels: level 0 beds are the global elevation (the global pass makes
+    // every land cell stand above the one it drains to). A child draining to a sibling sits one
+    // step of slope S(q) above it; the child the parent's channel leaves by sits half a step above
+    // the parent's exit crossing. Windows at every level cover the region with a margin.
+    let slope = |q: f64| (pr.ks * (q.max(1.0) / 1e6).powf(-pr.theta)).min(pr.smax);
+    let span = |l: u8| {
+        let sh = level - l;
+        let (a0, b0) = ((i0 >> sh) - 3, (j0 >> sh) - 3);
+        let wl = ((full as i64 + (1 << sh) - 1) >> sh) as usize + 7;
+        (a0, b0, wl)
+    };
+    let (a0, b0, w0) = span(0);
+    let g0 = cascade::window(g, cell.face, 0, a0, b0, w0, w0);
+    let mut zp: Vec<f64> = g0.elev.clone();
+    let mut prev = (a0, b0, w0, g0);
+    for l in 1..=level {
+        let (a1, b1, w1) = span(l);
+        let gl = cascade::window(g, cell.face, l, a1, b1, w1, w1);
+        let dxl = dx * (1u64 << (level - l)) as f64;
+        let (pa, pb, pw, ref pg) = prev;
+        let pz = |i: i64, j: i64| -> Option<(f64, usize)> {
+            let (x, y) = (i - pa, j - pb);
+            if x < 0 || y < 0 || x >= pw as i64 || y >= pw as i64 {
+                return None;
+            }
+            let k = y as usize * pw + x as usize;
+            Some((zp[k], k))
+        };
+        let mut zl = vec![f64::NAN; w1 * w1];
+        for k0 in 0..w1 * w1 {
+            // Walk to the block's exit child, then back up.
+            let mut chain = vec![k0];
+            let mut k = k0;
+            let blk = |k: usize| ((a1 + (k % w1) as i64) >> 1, (b1 + (k / w1) as i64) >> 1);
+            let base;
+            loop {
+                if !zl[k].is_nan() {
+                    base = zl[k];
+                    chain.pop();
+                    break;
+                }
+                let f = gl.drain[k];
+                let (i, j) = (a1 + (k % w1) as i64, b1 + (k / w1) as i64);
+                let (pi, pj) = (i >> 1, j >> 1);
+                let Some((zpar, pk)) = pz(pi, pj) else {
+                    base = gl.elev[k];
+                    chain.pop();
+                    zl[k] = base;
+                    break;
+                };
+                if !river::drains(f) {
+                    base = zpar;
+                    zl[k] = gl.elev[k];
+                    chain.pop();
+                    break;
+                }
+                let (di, dj) = river::STEP[river::out_dir(f)];
+                let (ni, nj) = (i + di, j + dj);
+                let inside = ni >= a1 && nj >= b1 && ni < a1 + w1 as i64 && nj < b1 + w1 as i64;
+                if inside && (ni >> 1, nj >> 1) == blk(k) {
+                    k = (nj - b1) as usize * w1 + (ni - a1) as usize;
+                    chain.push(k);
+                    continue;
+                }
+                // Exit child: half a step above the parent's exit crossing.
+                let pf = pg.drain[pk];
+                let zrecv = if river::drains(pf) {
+                    let (qi, qj) = river::STEP[river::out_dir(pf)];
+                    pz(pi + qi, pj + qj).map(|v| v.0)
+                } else {
+                    None
+                };
+                let pdx = 2.0 * dxl;
+                let zr = zrecv.unwrap_or(zpar - slope(pg.q[pk]) * pdx);
+                zl[k] = 0.5 * (zpar + zr) + 0.5 * slope(gl.q[k]) * dxl;
+                base = zl[k];
+                chain.pop();
+                break;
+            }
+            let mut zz = base;
+            while let Some(k) = chain.pop() {
+                zz += slope(gl.q[k]) * dxl;
+                zl[k] = zz;
+            }
+        }
+        zp = zl;
+        prev = (a1, b1, w1, gl);
+    }
+    let (la, lb, lw, _) = prev;
+    let z: Vec<f64> = (0..n)
+        .map(|k| zp[(j0 + (k / full) as i64 - lb) as usize * lw + (i0 + (k % full) as i64 - la) as usize])
+        .collect();
+    // Bed samples along every curve, in window cell units, with their bed heights.
+    let mut pts: Vec<Vec<([f64; 2], f64)>> = vec![Vec::new(); n];
+    for k in 0..n {
+        let (i, j) = (k % full, k / full);
+        if recv[k] == usize::MAX || z[k].is_nan() {
+            continue;
+        }
+        let Some(cin) = win.cell_in(g.seed, i0 + i as i64, j0 + j as i64) else { continue };
+        let cv = cin.curves();
+        let zr = z[recv[k]];
+        let z_out = 0.5 * (z[k] + zr);
+        let nb = |dd: usize| {
+            let (di, dj) = river::STEP[dd];
+            let (a, b) = (i as i64 + di, j as i64 + dj);
+            if a < 0 || b < 0 || a >= full as i64 || b >= full as i64 { f64::NAN } else { z[b as usize * full + a as usize] }
+        };
+        let z_in = match cin.main {
+            Some((dd, _)) => {
+                let v = nb(dd);
+                if v.is_nan() { 2.0 * z[k] - z_out } else { 0.5 * (z[k] + v) }
+            }
+            None => 2.0 * z[k] - z_out,
+        };
+        const S: usize = 8;
+        let at = |p: [f64; 2]| [i as f64 + p[0], j as f64 + p[1]];
+        for m in 0..=S {
+            let t = m as f64 / S as f64;
+            pts[k].push((at(cv.stem.at(t)), z_in + (z_out - z_in) * t));
+        }
+        for &(dd, ref tc) in &cv.tribs[..cv.n_tribs] {
+            let v = nb(dd);
+            let z0 = if v.is_nan() { z[k] } else { 0.5 * (z[k] + v) };
+            let (tj, _) = cv.stem.nearest(tc.p[3]);
+            let z1 = (z_in + (z_out - z_in) * tj).min(z0);
+            for m in 0..=S {
+                let t = m as f64 / S as f64;
+                pts[k].push((at(tc.at(t)), z0 + (z1 - z0) * t));
+            }
+        }
+    }
+    // The envelope at cell centres: the lowest V over the curves of the 5x5 cells around.
+    let gm = pr.g * dx;
+    let mut env = vec![0.0; n];
+    for j in 0..full {
+        for i in 0..full {
+            let x = [i as f64 + 0.5, j as f64 + 0.5];
+            let mut best = f64::INFINITY;
+            for b in j.saturating_sub(2)..(j + 3).min(full) {
+                for a in i.saturating_sub(2)..(i + 3).min(full) {
+                    for &(p, zp) in &pts[b * full + a] {
+                        let dd = ((p[0] - x[0]).powi(2) + (p[1] - x[1]).powi(2)).sqrt();
+                        best = best.min(zp + gm * dd);
+                    }
+                }
+            }
+            env[j * full + i] = if best.is_finite() { best } else { elev[j * full + i] };
+        }
+    }
+    // Put back the large scale: a Gaussian blur of elevation less envelope.
+    let r = (3.0 * pr.sigma).ceil() as i64;
+    let kern: Vec<f64> = (-r..=r).map(|t| (-(t * t) as f64 / (2.0 * pr.sigma * pr.sigma)).exp()).collect();
+    let ks: f64 = kern.iter().sum();
+    let diff: Vec<f64> = (0..n).map(|k| elev[k] - env[k]).collect();
+    let blur = |src: &[f64], horiz: bool| -> Vec<f64> {
+        (0..n)
+            .map(|k| {
+                let (i, j) = ((k % full) as i64, (k / full) as i64);
+                let mut acc = 0.0;
+                for (t, w) in (-r..=r).zip(&kern) {
+                    let (a, b) = if horiz { ((i + t).clamp(0, full as i64 - 1), j) } else { (i, (j + t).clamp(0, full as i64 - 1)) };
+                    acc += w * src[b as usize * full + a as usize];
+                }
+                acc / ks
+            })
+            .collect()
+    };
+    let u = blur(&blur(&diff, true), false);
+    let h: Vec<f64> = (0..n).map(|k| env[k] + u[k]).collect();
+    // Inner window.
+    let inner: Vec<f64> = (0..side * side).map(|k| h[(k / side + M) * full + k % side + M]).collect();
+    let (mut bad, mut tot) = (0usize, 0usize);
+    let mut rms = 0.0;
+    for k in 0..n {
+        let (i, j) = (k % full, k / full);
+        if i < M || j < M || i >= M + side || j >= M + side {
+            continue;
+        }
+        rms += diff[k] * diff[k];
+        if recv[k] != usize::MAX {
+            tot += 1;
+            if h[k] <= h[recv[k]] {
+                bad += 1;
+            }
+        }
+    }
+    if let Some(path) = img {
+        let mut px = Vec::with_capacity(side * side);
+        for j in 0..side {
+            for i in 0..side {
+                let e = |a: usize, b: usize| inner[b.clamp(0, side - 1) * side + a.clamp(0, side - 1)];
+                let gx = (e(i + 1, j) - e(i.saturating_sub(1), j)) / (2.0 * dx);
+                let gy = (e(i, j + 1) - e(i, j.saturating_sub(1))) / (2.0 * dx);
+                let nn = [-gx, -gy, 1.0];
+                let l = [-0.5, -0.5, std::f64::consts::FRAC_1_SQRT_2];
+                let v = (nn[0] * l[0] + nn[1] * l[1] + nn[2] * l[2]) / (nn[0] * nn[0] + nn[1] * nn[1] + 1.0).sqrt();
+                px.push((v.clamp(0.0, 1.0) * 235.0 + 20.0) as u8);
+            }
+        }
+        let mut out = format!("P5 {side} {side} 255\n").into_bytes();
+        out.extend(px);
+        std::fs::write(path, out).unwrap();
+    }
+    let rms = (rms / (side * side) as f64).sqrt();
+    Some((relief::measure(&inner, side, side, dx, dy), bad as f64 / tot.max(1) as f64, rms))
+}
+
+fn proto(seed: u64, pr: Proto, img: Option<&str>) {
+    let refs: Vec<Entry> =
+        std::fs::read_to_string(REF_PATH).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+    let g = Global::generate(seed);
+    header();
+    for e in refs.iter().filter(|e| e.kind == "young_range") {
+        row(&e.kind, &format!("real {}", e.name), &e.stats);
+    }
+    let mut first = true;
+    for (kind, c) in places(&g) {
+        if kind != "young_range" {
+            continue;
+        }
+        let Some((s, bad, rms)) = proto_window(&g, c, 11, 1024, pr, if first { img } else { None }) else {
+            eprintln!("  cell {c}: window crosses a face edge, skipped");
+            continue;
+        };
+        first = false;
+        row(kind, &format!("proto {seed} cell {c}"), &s);
+        eprintln!("  not above receiver {:.3}, rms elev - envelope {:.0} m", bad, rms);
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     match args.get(1).map(|s| s.as_str()) {
@@ -257,6 +537,12 @@ fn main() {
             image(&g, c, level, 1024, &args[5]);
         }
         Some("chan") => channels(args.get(2).and_then(|s| s.parse().ok()).unwrap_or(1)),
+        Some("proto") => {
+            let a = |k: usize, d: f64| args.get(k).and_then(|s| s.parse().ok()).unwrap_or(d);
+            let pr = Proto { ks: a(3, 0.15), theta: a(4, 0.45), smax: a(5, 1.0), g: a(6, 0.7), sigma: a(7, 4.0) };
+            let img = std::env::var("PROTO_IMG").ok();
+            proto(args.get(2).and_then(|s| s.parse().ok()).unwrap_or(1), pr, img.as_deref())
+        }
         Some("gen") => generated(args.get(2).and_then(|s| s.parse().ok()).unwrap_or(1)),
         _ => eprintln!("usage: relief dem | relief gen [seed]"),
     }
