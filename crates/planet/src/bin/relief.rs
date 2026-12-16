@@ -257,7 +257,14 @@ struct Proto {
     sigma: f64,
 }
 
-fn proto_window(g: &Global, c: usize, level: u8, side: usize, pr: Proto, img: Option<&str>) -> Option<(Stats, f64, f64)> {
+fn proto_window(
+    g: &Global,
+    c: usize,
+    level: u8,
+    side: usize,
+    pr: Proto,
+    img: Option<&str>,
+) -> Option<(Stats, f64, f64)> {
     const M: usize = 96;
     let full = side + 2 * M;
     let cell = cube::cell_at(0, c);
@@ -397,7 +404,11 @@ fn proto_window(g: &Global, c: usize, level: u8, side: usize, pr: Proto, img: Op
         let nb = |dd: usize| {
             let (di, dj) = river::STEP[dd];
             let (a, b) = (i as i64 + di, j as i64 + dj);
-            if a < 0 || b < 0 || a >= full as i64 || b >= full as i64 { f64::NAN } else { z[b as usize * full + a as usize] }
+            if a < 0 || b < 0 || a >= full as i64 || b >= full as i64 {
+                f64::NAN
+            } else {
+                z[b as usize * full + a as usize]
+            }
         };
         let z_in = match cin.main {
             Some((dd, _)) => {
@@ -452,7 +463,11 @@ fn proto_window(g: &Global, c: usize, level: u8, side: usize, pr: Proto, img: Op
                 let (i, j) = ((k % full) as i64, (k / full) as i64);
                 let mut acc = 0.0;
                 for (t, w) in (-r..=r).zip(&kern) {
-                    let (a, b) = if horiz { ((i + t).clamp(0, full as i64 - 1), j) } else { (i, (j + t).clamp(0, full as i64 - 1)) };
+                    let (a, b) = if horiz {
+                        ((i + t).clamp(0, full as i64 - 1), j)
+                    } else {
+                        (i, (j + t).clamp(0, full as i64 - 1))
+                    };
                     acc += w * src[b as usize * full + a as usize];
                 }
                 acc / ks
