@@ -1,17 +1,18 @@
 # Status
 
-Updated 2026-12-13.
+Updated 2026-12-17.
 
 ## Now
 
-Updated 2026-12-16. M1 (map), branch `claude/relief` (unmerged). In progress: "Mountain fronts are as steep as real
+Updated 2026-12-17. M1 (map), branch `claude/relief` (unmerged). In progress: "Mountain fronts are as steep as real
 ones (50 to 70% slopes where ranges are young), and slope and drainage statistics ... within the range of real data."
-- Plan: docs/decisions/0025. Steps 1 and 2 built (drainage on every land cell; channels as curves, generator 15).
-- Step 3 tried six ways this session, not built (0025 "Step 3 tried" onward). Found the cause of the pits: the
-  detail noise at levels 1 to 4 (cells 5 to 40 km) digs closed basins; with it removed pits are 0.000. No valley
-  cut at 40 m can drain those, so every fine-level try failed.
-- Tile latency (open): tile build 10.8 ms max (generator 16). Jumps fail: p50 86, max 207 ms against 100.
-- Next: make levels 1 to 6 refine along the drainage instead of with free noise, then the carve on top.
+- Plan: docs/decisions/0026 (uplift with fold/thrust structure plus stream-power erosion at levels 1 to 6), on top
+  of 0025 steps 1 and 2 (drainage on every land cell; channels as curves, generator 15).
+- Why: pits come from detail noise at levels 1 to 4 (cells 5 to 40 km); removed, pits are 0.000. Six fine-level
+  carves failed (0025 "Step 3 tried"). Report: docs/reports/2026-12-16-0850-terrain.html (3f349b67).
+- Tile latency (open): tile build 10.8 ms max (generator 16); jumps p50 86, max 207 ms. Re-measure against the new
+  Linger.md line (pan and zoom 100 ms, jumps sharp within 1 s).
+- Next: 0026 step 1, `relief erode` on one level-0 window; hillshade with hollows next to the Bernese Alps.
 
 ## Before the replan (history)
 

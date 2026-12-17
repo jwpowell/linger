@@ -2,7 +2,7 @@
 
 Date: 2026-12-14. Status: accepted (Jeremy said start, 2026-12-14). Step 1 built: `river::drain_block`, map layer `channels`, Hack 0.46 to 0.63 (`relief chan`). Step 2 built
 (2026-12-14): `channel.rs`, generator 15; see "Step 2 as built" below. Step 3 tried 2026-12-16, not
-built: see "Step 3 tried".
+built: see "Step 3 tried". Levels 1 to 6 superseded by 0026 (uplift and erosion), 2026-12-17.
 
 Serves the M1 done-when line: "Mountain fronts are as steep as real ones (50 to 70% slopes where ranges are young),
 and slope and drainage statistics of a generated region sit within the range of real elevation data for the same
