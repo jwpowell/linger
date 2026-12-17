@@ -6,13 +6,13 @@ Updated 2026-12-17.
 
 Updated 2026-12-17. M1 (map), branch `claude/relief` (unmerged). In progress: "Mountain fronts are as steep as real
 ones (50 to 70% slopes where ranges are young), and slope and drainage statistics ... within the range of real data."
-- Plan: docs/decisions/0026 (uplift with fold/thrust structure plus stream-power erosion at levels 1 to 6), on top
-  of 0025 steps 1 and 2 (drainage on every land cell; channels as curves, generator 15).
-- Why: pits come from detail noise at levels 1 to 4 (cells 5 to 40 km); removed, pits are 0.000. Six fine-level
-  carves failed (0025 "Step 3 tried"). Report: docs/reports/2026-12-16-0850-terrain.html (3f349b67).
-- Tile latency (open): tile build 10.8 ms max (generator 16); jumps p50 86, max 207 ms. Re-measure against the new
-  Linger.md line (pan and zoom 100 ms, jumps sharp within 1 s).
-- Next: 0026 step 1, `relief erode` on one level-0 window; hillshade with hollows next to the Bernese Alps.
+- Plan: docs/decisions/0026 (uplift against river erosion at levels 1 to 6). Step 1 done: one 192 x 192 window at
+  1.2 to 1.5 km drains everywhere (hollows 0.18 to 0.22 before, 0.000 now) with slope median 0.04 to 0.20
+  (real Annapurna at the same spacing 0.15), Hack 0.57 to 0.60. `relief erode SEED [CELL]`.
+- Step 2 tried: a window per cell is 28 s a tile, so two stages (10 km, then 1.2 km, 1 to 3 ms a window); blending
+  overlapping windows dams valleys (hollows over 100 m: 4.2%, real 1.4%). Report docs/reports/2026-12-17-0812-erosion.html (ca55e2a1).
+- Next: stage B carves only down from stage A, windows combine by minimum (0026 "Step 2 tried"); then into the
+  cascade, then the map.
 
 ## Before the replan (history)
 

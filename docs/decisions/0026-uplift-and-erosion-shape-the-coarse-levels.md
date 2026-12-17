@@ -106,3 +106,39 @@ Cost: 360 to 380 ms a window (fast profile, one thread). Open: the eroded centre
 the level-0 elevation (edges held at the smooth level-0 surface); step 2's mean correction has to absorb that
 or the solve has to be scaled to the parent. Fold structure is weak in the image: ridges follow drainage more
 than the push.
+
+## Step 2 tried: cost forces stages, and blending stages dams valleys (2026-12-17)
+
+**Cost.** The cascade reads a ring of seven parent cells at every level. At level 1 that ring is 3.5 level-0
+cells wide, so a tile anywhere needs the coarse levels of about 8 x 8 level-0 cells: about 100 window solves of
+280 ms, 28 s on one thread, against "sharp within 1 s". So the solve has to come in stages, each cheap:
+
+- Stage A: each level-0 cell's window (3 x 3 cells) at level 3, 24 x 24: 3 ms a window.
+- Stage B: each level-3 cell's window at level 6, 24 x 24, starting from stage A: 1.2 ms a window.
+- Neighbouring windows overlap; each cell takes a smooth blend of the windows around it (a quarter cell either
+  side of an edge).
+
+`relief erode SEED CELL` prints the two-stage result beside the one-window solve. Cell 20415, at 1.39 km:
+
+| | s50 | s90 | front p90 | hollows >2 m | >20 m | >100 m | θ | Hack | seam |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| one window | 0.202 | 0.317 | 0.301 | 0.000 | 0.000 | 0.000 | 0.45 | 0.59 | 1.03 |
+| two stages, blended | 0.180 | 0.309 | 0.287 | 0.079 | 0.070 | 0.042 | 0.32 | 0.57 | 1.00 |
+| same, hollows filled per level-3 cell | 0.171 | 0.303 | 0.282 | 0.025 | | | 2.09 | 0.57 | 1.01 |
+| real Annapurna | 0.148 | 0.339 | 0.318 | 0.061 | 0.045 | 0.014 | 0.26 | 0.57 | 1.04 |
+
+Slopes, Hack's law and seams hold; in the image the two-stage surface is the closest yet to the real one. But
+the blend leaves hollows three times deeper than real, and filling them locally leaves flat lake beds that break
+the slope-area law (θ 2.09).
+
+**What is wrong.** Two overlapping windows solve drainage independently, so they put valleys in different
+places. Where one window has a valley and its neighbour a ridge, any weighted average of the two is a valley
+with a dam across it. No blend weight fixes that; the windows have to agree on every valley wider than the
+blend band.
+
+**Next (a new design, not a third tune of the blend).** Stage B carves only downward from stage A (no uplift
+in B, so stage A keeps the large valleys both windows share), and overlapping windows combine by the minimum,
+not the average. The minimum of surfaces that each drain also drains: a cell's lowest window gives it a lower
+neighbour. Two points need care: where a window's weight ends, and keeping the 2x2 parent means exact (the
+cascade's correction already does this per level). Also seen: a straight lineament where level-0 uplift steps
+between cells; uplift needs the same smooth refinement as elevation before it drives the solve.

@@ -696,7 +696,22 @@ fn erode_cmd(args: &[String]) {
             mean(&w.elev),
             g.elevation[c]
         );
+        let steps_b = std::env::var("ERODE_B").ok().and_then(|v| v.parse().ok()).unwrap_or(40);
+        let (two, _, _) = erode2(&g, c, &pr, steps_b);
+        row("young_range", &format!("two-stage {seed} cell {c}"), &relief::measure(&two, side, side, w.dx, w.dx));
+        let deep = |h: &[f64], d: f64| {
+            relief::hollows(h, side, side, d).iter().filter(|&&b| b).count() as f64 / (side * side) as f64
+        };
+        eprintln!(
+            "  hollows deeper than 2 / 10 / 20 / 50 / 100 m: two-stage {:.3} {:.3} {:.3} {:.3} {:.3}",
+            deep(&two, 2.0),
+            deep(&two, 10.0),
+            deep(&two, 20.0),
+            deep(&two, 50.0),
+            deep(&two, 100.0)
+        );
         if n == 0 {
+            panels.push(shade_rgb(&two, side, w.dx, 2));
             panels.push(shade_rgb(&before.elev, side, w.dx, 2));
             panels.push(shade_rgb(&w.elev, side, w.dx, 2));
         }
@@ -705,6 +720,17 @@ fn erode_cmd(args: &[String]) {
     for name in refs {
         if let Some(h) = real_at(&format!("{name}_z7"), side, dx0) {
             row("young_range", &format!("real {name}"), &relief::measure(&h, side, side, dx0, dx0));
+            let deep = |d: f64| {
+                relief::hollows(&h, side, side, d).iter().filter(|&&b| b).count() as f64 / (side * side) as f64
+            };
+            eprintln!(
+                "  hollows deeper than 2 / 10 / 20 / 50 / 100 m: {:.3} {:.3} {:.3} {:.3} {:.3}",
+                deep(2.0),
+                deep(10.0),
+                deep(20.0),
+                deep(50.0),
+                deep(100.0)
+            );
             if name == "annapurna" {
                 panels.push(shade_rgb(&h, side, dx0, 2));
             }
@@ -727,6 +753,86 @@ fn erode_cmd(args: &[String]) {
         std::fs::write(&path, out).unwrap();
         eprintln!("wrote {path}: cascade today, eroded, real Annapurna (same spacing; hollows orange)");
     }
+}
+
+/// Two stages (0026 step 2 prototype): windows of level-0 cells solved at level 3 and blended,
+/// then windows of level-3 cells solved at level 6 from that surface and blended, over the same
+/// 192 x 192 region `erode` solves in one window.
+fn erode2(g: &Global, c: usize, pr: &linger_planet::erode::Params, steps_b: u32) -> (Vec<f64>, f64, f64) {
+    use linger_planet::erode::{self, Window};
+    use std::collections::HashMap;
+    use std::rc::Rc;
+    let cell = cube::cell_at(0, c);
+    let (face, ci, cj) = (cell.face, cell.i as i64, cell.j as i64);
+    let t = std::time::Instant::now();
+    // Stage A: level-0 windows at level 3, blended over the level-3 rect stage B reads.
+    let mut a_cache: HashMap<(i64, i64), Rc<Window>> = HashMap::new();
+    let elev0 = |f: u8, i: i64, j: i64| -> f64 {
+        let s = 8.0;
+        let (x, y) = ((i as f64 + 0.5) / s - 0.5, (j as f64 + 0.5) / s - 0.5);
+        let (qx, qy) = (x.floor(), y.floor());
+        let (tx, ty) = (x - qx, y - qy);
+        let e = |di: i64, dj: i64| g.elevation[cube::index(cube::wrap(f, 0, qx as i64 + di, qy as i64 + dj))];
+        let top = e(0, 0) + (e(1, 0) - e(0, 0)) * tx;
+        let bot = e(0, 1) + (e(1, 1) - e(0, 1)) * tx;
+        top + (bot - top) * ty
+    };
+    let (a0i, a0j, aw) = ((ci - 1) * 8 - 5, (cj - 1) * 8 - 5, 34usize);
+    let a = erode::blend(3, a0i, a0j, aw, aw, &mut |qi, qj| {
+        a_cache
+            .entry((qi, qj))
+            .or_insert_with(|| Rc::new(erode::solve_at(g, pr, face, 0, qi, qj, 3, pr.steps, &elev0)))
+            .clone()
+    });
+    let ta = t.elapsed().as_secs_f64();
+    // Stage B: level-3 windows at level 6, starting from stage A interpolated.
+    let a_at = |i: i64, j: i64| a[(j - a0j) as usize * aw + (i - a0i) as usize];
+    let init_b = |_f: u8, i: i64, j: i64| -> f64 {
+        let (x, y) = ((i as f64 + 0.5) / 8.0 - 0.5, (j as f64 + 0.5) / 8.0 - 0.5);
+        let (qx, qy) = (x.floor() as i64, y.floor() as i64);
+        let (tx, ty) = (x - qx as f64, y - qy as f64);
+        let top = a_at(qx, qy) + (a_at(qx + 1, qy) - a_at(qx, qy)) * tx;
+        let bot = a_at(qx, qy + 1) + (a_at(qx + 1, qy + 1) - a_at(qx, qy + 1)) * tx;
+        top + (bot - top) * ty
+    };
+    let mut b_cache: HashMap<(i64, i64), Rc<Window>> = HashMap::new();
+    let side = erode::SIDE;
+    // Blended over the region and one level-3 cell around it, then filled per level-3 cell over
+    // its 3x3 neighbourhood, keeping the centre.
+    let (r0i, r0j, rw) = ((ci - 1) * 64 - 8, (cj - 1) * 64 - 8, side + 16);
+    let bl = erode::blend(3, r0i, r0j, rw, rw, &mut |qi, qj| {
+        b_cache
+            .entry((qi, qj))
+            .or_insert_with(|| Rc::new(erode::solve_at(g, pr, face, 3, qi, qj, 3, steps_b, &init_b)))
+            .clone()
+    });
+    let mut out = vec![0.0; side * side];
+    let fill_on = std::env::var("ERODE_NOFILL").is_err();
+    for pj in 0..side / 8 {
+        for pi in 0..side / 8 {
+            let mut win = vec![0.0; 24 * 24];
+            for j in 0..24 {
+                for i in 0..24 {
+                    win[j * 24 + i] = bl[(pj * 8 + j) * rw + pi * 8 + i];
+                }
+            }
+            let f = if fill_on { erode::fill(&win, 24) } else { win };
+            for j in 0..8 {
+                for i in 0..8 {
+                    out[(pj * 8 + j) * side + pi * 8 + i] = f[(j + 8) * 24 + i + 8];
+                }
+            }
+        }
+    }
+    let tb = t.elapsed().as_secs_f64() - ta;
+    eprintln!(
+        "  stage A {} windows {:.0} ms, stage B {} windows {:.0} ms",
+        a_cache.len(),
+        ta * 1e3,
+        b_cache.len(),
+        tb * 1e3
+    );
+    (out, ta, tb)
 }
 
 fn main() {

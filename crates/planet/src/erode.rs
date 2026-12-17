@@ -15,11 +15,10 @@ use crate::cube;
 use crate::det::{self, dot, scale, sub};
 use crate::global::Global;
 
-/// Level the window is solved at, and level-6 cells per level-0 cell edge.
+/// Level the window is solved at.
 pub const LEVEL: u8 = 6;
-const PER: i64 = 1 << LEVEL;
 /// Window side in cells: the cell and one ring of level-0 neighbours.
-pub const SIDE: usize = 3 * PER as usize;
+pub const SIDE: usize = 3 << LEVEL;
 
 const T_FOLD: u64 = 601;
 const T_FOLD_WARP: u64 = 602;
@@ -137,47 +136,89 @@ fn key(e: f64) -> u64 {
 
 const D8: [(i64, i64); 8] = [(-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (1, -1), (-1, 1), (1, 1)];
 
-/// Solve the window around level-0 cell `c`.
+/// Solve the window around level-0 cell `c` at level 6, from the smooth level-0 surface.
 pub fn solve(g: &Global, c: usize, pr: &Params) -> Window {
     let cell = cube::cell_at(0, c);
-    let face = cell.face;
-    let (i0, j0) = ((cell.i as i64 - 1) * PER, (cell.j as i64 - 1) * PER);
-    let n = SIDE * SIDE;
-    let dir6 = |i: i64, j: i64| cube::wrap(face, LEVEL, i, j).dir();
-    let mid = (i0 + SIDE as i64 / 2, j0 + SIDE as i64 / 2);
-    let dx = dot(dir6(mid.0, mid.1), dir6(mid.0 + 1, mid.1)).clamp(-1.0, 1.0).acos() * g.radius_m;
+    solve_at(g, pr, cell.face, 0, cell.i as i64, cell.j as i64, LEVEL, pr.steps, &|face, i, j| {
+        let s = (1i64 << LEVEL) as f64;
+        corners(face, (i as f64 + 0.5) / s, (j as f64 + 0.5) / s).iter().map(|&(q, w)| w * g.elevation[q]).sum()
+    })
+}
+
+/// Solve the window of parent cell (`pi`, `pj`) at `parent` level and its ring of neighbours, at
+/// level `parent + k` (3 * 2^k cells a side). `init(face, i, j)` gives the starting height of a
+/// cell at the solve level (face-frame lattice coordinates); the window's edge and the sea stay
+/// at it.
+#[allow(clippy::too_many_arguments)]
+pub fn solve_at(
+    g: &Global,
+    pr: &Params,
+    face: u8,
+    parent: u8,
+    pi: i64,
+    pj: i64,
+    k: u8,
+    steps: u32,
+    init: &dyn Fn(u8, i64, i64) -> f64,
+) -> Window {
+    let level = parent + k;
+    let per = 1i64 << k;
+    let side = 3 * per as usize;
+    let (i0, j0) = ((pi - 1) * per, (pj - 1) * per);
+    let n = side * side;
+    let dir = |i: i64, j: i64| cube::wrap(face, level, i, j).dir();
+    let mid = (i0 + side as i64 / 2, j0 + side as i64 / 2);
+    let dx = dot(dir(mid.0, mid.1), dir(mid.0 + 1, mid.1)).clamp(-1.0, 1.0).acos() * g.radius_m;
     let cell_area = dx * dx;
+    let l0 = (1i64 << level) as f64;
 
     let mut base = vec![0.0; n];
     let mut uplift = vec![0.0; n];
     let mut rain = vec![0.0; n];
-    for jj in 0..SIDE {
-        for ii in 0..SIDE {
+    for jj in 0..side {
+        for ii in 0..side {
             let (i, j) = (i0 + ii as i64, j0 + jj as i64);
-            let (x, y) = ((i as f64 + 0.5) / PER as f64, (j as f64 + 0.5) / PER as f64);
-            let cs = corners(face, x, y);
-            let k = jj * SIDE + ii;
-            base[k] = cs.iter().map(|&(q, w)| w * g.elevation[q]).sum();
-            rain[k] = cs.iter().map(|&(q, w)| w * g.precipitation[q]).sum::<f64>() / 1000.0;
-            uplift[k] = uplift_at(g, pr, &cs, dir6(i, j));
+            let cs = corners(face, (i as f64 + 0.5) / l0, (j as f64 + 0.5) / l0);
+            let q = jj * side + ii;
+            base[q] = init(face, i, j);
+            rain[q] = cs.iter().map(|&(c, w)| w * g.precipitation[c]).sum::<f64>() / 1000.0;
+            uplift[q] = uplift_at(g, pr, &cs, dir(i, j));
         }
     }
     // Fixed cells: the window's edge and the sea.
     let fixed: Vec<bool> = (0..n)
-        .map(|k| {
-            let (i, j) = (k % SIDE, k / SIDE);
-            i == 0 || j == 0 || i == SIDE - 1 || j == SIDE - 1 || base[k] < 0.0
+        .map(|q| {
+            let (i, j) = (q % side, q / side);
+            i == 0 || j == 0 || i == side - 1 || j == side - 1 || base[q] < 0.0
         })
         .collect();
-
     let mut h: Vec<f64> = (0..n)
-        .map(|k| {
-            let (i, j) = (i0 + (k % SIDE) as i64, j0 + (k / SIDE) as i64);
-            let c = cube::wrap(face, LEVEL, i, j);
-            let r = det::unit(det::hash(g.seed, T_JITTER, c.face as i64, c.i as i64, c.j as i64, 0));
-            if fixed[k] { base[k] } else { base[k] + JITTER_M * r }
+        .map(|q| {
+            let (i, j) = (i0 + (q % side) as i64, j0 + (q / side) as i64);
+            let c = cube::wrap(face, level, i, j);
+            let r = det::unit(det::hash(g.seed, T_JITTER, c.face as i64, c.level as i64, c.i as i64, c.j as i64));
+            if fixed[q] { base[q] } else { base[q] + JITTER_M * r }
         })
         .collect();
+    let area = run(&mut h, side, dx, cell_area, &fixed, &uplift, &rain, pr, steps);
+    Window { face, i0, j0, dx, elev: h, base, uplift, area }
+}
+
+/// `steps` steps of uplift and implicit stream power on a side x side grid; returns the last
+/// step's discharge.
+#[allow(clippy::too_many_arguments)]
+fn run(
+    h: &mut [f64],
+    side: usize,
+    dx: f64,
+    cell_area: f64,
+    fixed: &[bool],
+    uplift: &[f64],
+    rain: &[f64],
+    pr: &Params,
+    steps: u32,
+) -> Vec<f64> {
+    let n = side * side;
     let mut recv = vec![usize::MAX; n];
     let mut stack = Vec::with_capacity(n);
     let mut area = vec![0.0; n];
@@ -186,9 +227,8 @@ pub fn solve(g: &Global, c: usize, pr: &Params) -> Window {
     let dd = dx * std::f64::consts::SQRT_2;
     let lens = [dx, dx, dx, dx, dd, dd, dd, dd];
     let mut lens_of = vec![dx; n];
-    for _ in 0..pr.steps {
-        // Fill closed hollows (sediment settles in lakes) by priority flood from the fixed cells,
-        // each cell's receiver the neighbour it was reached from: a tree that drains everywhere.
+    for _ in 0..steps {
+        // Fill closed hollows (sediment settles in lakes) by priority flood from the fixed cells.
         // Cells are reached in rising order, so `stack` lists every receiver before its donors.
         done.fill(false);
         stack.clear();
@@ -201,13 +241,13 @@ pub fn solve(g: &Global, c: usize, pr: &Params) -> Window {
         }
         while let Some(std::cmp::Reverse((_, c))) = heap.pop() {
             stack.push(c);
-            let (ci, cj) = ((c % SIDE) as i64, (c / SIDE) as i64);
+            let (ci, cj) = ((c % side) as i64, (c / side) as i64);
             for &(di, dj) in &D8 {
                 let (ni, nj) = (ci + di, cj + dj);
-                if ni < 0 || nj < 0 || ni >= SIDE as i64 || nj >= SIDE as i64 {
+                if ni < 0 || nj < 0 || ni >= side as i64 || nj >= side as i64 {
                     continue;
                 }
-                let k = nj as usize * SIDE + ni as usize;
+                let k = nj as usize * side + ni as usize;
                 if done[k] {
                     continue;
                 }
@@ -221,10 +261,10 @@ pub fn solve(g: &Global, c: usize, pr: &Params) -> Window {
             if fixed[c] {
                 continue;
             }
-            let (ci, cj) = ((c % SIDE) as i64, (c / SIDE) as i64);
+            let (ci, cj) = ((c % side) as i64, (c / side) as i64);
             let mut best = (0.0, usize::MAX, 0usize);
             for (d, &(di, dj)) in D8.iter().enumerate() {
-                let k = (cj + dj) as usize * SIDE + (ci + di) as usize;
+                let k = (cj + dj) as usize * side + (ci + di) as usize;
                 let s = (h[c] - h[k]) / lens[d];
                 if s > best.0 {
                     best = (s, k, d);
@@ -233,8 +273,7 @@ pub fn solve(g: &Global, c: usize, pr: &Params) -> Window {
             recv[c] = best.1;
             lens_of[c] = lens[best.2];
         }
-        // Accumulate rain-weighted area, donors first. The flood reached cells in rising height
-        // and a receiver is lower than its donor, so the stack lists receivers first.
+        // Rain-weighted area, donors first.
         for k in 0..n {
             area[k] = rain[k] * cell_area;
         }
@@ -253,12 +292,90 @@ pub fn solve(g: &Global, c: usize, pr: &Params) -> Window {
             let l = lens_of[c];
             let f = pr.k * pr.dt * area[c].powf(pr.m) / l;
             let hu = h[c] + uplift[c] * pr.dt;
-            let mut e = (hu + f * h[r]) / (1.0 + f);
-            e = e.min(h[r] + pr.smax * l);
-            h[c] = e;
+            h[c] = ((hu + f * h[r]) / (1.0 + f)).min(h[r] + pr.smax * l);
         }
     }
-    Window { face, i0, j0, dx, elev: h, base, uplift, area }
+    area
+}
+
+/// `h` (side x side) with closed hollows filled by priority flood from its edge, each filled cell
+/// a millimetre above the one it spills to, so every cell drains off the grid.
+pub fn fill(h: &[f64], side: usize) -> Vec<f64> {
+    let n = side * side;
+    let mut out = h.to_vec();
+    let mut done = vec![false; n];
+    let mut heap = std::collections::BinaryHeap::new();
+    for k in 0..n {
+        let (i, j) = (k % side, k / side);
+        if i == 0 || j == 0 || i == side - 1 || j == side - 1 {
+            done[k] = true;
+            heap.push(std::cmp::Reverse((key(out[k]), k)));
+        }
+    }
+    while let Some(std::cmp::Reverse((_, c))) = heap.pop() {
+        let (ci, cj) = ((c % side) as i64, (c / side) as i64);
+        for &(di, dj) in &D8 {
+            let (ni, nj) = (ci + di, cj + dj);
+            if ni < 0 || nj < 0 || ni >= side as i64 || nj >= side as i64 {
+                continue;
+            }
+            let k = nj as usize * side + ni as usize;
+            if !done[k] {
+                done[k] = true;
+                out[k] = out[k].max(out[c] + 1e-3);
+                heap.push(std::cmp::Reverse((key(out[k]), k)));
+            }
+        }
+    }
+    out
+}
+
+/// Weight of the window of the parent cell whose centre lies `d` parent cells away, along one
+/// axis: 1 inside its own cell, 0 past it, a smoothstep over BLEND either side of the edge. The
+/// weights of neighbouring windows sum to 1.
+const BLEND: f64 = 0.25;
+fn weight(d: f64) -> f64 {
+    let t = ((0.5 + BLEND - d.abs()) / (2.0 * BLEND)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// The blended field over [i0, i0+w) x [j0, j0+h) at the solve level of windows of `parent`-level
+/// cells, `k` levels finer: each cell is the weighted sum of the windows of the parent cells
+/// around it (`get(pi, pj)`).
+pub fn blend(
+    k: u8,
+    i0: i64,
+    j0: i64,
+    w: usize,
+    h: usize,
+    get: &mut dyn FnMut(i64, i64) -> std::rc::Rc<Window>,
+) -> Vec<f64> {
+    let per = 1i64 << k;
+    let mut out = Vec::with_capacity(w * h);
+    for j in j0..j0 + h as i64 {
+        for i in i0..i0 + w as i64 {
+            let (x, y) = ((i as f64 + 0.5) / per as f64, (j as f64 + 0.5) / per as f64);
+            let (pi, pj) = (i.div_euclid(per), j.div_euclid(per));
+            let mut v = 0.0;
+            for qj in pj - 1..=pj + 1 {
+                let wy = weight(y - (qj as f64 + 0.5));
+                if wy == 0.0 {
+                    continue;
+                }
+                for qi in pi - 1..=pi + 1 {
+                    let wx = weight(x - (qi as f64 + 0.5));
+                    if wx == 0.0 {
+                        continue;
+                    }
+                    let win = get(qi, qj);
+                    let side = 3 * per as usize;
+                    v += wx * wy * win.elev[(j - win.j0) as usize * side + (i - win.i0) as usize];
+                }
+            }
+            out.push(v);
+        }
+    }
+    out
 }
 
 #[cfg(test)]
