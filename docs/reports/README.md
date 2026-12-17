@@ -12,6 +12,9 @@ of tries without a gain. STATUS.md stays the short running record; a report is t
   in any browser.
 - Reports go on their own branch (`claude/reports` or similar) so they can merge without unfinished work.
 - Never edit an old report. Write a new one; they are snapshots.
+- Give Jeremy the report as a clickable browser URL with the absolute path, e.g.
+  `file:///home/jeremy/projects/linger/.claude/worktrees/reports/docs/reports/2026-12-16-0850-terrain.html`
+  (the worktree path until it merges, then the main checkout's), never a bare repo-relative path.
 
 ## Reader
 
