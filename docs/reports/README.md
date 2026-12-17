@@ -1,8 +1,9 @@
 # Executive reports
 
 Reports for Jeremy: where the work stands, the problem being solved, open questions and the next steps, at
-executive level. Write one when Jeremy asks, and offer one at the end of a milestone or after a long stretch
-of tries without a gain. STATUS.md stays the short running record; a report is the readable picture around it.
+executive level. Write one only when Jeremy asks, or when the work is stuck and needs his input to go on (for
+example after two tries without a gain, when the way forward is a product call). Never on a schedule, never
+unasked at a milestone. STATUS.md stays the short running record; a report is the readable picture around it.
 
 ## Files
 
@@ -11,7 +12,19 @@ of tries without a gain. STATUS.md stays the short running record; a report is t
 - No external scripts, fonts or CDNs. Inline CSS and inline SVG only, so it renders from a plain checkout
   in any browser.
 - Reports go on their own branch (`claude/reports` or similar) so they can merge without unfinished work.
-- Never edit an old report. Write a new one; they are snapshots.
+- Never edit an old report. Write a new one; they are snapshots. (The first report got its ids afterwards, once.)
+
+## Ids: how Jeremy and Claude refer to reports in chat
+
+- Every report has an id: 8 random hex digits (`python3 -c "import secrets; print(secrets.token_hex(4))"`),
+  e.g. `3f349b67`. It goes in `<meta name="report-id" content="3f349b67">` and as a chip in the meta line.
+- Every open question has an id `REPORTID#qN` (`3f349b67#q2`) and an HTML anchor `id="qN"`, so
+  `file:///...report.html#q2` opens at it. Other items Jeremy may want to point at can get `#nN` (next steps)
+  the same way. Numbers are never reused within a report.
+- Each id is a chip: clicking it copies the id to the clipboard. Copy the `.ref` CSS, the chip markup and the
+  `<script>` at the end of `2026-12-16-0850-terrain.html`; no other script is allowed in a report.
+- When Jeremy writes an id in chat, find the report with `grep -l 'report-id" content="ID' docs/reports/*.html`.
+  In chat, refer to questions by their id too (`3f349b67#q1`), not by "question 1".
 - Give Jeremy the report as a clickable browser URL with the absolute path, e.g.
   `file:///home/jeremy/projects/linger/.claude/worktrees/reports/docs/reports/2026-12-16-0850-terrain.html`
   (the worktree path until it merges, then the main checkout's), never a bare repo-relative path.
@@ -39,7 +52,7 @@ So:
 5. **What was tried:** a chart of the tries against the real range, and one image of a failure if it
    teaches something.
 6. **What we found:** the diagnosis, with the measurement that proves it.
-7. **Open questions:** only questions that are Jeremy's (product, scope, trade-offs he would feel). Each one
+7. **Open questions:** each with its id chip (`ID#qN`); only questions that are Jeremy's (product, scope, trade-offs he would feel). Each one
    ends with Claude's recommendation. Technical choices are Claude's: decide them and report them.
 8. **Planned next steps:** numbered, each with the visible result that shows it worked.
 9. **Words used here.**

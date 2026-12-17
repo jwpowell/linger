@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="report-id" content="3f349b67">
 <title>Linger report, 2026-12-16 08:50 CST: terrain realism (M1)</title>
 <style>
   :root {
@@ -60,6 +61,10 @@
   .q b { display: block; }
   .small { font-size: 14px; color: var(--text-2); }
   details { margin: 8px 0; } summary { cursor: pointer; color: var(--text-2); font-size: 14px; }
+  .ref { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--text-2); background: var(--band);
+         border: 0; border-radius: 4px; padding: 2px 7px; cursor: pointer; vertical-align: 1px; }
+  .ref:hover { color: var(--text); } .ref.copied::after { content: " copied"; color: var(--good); }
+  .q .ref { margin-right: 8px; } .q b { display: inline; } .q .qt { display: block; margin-bottom: 4px; }
   @media (max-width: 700px) { .pair { grid-template-columns: 1fr; } }
 </style>
 </head>
@@ -67,7 +72,8 @@
 <main>
 
 <h1>Terrain realism: why the map's mountains aren't real yet, and what's next</h1>
-<div class="meta">Report of 2026-12-16, 08:50 CST · Milestone M1 (the map) · Work on branch
+<div class="meta"><button class="ref" data-copy="3f349b67" title="Click to copy; paste it in chat to refer to this report">3f349b67</button>
+  Report of 2026-12-16, 08:50 CST · Milestone M1 (the map) · Work on branch
   <code>claude/relief</code>, not merged · Written by Claude for Jeremy</div>
 
 <div class="tldr">
@@ -259,17 +265,17 @@ above. Measured on four generated young ranges against four real ones:</p>
 </ul>
 
 <h2>Open questions for you</h2>
-<div class="q"><b>1. Should deserts keep some real closed basins?</b>
+<div class="q" id="q1"><span class="qt"><button class="ref" data-copy="3f349b67#q1" title="Click to copy">3f349b67#q1</button><b>Should deserts keep some real closed basins?</b></span>
   Real closed basins exist: Death Valley and the Great Basin drain nowhere, and dry lake beds form in them. M3
   is a desert basin-and-range region, so this matters later. Today the target is "almost no hollows" everywhere
   (measured on mountains). My suggestion: keep that target for mountains now, and decide on desert basins when M3
   starts.</div>
-<div class="q"><b>2. Map jumps: is a briefly coarser map acceptable?</b>
+<div class="q" id="q2"><span class="qt"><button class="ref" data-copy="3f349b67#q2" title="Click to copy">3f349b67#q2</button><b>Map jumps: is a briefly coarser map acceptable?</b></span>
   Jumping to a new place takes up to 207 ms against the 100 ms target. One fix draws each map cell at 1 to 2 screen
   pixels instead of 1 during a jump, which halves the tiles needed but makes the map slightly softer for a moment.
   The other fix is making tiles about twice as cheap, which may or may not pan out. I'd rather try the cheaper tiles
   first and ask again if that falls short.</div>
-<div class="q"><b>3. How often do you want these reports?</b>
+<div class="q" id="q3"><span class="qt"><button class="ref" data-copy="3f349b67#q3" title="Click to copy">3f349b67#q3</button><b>How often do you want these reports?</b></span>
   Options: at the end of each working session, at each milestone, or only when you ask. The how-to for later agents
   is in <code>docs/reports/README.md</code>.</div>
 
@@ -302,5 +308,19 @@ above. Measured on four generated young ranges against four real ones:</p>
 </details>
 
 </main>
+<script>
+// Click an id chip to copy it (report id, or report#q1 for a question) for use in chat.
+function copyText(t) {
+  if (navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(t);
+  const a = document.createElement('textarea'); a.value = t; document.body.appendChild(a); a.select();
+  const ok = document.execCommand('copy'); a.remove();
+  return ok ? Promise.resolve() : Promise.reject();
+}
+document.querySelectorAll('.ref[data-copy]').forEach(el => el.addEventListener('click', () => {
+  copyText(el.dataset.copy).then(() => {
+    el.classList.add('copied'); setTimeout(() => el.classList.remove('copied'), 1200);
+  });
+}));
+</script>
 </body>
 </html>
