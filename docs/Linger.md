@@ -72,8 +72,10 @@ new seed or change generation parameters and regenerate. At every zoom the map l
 - Any layer at any level, averaged up one level, equals its parent (elevation exactly; other layers within a
   stated tolerance). This is the promise as a test.
 - A river traced at planet scale is the same river at 10 m: same course, same direction, never uphill.
-- A tile is on screen within 100 ms of being asked for, and the view never shows a hole (the parent is shown until
-  the child arrives). Regenerating the planet takes under 5 s.
+- While panning or zooming, a tile is on screen within 100 ms of being asked for. After a jump to a new place, the
+  view shows the right ground at once at a coarser level and is sharp within 1 s; jumps between places seen from
+  high altitude show no visible delay. The view never shows a hole (the parent is shown until the child arrives).
+  Regenerating the planet takes under 5 s.
 - The same seed gives the same planet bit for bit on two identical machines, or one machine at different times,
   whatever order tiles were asked for.
 - Tiles work everywhere, including across the edges of the cube faces.
