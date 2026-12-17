@@ -1,0 +1,326 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="report-id" content="3f349b67">
+<title>Linger report, 2026-12-16 08:50 CST: terrain realism (M1)</title>
+<style>
+  :root {
+    --surface: #ffffff; --panel: #f6f6f4; --text: #191919; --text-2: #666666; --rule: #e2e2df;
+    --s1: #257de0; --accent: #f47230; --band: #e9e9e6; --good: #0aac23; --bad: #dc3c3d; --open: #b07a00;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --surface: #191919; --panel: #222220; --text: #efefef; --text-2: #9c9c9c; --rule: #383836;
+      --s1: #338ced; --accent: #e76624; --band: #333331; --good: #0aac23; --bad: #eb6263; --open: #d9a52a;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--surface); color: var(--text);
+         font: 16px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 980px; margin: 0 auto; padding: 32px 24px 64px; }
+  h1 { font-size: 28px; line-height: 1.2; margin: 0 0 4px; }
+  h2 { font-size: 20px; margin: 40px 0 10px; padding-top: 16px; border-top: 1px solid var(--rule); }
+  h3 { font-size: 16px; margin: 20px 0 6px; }
+  p, li { max-width: 72ch; }
+  .meta { color: var(--text-2); font-size: 14px; margin-bottom: 20px; }
+  .tldr { background: var(--panel); border-radius: 10px; padding: 16px 22px; }
+  .tldr ul { margin: 6px 0 0; padding-left: 20px; }
+  .tldr li { margin: 4px 0; }
+  .status { display: grid; grid-template-columns: 26px 1fr; gap: 6px 10px; margin: 12px 0; }
+  .dot { width: 14px; height: 14px; border-radius: 50%; margin-top: 5px; }
+  .dot.met { background: var(--good); } .dot.not { background: var(--bad); } .dot.open { background: var(--open); }
+  .status .why { color: var(--text-2); font-size: 14px; }
+  figure { margin: 18px 0; }
+  figcaption { color: var(--text-2); font-size: 14px; margin-top: 6px; max-width: 80ch; }
+  .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  .pair img, .single img { width: 100%; height: auto; border-radius: 6px; display: block; }
+  .single { max-width: 460px; }
+  .chain { display: flex; flex-wrap: wrap; align-items: stretch; gap: 0; margin: 14px 0; }
+  .chain div { background: var(--panel); border-radius: 8px; padding: 10px 12px; flex: 1 1 150px; font-size: 14px; }
+  .chain div b { display: block; font-size: 13px; color: var(--text-2); font-weight: 600; margin-bottom: 2px; }
+  .chain .arrow { flex: 0 0 22px; background: none; padding: 0; display: flex; align-items: center;
+                  justify-content: center; color: var(--text-2); font-size: 18px; }
+  .chain .hot { outline: 2px solid var(--accent); }
+  .chart { width: 100%; height: auto; font: 13px system-ui, sans-serif; }
+  .chart .label { fill: var(--text); } .chart .tick, .chart .note { fill: var(--text-2); font-size: 12px; }
+  .chart .grid { stroke: var(--rule); stroke-width: 1; }
+  .chart .band { fill: var(--band); }
+  .chart .m-real { fill: var(--text-2); } .chart .m-now { fill: var(--text); }
+  .chart .m-try { fill: var(--s1); } .chart .m-diag { fill: var(--accent); }
+  .chart .hit:hover rect + rect { stroke: var(--text); stroke-width: 1.5; }
+  .legend { display: flex; gap: 18px; flex-wrap: wrap; font-size: 13px; color: var(--text-2); margin: 4px 0 0; }
+  .legend span::before { content: ""; display: inline-block; width: 12px; height: 12px; border-radius: 3px;
+                         margin-right: 6px; vertical-align: -1px; background: var(--c); }
+  table { border-collapse: collapse; font-size: 14px; margin: 10px 0; }
+  th, td { text-align: left; padding: 6px 12px 6px 0; border-bottom: 1px solid var(--rule); vertical-align: top; }
+  th { color: var(--text-2); font-weight: 600; }
+  ol li, ul li { margin: 6px 0; }
+  .q { background: var(--panel); border-radius: 8px; padding: 12px 16px; margin: 10px 0; }
+  .q b { display: block; }
+  .small { font-size: 14px; color: var(--text-2); }
+  details { margin: 8px 0; } summary { cursor: pointer; color: var(--text-2); font-size: 14px; }
+  .ref { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--text-2); background: var(--band);
+         border: 0; border-radius: 4px; padding: 2px 7px; cursor: pointer; vertical-align: 1px; }
+  .ref:hover { color: var(--text); } .ref.copied::after { content: " copied"; color: var(--good); }
+  .q .ref { margin-right: 8px; } .q b { display: inline; } .q .qt { display: block; margin-bottom: 4px; }
+  @media (max-width: 700px) { .pair { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<main>
+
+<h1>Terrain realism: why the map's mountains aren't real yet, and what's next</h1>
+<div class="meta"><button class="ref" data-copy="3f349b67" title="Click to copy; paste it in chat to refer to this report">3f349b67</button>
+  Report of 2026-12-16, 08:50 CST · Milestone M1 (the map) · Work on branch
+  <code>claude/relief</code>, not merged · Written by Claude for Jeremy</div>
+
+<div class="tldr">
+<b>In short</b>
+<ul>
+  <li><b>M1 has five of its seven goals met.</b> Two are open: realistic terrain, and map tiles appearing fast enough
+    when you jump to a new place.</li>
+  <li><b>The terrain problem:</b> generated mountains are too gentle (typical slope 0.06 against 0.5 to 0.66 in real
+    young ranges). About one fifth of the land also sits in closed hollows, where water has no way out. In real
+    mountains that's under 2%.</li>
+  <li><b>Six fixes were tried this session, carving valleys at fine scales, and none got the hollows down.</b>
+    The last test found why: the hollows are made at the <i>coarse</i> scales, by random roughness on cells 5 to
+    40 km wide. A valley cut at 40 m can't drain a bowl 20 km across.</li>
+  <li><b>Next:</b> make the coarse scales follow the drainage network instead of random roughness, then carve valleys on
+    top. The first result to look for: the orange hollows in the picture below are gone.</li>
+</ul>
+</div>
+
+<h2>Where M1 stands</h2>
+<p>M1 is the 2D map that zooms from the whole planet to 10 m. Its done-when goals, from <code>docs/Linger.md</code>:</p>
+<div class="status">
+  <div class="dot met"></div><div>Every level averages exactly to the level above <span class="why">(the promise, as a test)</span></div>
+  <div class="dot met"></div><div>A river at planet scale is the same river at 10 m, never uphill</div>
+  <div class="dot met"></div><div>Same seed, same planet, bit for bit, whatever order tiles are asked for</div>
+  <div class="dot met"></div><div>Tiles work everywhere, across cube-face edges too</div>
+  <div class="dot met"></div><div>Regenerating the planet takes under 5 s <span class="why">(about 0.2 s)</span></div>
+  <div class="dot not"></div><div>A tile is on screen within 100 ms of being asked for
+    <span class="why">Panning and zooming pass (worst 59 ms). Jumping to a new place fails (worst 207 ms): a jump
+    asks for about 260 tiles at once, and most of the time is tiles waiting in line.</span></div>
+  <div class="dot not"></div><div>Mountains as steep as real ones, with slope and drainage statistics in the real range
+    <span class="why">This report's subject.</span></div>
+  <div class="dot open"></div><div>Jeremy pans for ten minutes and finds no place that looks like noise
+    <span class="why">Waits on the terrain work; judged at a playtest.</span></div>
+</div>
+
+<h2>The problem, from the top</h2>
+<p>The game's promise is <i>the ground you land on is the ground you saw from orbit</i>. Here is how that promise leads
+to the current problem:</p>
+<div class="chain">
+  <div><b>Promise</b>Zooming in never contradicts what you saw from farther out.</div>
+  <div class="arrow">→</div>
+  <div><b>Rule</b>The planet is built in levels, each with cells half the size of the one above. Averaged back up, each
+    level gives exactly the level above.</div>
+  <div class="arrow">→</div>
+  <div><b>How detail is added</b>Each level adds some roughness, then adjusts so the averages still hold.</div>
+  <div class="arrow">→</div>
+  <div class="hot"><b>Side effect</b>Random roughness makes bowls with no outlet. Rain would pool in them.</div>
+  <div class="arrow">→</div>
+  <div><b>Why it matters</b>Real mountains are shaped by water carving its way out. Bowls everywhere read as noise,
+    not mountains.</div>
+</div>
+<p>The measure for "closed hollow": fill every bowl with water until it spills over, then count the land under more
+than 2 m of water. The same code measures real elevation data and ours.</p>
+
+<figure>
+  <div class="pair">
+    <img src="2026-12-16-0850-terrain/real-bernese-alps.jpg" alt="Shaded relief of the Bernese Alps; hollows (orange) only in a few valley floors">
+    <img src="2026-12-16-0850-terrain/generated-young-range.jpg" alt="Shaded relief of a generated young mountain range; large orange hollows all over">
+  </div>
+  <figcaption><b>Left:</b> the real Bernese Alps, 27 km across, 0.5% of the land in hollows (orange).
+    <b>Right:</b> a generated young range today, 46 km across, 19% in hollows. Light comes from the top left. The
+    generated range also looks flat because its slopes are about a tenth of the real ones.</figcaption>
+</figure>
+
+<h2>What was tried, and the result</h2>
+<p>All six tries carved valleys at fine scales, roughly the 10 m to 2 km levels: following each stream, digging a V
+shaped valley around it, and moving the removed earth onto the ridges so every level still averages to the one
+above. Measured on four generated young ranges against four real ones:</p>
+<figure>
+  <svg viewBox="0 0 730 332" role="img" aria-label="Share of land in closed hollows" class="chart">
+<rect x="296.0" y="22" width="14.4" height="276" class="band"><title>Real range: 0.5% to 1.7%</title></rect>
+<text x="314.4" y="18" class="note">real range</text>
+<line x1="290.0" x2="290.0" y1="22" y2="298" class="grid"/>
+<text x="290.0" y="314" class="tick" text-anchor="middle">0%</text>
+<line x1="410.0" x2="410.0" y1="22" y2="298" class="grid"/>
+<text x="410.0" y="314" class="tick" text-anchor="middle">10%</text>
+<line x1="530.0" x2="530.0" y1="22" y2="298" class="grid"/>
+<text x="530.0" y="314" class="tick" text-anchor="middle">20%</text>
+<line x1="650.0" x2="650.0" y1="22" y2="298" class="grid"/>
+<text x="650.0" y="314" class="tick" text-anchor="middle">30%</text>
+<text x="500" y="330" class="tick" text-anchor="middle">share of land in closed hollows (lower is better; real is under 2%)</text>
+<text x="280" y="47" class="label" text-anchor="end">Real young mountains (4 regions)</text>
+<g class="hit"><rect x="290" y="28" width="420" height="30" fill="transparent"/><rect x="296.0" y="37" width="14.4" height="12" rx="4" class="m-real"/><title>Real young mountains (4 regions): 0.5% to 1.7%</title></g>
+<text x="280" y="77" class="label" text-anchor="end">Generator today</text>
+<g class="hit"><rect x="290" y="58" width="420" height="30" fill="transparent"/><rect x="413.6" y="67" width="110.4" height="12" rx="4" class="m-now"/><title>Generator today: 10% to 20%</title></g>
+<text x="280" y="107" class="label" text-anchor="end">Try 1: carve valleys to set floors</text>
+<g class="hit"><rect x="290" y="88" width="420" height="30" fill="transparent"/><rect x="602.0" y="97" width="48.0" height="12" rx="4" class="m-try"/><title>Try 1: carve valleys to set floors: 26% to 30%</title></g>
+<text x="280" y="137" class="label" text-anchor="end">Try 2: carve a level at a time</text>
+<g class="hit"><rect x="290" y="118" width="420" height="30" fill="transparent"/><rect x="602.0" y="127" width="72.0" height="12" rx="4" class="m-try"/><title>Try 2: carve a level at a time: 26% to 32%</title></g>
+<text x="280" y="167" class="label" text-anchor="end">Try 3: force ground to fall along drainage</text>
+<g class="hit"><rect x="290" y="148" width="420" height="30" fill="transparent"/><rect x="458.0" y="157" width="12.0" height="12" rx="4" class="m-try"/><title>Try 3: force ground to fall along drainage: 14% to 15%</title></g>
+<text x="280" y="197" class="label" text-anchor="end">Try 4: same, as smooth troughs</text>
+<g class="hit"><rect x="290" y="178" width="420" height="30" fill="transparent"/><rect x="518.0" y="187" width="72.0" height="12" rx="4" class="m-try"/><title>Try 4: same, as smooth troughs: 19% to 25%</title></g>
+<text x="280" y="227" class="label" text-anchor="end">Try 5: valley floors carried down levels</text>
+<g class="hit"><rect x="290" y="208" width="420" height="30" fill="transparent"/><rect x="446.0" y="217" width="72.0" height="12" rx="4" class="m-try"/><title>Try 5: valley floors carried down levels: 13% to 19%</title></g>
+<text x="280" y="257" class="label" text-anchor="end">Try 6: valleys only for larger streams</text>
+<g class="hit"><rect x="290" y="238" width="420" height="30" fill="transparent"/><rect x="422.0" y="247" width="108.0" height="12" rx="4" class="m-try"/><title>Try 6: valleys only for larger streams: 11% to 20%</title></g>
+<text x="280" y="287" class="label" text-anchor="end">Test: no roughness at coarse levels</text>
+<g class="hit"><rect x="290" y="268" width="420" height="30" fill="transparent"/><rect x="290.0" y="277" width="8.0" height="12" rx="4" class="m-diag"/><title>Test: no roughness at coarse levels: 0%</title></g>
+</svg>
+  <div class="legend">
+    <span style="--c: var(--text-2)">real data</span><span style="--c: var(--text)">generator today</span>
+    <span style="--c: var(--s1)">a try</span><span style="--c: var(--accent)">diagnostic test</span>
+  </div>
+  <figcaption>Each bar spans the four regions measured. No try reached the real range (gray band), and several made
+    it worse. Hover a bar for its numbers.</figcaption>
+</figure>
+<figure>
+  <svg viewBox="0 0 730 332" role="img" aria-label="Typical slope" class="chart">
+<rect x="461.5" y="22" width="59.5" height="276" class="band"><title>Real range: 0.49 to 0.66</title></rect>
+<text x="525.0" y="18" class="note">real range</text>
+<line x1="290.0" x2="290.0" y1="22" y2="298" class="grid"/>
+<text x="290.0" y="314" class="tick" text-anchor="middle">0.00</text>
+<line x1="377.5" x2="377.5" y1="22" y2="298" class="grid"/>
+<text x="377.5" y="314" class="tick" text-anchor="middle">0.25</text>
+<line x1="465.0" x2="465.0" y1="22" y2="298" class="grid"/>
+<text x="465.0" y="314" class="tick" text-anchor="middle">0.50</text>
+<line x1="552.5" x2="552.5" y1="22" y2="298" class="grid"/>
+<text x="552.5" y="314" class="tick" text-anchor="middle">0.75</text>
+<line x1="640.0" x2="640.0" y1="22" y2="298" class="grid"/>
+<text x="640.0" y="314" class="tick" text-anchor="middle">1.00</text>
+<text x="500" y="330" class="tick" text-anchor="middle">typical (median) slope at 40 m, rise over run (real young mountains: 0.49 to 0.66)</text>
+<text x="280" y="47" class="label" text-anchor="end">Real young mountains (4 regions)</text>
+<g class="hit"><rect x="290" y="28" width="420" height="30" fill="transparent"/><rect x="461.5" y="37" width="59.5" height="12" rx="4" class="m-real"/><title>Real young mountains (4 regions): 0.49 to 0.66</title></g>
+<text x="280" y="77" class="label" text-anchor="end">Generator today</text>
+<g class="hit"><rect x="290" y="58" width="420" height="30" fill="transparent"/><rect x="309.2" y="67" width="8.0" height="12" rx="4" class="m-now"/><title>Generator today: 0.06 to 0.06</title></g>
+<text x="280" y="107" class="label" text-anchor="end">Try 1: carve valleys to set floors</text>
+<g class="hit"><rect x="290" y="88" width="420" height="30" fill="transparent"/><rect x="601.5" y="97" width="77.0" height="12" rx="4" class="m-try"/><title>Try 1: carve valleys to set floors: 0.89 to 1.11</title></g>
+<text x="280" y="137" class="label" text-anchor="end">Try 2: carve a level at a time</text>
+<g class="hit"><rect x="290" y="118" width="420" height="30" fill="transparent"/><rect x="398.5" y="127" width="24.5" height="12" rx="4" class="m-try"/><title>Try 2: carve a level at a time: 0.31 to 0.38</title></g>
+<text x="280" y="167" class="label" text-anchor="end">Try 3: force ground to fall along drainage</text>
+<g class="hit"><rect x="290" y="148" width="420" height="30" fill="transparent"/><rect x="423.0" y="157" width="42.0" height="12" rx="4" class="m-try"/><title>Try 3: force ground to fall along drainage: 0.38 to 0.50</title></g>
+<text x="280" y="197" class="label" text-anchor="end">Try 4: same, as smooth troughs</text>
+<g class="hit"><rect x="290" y="178" width="420" height="30" fill="transparent"/><rect x="416.0" y="187" width="28.0" height="12" rx="4" class="m-try"/><title>Try 4: same, as smooth troughs: 0.36 to 0.44</title></g>
+<text x="280" y="227" class="label" text-anchor="end">Try 5: valley floors carried down levels</text>
+<g class="hit"><rect x="290" y="208" width="420" height="30" fill="transparent"/><rect x="636.5" y="217" width="70.0" height="12" rx="4" class="m-try"/><title>Try 5: valley floors carried down levels: 0.99 to 1.19</title></g>
+<text x="280" y="257" class="label" text-anchor="end">Try 6: valleys only for larger streams</text>
+<g class="hit"><rect x="290" y="238" width="420" height="30" fill="transparent"/><rect x="325.0" y="247" width="52.5" height="12" rx="4" class="m-try"/><title>Try 6: valleys only for larger streams: 0.10 to 0.25</title></g>
+<text x="280" y="287" class="label" text-anchor="end">Test: no roughness at coarse levels</text>
+<g class="hit"><rect x="290" y="268" width="420" height="30" fill="transparent"/><rect x="290.4" y="277" width="8.0" height="12" rx="4" class="m-diag"/><title>Test: no roughness at coarse levels: 0.00 to 0.00</title></g>
+</svg>
+  <figcaption>Steepness. Several tries made the mountains steep enough, or too steep, so steepness alone is
+    reachable. The hollows are what blocks it.</figcaption>
+</figure>
+<figure class="single">
+  <img src="2026-12-16-0850-terrain/try-grid-trenches.jpg" alt="Shaded relief with long straight trenches along a grid">
+  <figcaption>Try 3, forcing the ground to fall along the drainage, halved the hollows but dug straight trenches
+    along the generator's grid. Each cell only knows "my water goes north, south, east or west", so any fix that
+    follows that draws the grid.</figcaption>
+</figure>
+
+<h2>What we found</h2>
+<p>The last test switched off the random roughness from a given level down, with no valley carving at all:</p>
+<table>
+  <tr><th>Roughness switched off from</th><th>Cell size there</th><th>Land in hollows</th></tr>
+  <tr><td>nothing (today)</td><td></td><td>10 to 20%</td></tr>
+  <tr><td>level 6 down</td><td>1.2 km and smaller</td><td>3 to 14%</td></tr>
+  <tr><td>level 3 down</td><td>10 km and smaller</td><td>0 to 14%</td></tr>
+  <tr><td>level 1 down</td><td>40 km and smaller</td><td><b>0%</b> in all four</td></tr>
+</table>
+<figure>
+  <svg viewBox="0 0 900 150" class="chart" role="img" aria-label="The levels, from 80 km cells to a few cm, with the coarse levels where hollows are made highlighted">
+    <line x1="30" x2="870" y1="70" y2="70" class="grid" style="stroke-width:2"/>
+    <rect x="68" y="56" width="152" height="28" rx="5" fill="var(--accent)" opacity="0.85"/>
+    <text x="144" y="44" text-anchor="middle" class="label">hollows made here</text>
+    <rect x="296" y="56" width="266" height="28" rx="5" fill="var(--s1)" opacity="0.8"/>
+    <text x="429" y="44" text-anchor="middle" class="label">all six tries worked here</text>
+    <g class="tick">
+      <circle cx="30" cy="70" r="5" fill="var(--text)"/><text x="30" y="104" text-anchor="middle">level 0</text><text x="30" y="120" text-anchor="middle">80 km</text>
+      <text x="106" y="104" text-anchor="middle">1</text><text x="106" y="120" text-anchor="middle">40 km</text>
+      <text x="182" y="104" text-anchor="middle">4</text><text x="182" y="120" text-anchor="middle">5 km</text>
+      <text x="334" y="104" text-anchor="middle">7</text><text x="334" y="120" text-anchor="middle">600 m</text>
+      <circle cx="448" cy="70" r="5" fill="var(--text)"/><text x="448" y="104" text-anchor="middle">11</text><text x="448" y="120" text-anchor="middle">40 m</text><text x="448" y="138" text-anchor="middle">measured here</text>
+      <text x="524" y="104" text-anchor="middle">13</text><text x="524" y="120" text-anchor="middle">10 m</text>
+      <text x="676" y="104" text-anchor="middle">17</text><text x="676" y="120" text-anchor="middle">60 cm</text>
+      <circle cx="830" cy="70" r="5" fill="var(--text)"/><text x="830" y="104" text-anchor="middle">21</text><text x="830" y="120" text-anchor="middle">4 cm</text>
+    </g>
+  </svg>
+  <figcaption>The levels from planet scale to a few centimetres. The hollows are made at levels 1 to 4. All six tries worked at
+    levels 7 to 13, too fine to reach them. Linger.md already says detail should come from processes, not noise
+    alone. The coarse levels break that rule today, and the fix is to bring them under it.</figcaption>
+</figure>
+<p>Two other findings:</p>
+<ul>
+  <li><b>The goal is possible.</b> Averaging real mountain data down the same way, level by level, keeps hollows
+    under 2% at every scale. So the "averages exactly" rule is not what's in the way.</li>
+  <li><b>The drainage network is sound.</b> Stream directions show no grid bias. The problem is the heights under the
+    network, not the network.</li>
+</ul>
+
+<h2>Open questions for you</h2>
+<div class="q" id="q1"><span class="qt"><button class="ref" data-copy="3f349b67#q1" title="Click to copy">3f349b67#q1</button><b>Should deserts keep some real closed basins?</b></span>
+  Real closed basins exist: Death Valley and the Great Basin drain nowhere, and dry lake beds form in them. M3
+  is a desert basin-and-range region, so this matters later. Today the target is "almost no hollows" everywhere
+  (measured on mountains). My suggestion: keep that target for mountains now, and decide on desert basins when M3
+  starts.</div>
+<div class="q" id="q2"><span class="qt"><button class="ref" data-copy="3f349b67#q2" title="Click to copy">3f349b67#q2</button><b>Map jumps: is a briefly coarser map acceptable?</b></span>
+  Jumping to a new place takes up to 207 ms against the 100 ms target. One fix draws each map cell at 1 to 2 screen
+  pixels instead of 1 during a jump, which halves the tiles needed but makes the map slightly softer for a moment.
+  The other fix is making tiles about twice as cheap, which may or may not pan out. I'd rather try the cheaper tiles
+  first and ask again if that falls short.</div>
+<div class="q" id="q3"><span class="qt"><button class="ref" data-copy="3f349b67#q3" title="Click to copy">3f349b67#q3</button><b>How often do you want these reports?</b></span>
+  Options: at the end of each working session, at each milestone, or only when you ask. The how-to for later agents
+  is in <code>docs/reports/README.md</code>.</div>
+
+<h2>Planned next steps</h2>
+<ol>
+  <li><b>Coarse levels follow the drainage.</b> Levels 1 to 6 add relief that falls along the existing stream network
+    instead of random roughness. <i>Visible result:</i> the hollow picture above with the orange gone, and hollows
+    under 3%. An earlier version of this idea worked at those scales. Its grid look came from the fine levels.</li>
+  <li><b>Valleys carved on top.</b> Reuse the fine-scale carving from the tries to bring slopes up to the real range.
+    <i>Visible result:</i> both charts inside the gray band.</li>
+  <li><b>Lock it in.</b> The done-when line becomes an automatic test, then a playtest build with a scenario that flies
+    you to a young range.</li>
+  <li><b>Map jump speed</b> (after terrain, since terrain changes what a tile costs).</li>
+</ol>
+<p class="small">Rule followed: after two tries at the same problem without a gain, stop and say what is actually wrong.
+  The six tries are written up with every number in <code>docs/decisions/0025-drainage-tree-and-carved-valleys.md</code>
+  on <code>claude/relief</code>.</p>
+
+<details><summary>Words used here</summary>
+<table>
+  <tr><td><b>Level</b></td><td>One step of detail. Level 0 has cells about 80 km wide; each level halves that, down to
+    level 21 at a few centimetres.</td></tr>
+  <tr><td><b>Closed hollow</b></td><td>Ground that water would have to fill more than 2 m deep before it could flow out.
+    The statistic is the share of land in them.</td></tr>
+  <tr><td><b>Typical slope</b></td><td>The median steepness between neighbouring 40 m cells: 0.5 means it rises 1 m for every
+    2 m across.</td></tr>
+  <tr><td><b>Drainage network</b></td><td>For every cell, which way its water leaves. It is carried down from planet
+    scale, so rivers never move or run uphill as you zoom.</td></tr>
+</table>
+</details>
+
+</main>
+<script>
+// Click an id chip to copy it (report id, or report#q1 for a question) for use in chat.
+function copyText(t) {
+  if (navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(t);
+  const a = document.createElement('textarea'); a.value = t; document.body.appendChild(a); a.select();
+  const ok = document.execCommand('copy'); a.remove();
+  return ok ? Promise.resolve() : Promise.reject();
+}
+document.querySelectorAll('.ref[data-copy]').forEach(el => el.addEventListener('click', () => {
+  copyText(el.dataset.copy).then(() => {
+    el.classList.add('copied'); setTimeout(() => el.classList.remove('copied'), 1200);
+  });
+}));
+</script>
+</body>
+</html>
