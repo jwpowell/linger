@@ -81,3 +81,28 @@ Real ranges are a balance: tectonics lifts rock, rivers cut it down. Generate th
    edges. Map shows it at every zoom.
 3. Fine levels on top (0025 curves and carve); the relief table at 30 m.
 4. Tune U, K and diffusion per terrain kind against the references; the done-when test; STATUS; playtest.
+
+## Step 1 done (2026-12-17)
+
+`crates/planet/src/erode.rs`, `relief erode [seed [cell]]`. Real references are now also fetched at zoom 7
+(`scripts/dem_fetch.py coarse`, about 1 km) and resampled to the window's spacing, so the comparison is like for
+like at 1.2 to 1.5 km. Parameters: K 5e-5, m 0.45, 1 mm/yr per 1000 m of global uplift, folds ±60% across the
+push, hillslope limit 0.7, 120 steps of 100 kyr. Seed 1, the four young-range cells:
+
+| | s50 | s90 | front p90 | relief 5 km p50 | pits | θ | Hack | axis | seam |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| cascade today (4 cells) | 0.022 to 0.024 | 0.042 to 0.046 | 0.039 to 0.043 | 132 to 162 m | 0.176 to 0.215 | 0.15 to 0.16 | 0.55 to 0.58 | 1.03 to 1.09 | 1.45 to 1.57 |
+| eroded (4 cells) | 0.040 to 0.202 | 0.063 to 0.316 | 0.059 to 0.300 | 226 to 1069 m | 0.000 | 0.43 to 0.45 | 0.57 to 0.60 | 1.04 to 1.12 | 1.00 to 1.04 |
+| real Annapurna | 0.148 | 0.339 | 0.318 | 893 m | 0.061 | 0.26 | 0.57 | 1.04 | 1.04 |
+| real Bernese, Southern Alps, Taiwan | 0.007 to 0.022 | 0.11 to 0.21 | 0.10 to 0.20 | 56 to 152 m | 0.05 to 0.12 | 0.11 to 0.32 | 0.52 to 0.56 | 0.94 to 1.06 | 1.00 to 1.19 |
+
+(At this window size, about 250 km, the Bernese, Southern Alps and Taiwan windows are half lowland or sea, so
+their medians are low; Annapurna is the all-mountain comparison.)
+
+Found on the way: from a smooth start, the network drains in parallel lines along the lattice axes and
+diagonals. A 40 m hashed roughness on the starting surface makes it branch (axis bias 1.04 to 1.12).
+
+Cost: 360 to 380 ms a window (fast profile, one thread). Open: the eroded centre-cell means run 0.9 to 2.6 times
+the level-0 elevation (edges held at the smooth level-0 surface); step 2's mean correction has to absorb that
+or the solve has to be scaled to the parent. Fold structure is weak in the image: ridges follow drainage more
+than the push.

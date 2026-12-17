@@ -13,6 +13,8 @@ Each region is a 4x4 block of tiles (1024 x 1024 pixels, about 30 to 35 km) writ
 spacing = 156543.03 cos(lat) / 2^z, the same in x and y). Uses only the standard library.
 
 Usage: scripts/dem_fetch.py            (skips regions already cached)
+       scripts/dem_fetch.py coarse     zoom 7, 2x2 tiles (512 px, about 0.85 to 1.2 km, 450 to 600 km)
+                                       to <name>_z7, for the 1.2 km level the erosion solver makes (0026)
 """
 import json
 import math
@@ -90,7 +92,7 @@ def decode_png_rgb(data):
     return w, h, out
 
 
-def fetch(name, lat, lon, cache):
+def fetch(name, lat, lon, cache, Z=Z, N=N):
     x, y = tile_xy(lat, lon, Z)
     x0, y0 = int(x) - N // 2, int(y) - N // 2
     size = 256 * N
@@ -120,12 +122,15 @@ def main():
     root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
     cache = os.path.join(root, ".dem-cache")
     os.makedirs(cache, exist_ok=True)
+    coarse = sys.argv[1:] == ["coarse"]
     for name, (kind, lat, lon, note) in REGIONS.items():
+        if coarse:
+            name += "_z7"
         meta_path = os.path.join(cache, name + ".json")
         if os.path.exists(meta_path):
             continue
         print("fetching", name, file=sys.stderr)
-        meta = fetch(name, lat, lon, cache)
+        meta = fetch(name, lat, lon, cache, 7, 2) if coarse else fetch(name, lat, lon, cache)
         meta.update({"name": name, "kind": kind, "note": note})
         with open(meta_path, "w") as f:
             json.dump(meta, f, indent=1)

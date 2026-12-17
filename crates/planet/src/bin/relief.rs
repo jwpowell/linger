@@ -7,6 +7,10 @@
 //! relief hollows SEED CELL OUT.ppm | relief hollows real NAME OUT.ppm   hillshade, hollows in orange
 //! relief chan [seed]      Hack's exponent of the carried drainage network (decision 0025)
 //! relief proto [seed ks θ smax g σ]   step 3 design A prototype, young ranges (PROTO_IMG=out.pgm)
+//! relief erode [seed [cell]]  0026 step 1: uplift against river erosion on a level-6 window, beside
+//!                         the cascade's window and real ranges resampled to the same spacing
+//!                         (scripts/dem_fetch.py coarse); ERODE_IMG=out.ppm writes hillshades with
+//!                         hollows; ERODE="k m u_per_m fold smax dt steps" overrides the parameters
 use linger_planet::cube;
 use linger_planet::relief::{self, Stats};
 use linger_planet::{Global, cascade, river};
@@ -29,6 +33,7 @@ fn dem() {
         .filter_map(|e| e.ok())
         .map(|e| e.path())
         .filter(|p| p.extension().is_some_and(|x| x == "json"))
+        .filter(|p| !p.to_string_lossy().ends_with("_z7.json"))
         .collect();
     names.sort();
     for p in names {
@@ -591,6 +596,139 @@ fn hollows_cmd(args: &[String]) {
     println!("seed {seed} cell {c} {side} px, {dx:.1} m: {share:.3} in hollows");
 }
 
+/// A real DEM resampled (bilinear) to `side` x `side` cells of spacing `dx` around its centre.
+fn real_at(name: &str, side: usize, dx: f64) -> Option<Vec<f64>> {
+    let p = std::path::Path::new(".dem-cache").join(name);
+    let meta: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(p.with_extension("json")).ok()?).ok()?;
+    let size = meta["size"].as_u64()? as usize;
+    let sp = meta["spacing_m"].as_f64()?;
+    let bytes = std::fs::read(p.with_extension("f32")).ok()?;
+    let h: Vec<f64> = bytes.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f64).collect();
+    let half = size as f64 / 2.0;
+    let mut out = Vec::with_capacity(side * side);
+    for j in 0..side {
+        for i in 0..side {
+            let x = half + (i as f64 + 0.5 - side as f64 / 2.0) * dx / sp - 0.5;
+            let y = half + (j as f64 + 0.5 - side as f64 / 2.0) * dx / sp - 0.5;
+            if x < 0.0 || y < 0.0 || x >= (size - 1) as f64 || y >= (size - 1) as f64 {
+                return None;
+            }
+            let (ix, iy) = (x as usize, y as usize);
+            let (tx, ty) = (x - ix as f64, y - iy as f64);
+            let e = |a: usize, b: usize| h[b * size + a];
+            let top = e(ix, iy) + (e(ix + 1, iy) - e(ix, iy)) * tx;
+            let bot = e(ix, iy + 1) + (e(ix + 1, iy + 1) - e(ix, iy + 1)) * tx;
+            out.push(top + (bot - top) * ty);
+        }
+    }
+    Some(out)
+}
+
+/// Hillshade with hollows in orange, as RGB rows, each cell drawn `up` x `up` pixels.
+fn shade_rgb(h: &[f64], side: usize, dx: f64, up: usize) -> Vec<[u8; 3]> {
+    let hol = relief::hollows(h, side, side, 2.0);
+    let mut out = vec![[0u8; 3]; side * up * side * up];
+    for j in 0..side {
+        for i in 0..side {
+            let e = |a: usize, b: usize| h[b.clamp(0, side - 1) * side + a.clamp(0, side - 1)];
+            let gx = (e(i + 1, j) - e(i.saturating_sub(1), j)) / (2.0 * dx);
+            let gy = (e(i, j + 1) - e(i, j.saturating_sub(1))) / (2.0 * dx);
+            let l = [-0.5, -0.5, std::f64::consts::FRAC_1_SQRT_2];
+            let v = (-gx * l[0] - gy * l[1] + l[2]) / (gx * gx + gy * gy + 1.0).sqrt();
+            let g = v.clamp(0.0, 1.0) * 235.0 + 20.0;
+            let px = if h[j * side + i] < 0.0 {
+                [40.0, 60.0, 90.0]
+            } else if hol[j * side + i] {
+                [0.45 * g + 0.55 * 244.0, 0.45 * g + 0.55 * 114.0, 0.45 * g + 0.55 * 48.0]
+            } else {
+                [g, g, g]
+            };
+            for y in 0..up {
+                for x in 0..up {
+                    out[(j * up + y) * side * up + i * up + x] = px.map(|c| c as u8);
+                }
+            }
+        }
+    }
+    out
+}
+
+fn erode_cmd(args: &[String]) {
+    use linger_planet::erode;
+    let seed: u64 = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(1);
+    let mut pr = erode::Params::default();
+    if let Ok(v) = std::env::var("ERODE") {
+        let f: Vec<f64> = v.split_whitespace().map(|x| x.parse().unwrap()).collect();
+        pr = erode::Params { k: f[0], m: f[1], u_per_m: f[2], fold: f[3], smax: f[4], dt: f[5], steps: f[6] as u32 };
+    }
+    eprintln!("{pr:?}");
+    let g = Global::generate(seed);
+    let cells: Vec<usize> = match args.get(3).and_then(|s| s.parse().ok()) {
+        Some(c) => vec![c],
+        None => places(&g).into_iter().filter(|(k, _)| *k == "young_range").map(|(_, c)| c).collect(),
+    };
+    let side = erode::SIDE;
+    header();
+    let mut panels: Vec<Vec<[u8; 3]>> = Vec::new();
+    let mut dx0 = 0.0;
+    for (n, &c) in cells.iter().enumerate() {
+        let t = std::time::Instant::now();
+        let w = erode::solve(&g, c, &pr);
+        let ms = t.elapsed().as_secs_f64() * 1e3;
+        dx0 = w.dx;
+        let before = cascade::window(&g, w.face, erode::LEVEL, w.i0, w.j0, side, side);
+        row("young_range", &format!("cascade {seed} cell {c}"), &relief::measure(&before.elev, side, side, w.dx, w.dx));
+        row("young_range", &format!("eroded {seed} cell {c}"), &relief::measure(&w.elev, side, side, w.dx, w.dx));
+        let umax = w.uplift.iter().cloned().fold(0.0, f64::max);
+        let hmax = w.elev.iter().cloned().fold(f64::MIN, f64::max);
+        let mean = |v: &[f64]| {
+            let k: Vec<f64> = (0..side * side)
+                .filter(|k| (64..128).contains(&(k % side)) && (64..128).contains(&(k / side)))
+                .map(|k| v[k])
+                .collect();
+            k.iter().sum::<f64>() / k.len() as f64
+        };
+        eprintln!(
+            "  {ms:.0} ms, dx {:.0} m, uplift max {:.2} mm/yr, highest {hmax:.0} m, centre cell mean {:.0} m (level 0: {:.0} m)",
+            w.dx,
+            umax * 1e3,
+            mean(&w.elev),
+            g.elevation[c]
+        );
+        if n == 0 {
+            panels.push(shade_rgb(&before.elev, side, w.dx, 2));
+            panels.push(shade_rgb(&w.elev, side, w.dx, 2));
+        }
+    }
+    let refs = ["bernese_alps", "annapurna", "southern_alps", "taiwan"];
+    for name in refs {
+        if let Some(h) = real_at(&format!("{name}_z7"), side, dx0) {
+            row("young_range", &format!("real {name}"), &relief::measure(&h, side, side, dx0, dx0));
+            if name == "annapurna" {
+                panels.push(shade_rgb(&h, side, dx0, 2));
+            }
+        }
+    }
+    if let Ok(path) = std::env::var("ERODE_IMG") {
+        let (pw, gap) = (side * 2, 8);
+        let width = panels.len() * pw + (panels.len() - 1) * gap;
+        let mut out = format!("P6 {width} {pw} 255\n").into_bytes();
+        for y in 0..pw {
+            for (k, p) in panels.iter().enumerate() {
+                if k > 0 {
+                    out.extend(std::iter::repeat_n(255u8, gap * 3));
+                }
+                for x in 0..pw {
+                    out.extend(p[y * pw + x]);
+                }
+            }
+        }
+        std::fs::write(&path, out).unwrap();
+        eprintln!("wrote {path}: cascade today, eroded, real Annapurna (same spacing; hollows orange)");
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     match args.get(1).map(|s| s.as_str()) {
@@ -613,6 +751,7 @@ fn main() {
             proto(args.get(2).and_then(|s| s.parse().ok()).unwrap_or(1), pr, img.as_deref())
         }
         Some("hollows") => hollows_cmd(&args),
+        Some("erode") => erode_cmd(&args),
         Some("gen") => generated(args.get(2).and_then(|s| s.parse().ok()).unwrap_or(1)),
         _ => eprintln!("usage: relief dem | relief gen [seed]"),
     }

@@ -9,6 +9,7 @@ pub mod cascade;
 pub mod channel;
 pub mod cube;
 pub mod det;
+pub mod erode;
 pub mod global;
 pub mod micro;
 pub mod relief;
