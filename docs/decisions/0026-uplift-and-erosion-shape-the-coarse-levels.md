@@ -142,3 +142,38 @@ not the average. The minimum of surfaces that each drain also drains: a cell's l
 neighbour. Two points need care: where a window's weight ends, and keeping the 2x2 parent means exact (the
 cascade's correction already does this per level). Also seen: a straight lineament where level-0 uplift steps
 between cells; uplift needs the same smooth refinement as elevation before it drives the solve.
+
+## Step 2, second design tried: cut-only stage B combined by minimum (2026-12-17)
+
+Built in `erode.rs` (`solve_at(.., cut, ..)`, `combine_min`) and `relief erode` (env `ERODE_KA`, `ERODE_SHOW`).
+Uplift and rain now come from level 0 as a cubic B-spline (`smooth0`), not bilinear. Seed 1, the four young-range
+cells, at 1.3 to 1.5 km:
+
+| try | s50 | fr90 | hollows >2 m | θ | axis | seam | picture |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| one window (reference) | 0.039 to 0.197 | 0.058 to 0.291 | 0.000 | 0.43 to 0.45 | 1.07 to 1.09 | 1.00 to 1.04 | clean |
+| B with no uplift, min | 0.004 (20415) | 0.063 | 0.000 | 1.17 | 2.68 | 0.27 | planed flat |
+| B capped at A, min | equals A | | | | | | B cannot cut: A is valley floors |
+| A with K x 0.1, B capped, min | 0.038 to 0.157 | 0.079 to 0.271 | 0.000 to 0.018 | 0.25 to 0.29 | 0.93 to 1.45 | 0.87 to 0.99 | staircase on the level-3 lattice |
+| same, cap a B-spline of A | 0.038 to 0.135 | 0.069 to 0.241 | 0.000 to 0.008 | 0.23 to 0.27 | 0.96 to 1.46 | 0.88 to 1.00 | staircase unchanged |
+| same, cuts tapered to the window edge | 0.045 to 0.142 | 0.089 to 0.241 | 0.000 to 0.013 | 0.26 to 0.32 | 1.04 to 1.31 | 0.99 to 1.00 | fainter grid of lines |
+| same, B edges free except outlets | 0.046 to 0.145 | 0.089 to 0.242 | 0.001 to 0.013 | 0.28 to 0.33 | 1.02 to 1.32 | 0.99 to 1.00 | unchanged |
+| real Annapurna | 0.148 | 0.318 | 0.061 | 0.26 | 1.04 | 1.04 | |
+
+The statistics are now close to real ones and the hollows are gone, but two things are wrong, and neither is a
+matter of tuning:
+
+1. **Windows that solve drainage on their own leave their lattice in the picture.** The lines are already in
+   stage B's own windows before any combining (`ERODE_SHOW=own`): each window's valleys depend on where its
+   boundary is, and drainage carries that across the whole window. Averaging windows dams valleys, the minimum
+   keeps cliffs, a tapered maximum leaves creases. A different combine cannot fix it, and neither did free edges.
+2. **The coarse solve cannot carry the level-0 mean.** A stream-power surface on 10 km cells is the valley
+   floors (every cell has at least 100 km² of drainage), so stage B has nothing to cut until stage A's K is cut
+   tenfold, and then the eroded means stand 1.0 to 12.5 km above level 0. Taking that out with a smooth
+   correction (what the cascade's mean correction would do) brings hollows back: centre cell 0.000 to 0.007 raw,
+   0.003 to 0.039 corrected.
+
+Both point the same way: the coarse levels need one solve that agrees with itself everywhere and that defines
+level 0, instead of windows reconciled with an independently made level 0. Costs measured so far: about 68 ns a
+cell-step on one thread, so a global solve at level 2 (1.6 M cells, 20 km) is about 13 s at 120 steps and 4 s
+at 40; level 3 is four times that. Not yet decided; see STATUS.

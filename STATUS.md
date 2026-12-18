@@ -11,8 +11,11 @@ ones (50 to 70% slopes where ranges are young), and slope and drainage statistic
   (real Annapurna at the same spacing 0.15), Hack 0.57 to 0.60. `relief erode SEED [CELL]`.
 - Step 2 tried: a window per cell is 28 s a tile, so two stages (10 km, then 1.2 km, 1 to 3 ms a window); blending
   overlapping windows dams valleys (hollows over 100 m: 4.2%, real 1.4%). Report docs/reports/2026-12-17-0812-erosion.html (ca55e2a1).
-- Next: stage B carves only down from stage A, windows combine by minimum (0026 "Step 2 tried"); then into the
-  cascade, then the map.
+- Second design tried 2026-12-17 (0026 "Step 2, second design"): statistics near real (slope median 0.05 to
+  0.15, hollows 0.000 to 0.013, θ 0.28 to 0.33, seams 0.99) but windows leave their 10 km lattice as lines in the
+  picture, and the coarse solve sits 1 to 12 km above level 0. Stopped after three tries at the lines.
+- Next: one coarse erosion solve over the whole planet that defines level 0 (instead of windows matched to it);
+  first measure its cost at level 2 against "regenerating takes under 5 s" (estimate 4 s at 40 steps).
 
 ## Before the replan (history)
 

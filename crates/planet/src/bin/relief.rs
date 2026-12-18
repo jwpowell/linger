@@ -710,6 +710,58 @@ fn erode_cmd(args: &[String]) {
             deep(&two, 50.0),
             deep(&two, 100.0)
         );
+        // The mean correction's likely effect: per level-0 cell, the eroded mean less level 0,
+        // spread as a cubic B-spline over the cell centres and taken off; central cell measured.
+        {
+            let cell = cube::cell_at(0, c);
+            let (ci, cj) = (cell.i as i64, cell.j as i64);
+            let mut off = [[0.0; 3]; 3];
+            for (b, row_) in off.iter_mut().enumerate() {
+                for (a, o) in row_.iter_mut().enumerate() {
+                    let mut m = 0.0;
+                    for j in 0..64 {
+                        for i in 0..64 {
+                            m += two[(b * 64 + j) * side + a * 64 + i];
+                        }
+                    }
+                    let k = cube::index(cube::wrap(cell.face, 0, ci - 1 + a as i64, cj - 1 + b as i64));
+                    *o = m / 4096.0 - g.elevation[k];
+                }
+            }
+            let o = |a: i64, b: i64| off[b.clamp(0, 2) as usize][a.clamp(0, 2) as usize];
+            let bs = |t: f64| {
+                let s = 1.0 - t;
+                [
+                    s * s * s / 6.0,
+                    (3.0 * t * t * t - 6.0 * t * t + 4.0) / 6.0,
+                    (-3.0 * t * t * t + 3.0 * t * t + 3.0 * t + 1.0) / 6.0,
+                    t * t * t / 6.0,
+                ]
+            };
+            let mut cen = Vec::with_capacity(64 * 64);
+            for j in 64..128 {
+                for i in 64..128 {
+                    let (x, y) = ((i as f64 + 0.5) / 64.0 - 0.5, (j as f64 + 0.5) / 64.0 - 0.5);
+                    let (qx, qy) = (x.floor(), y.floor());
+                    let (wx, wy) = (bs(x - qx), bs(y - qy));
+                    let mut v = 0.0;
+                    for (dj, wj) in wy.iter().enumerate() {
+                        for (di, wi) in wx.iter().enumerate() {
+                            v += wi * wj * o(qx as i64 + di as i64 - 1, qy as i64 + dj as i64 - 1);
+                        }
+                    }
+                    cen.push(two[j * side + i] - v);
+                }
+            }
+            let raw: Vec<f64> = (0..4096).map(|q| two[(64 + q / 64) * side + 64 + q % 64]).collect();
+            let hol = |h: &[f64]| relief::hollows(h, 64, 64, 2.0).iter().filter(|&&b| b).count() as f64 / 4096.0;
+            eprintln!(
+                "  offsets (eroded mean - level 0) {:.0?}; centre hollows raw {:.3}, corrected {:.3}",
+                off,
+                hol(&raw),
+                hol(&cen)
+            );
+        }
         if n == 0 {
             panels.push(shade_rgb(&two, side, w.dx, 2));
             panels.push(shade_rgb(&before.elev, side, w.dx, 2));
@@ -778,36 +830,78 @@ fn erode2(g: &Global, c: usize, pr: &linger_planet::erode::Params, steps_b: u32)
         top + (bot - top) * ty
     };
     let (a0i, a0j, aw) = ((ci - 1) * 8 - 5, (cj - 1) * 8 - 5, 34usize);
+    let ka: f64 = std::env::var("ERODE_KA").ok().and_then(|v| v.parse().ok()).unwrap_or(1.0);
+    let pra = linger_planet::erode::Params { k: pr.k * ka, ..*pr };
+    let pr_a = &pra;
     let a = erode::blend(3, a0i, a0j, aw, aw, &mut |qi, qj| {
         a_cache
             .entry((qi, qj))
-            .or_insert_with(|| Rc::new(erode::solve_at(g, pr, face, 0, qi, qj, 3, pr.steps, &elev0)))
+            .or_insert_with(|| Rc::new(erode::solve_at(g, pr_a, face, 0, qi, qj, 3, pr.steps, false, &elev0)))
             .clone()
     });
     let ta = t.elapsed().as_secs_f64();
     // Stage B: level-3 windows at level 6, starting from stage A interpolated.
     let a_at = |i: i64, j: i64| a[(j - a0j) as usize * aw + (i - a0i) as usize];
+    // Cubic B-spline of stage A: the cap stage B cuts into, smooth so ridges left at it show
+    // no facets along the level-3 lattice.
     let init_b = |_f: u8, i: i64, j: i64| -> f64 {
         let (x, y) = ((i as f64 + 0.5) / 8.0 - 0.5, (j as f64 + 0.5) / 8.0 - 0.5);
         let (qx, qy) = (x.floor() as i64, y.floor() as i64);
         let (tx, ty) = (x - qx as f64, y - qy as f64);
-        let top = a_at(qx, qy) + (a_at(qx + 1, qy) - a_at(qx, qy)) * tx;
-        let bot = a_at(qx, qy + 1) + (a_at(qx + 1, qy + 1) - a_at(qx, qy + 1)) * tx;
-        top + (bot - top) * ty
+        let b = |t: f64| {
+            let s = 1.0 - t;
+            [
+                s * s * s / 6.0,
+                (3.0 * t * t * t - 6.0 * t * t + 4.0) / 6.0,
+                (-3.0 * t * t * t + 3.0 * t * t + 3.0 * t + 1.0) / 6.0,
+                t * t * t / 6.0,
+            ]
+        };
+        let (wx, wy) = (b(tx), b(ty));
+        let mut v = 0.0;
+        for (dj, wj) in wy.iter().enumerate() {
+            for (di, wi) in wx.iter().enumerate() {
+                v += wi * wj * a_at(qx + di as i64 - 1, qy + dj as i64 - 1);
+            }
+        }
+        v
     };
     let mut b_cache: HashMap<(i64, i64), Rc<Window>> = HashMap::new();
     let side = erode::SIDE;
     // Blended over the region and one level-3 cell around it, then filled per level-3 cell over
     // its 3x3 neighbourhood, keeping the centre.
     let (r0i, r0j, rw) = ((ci - 1) * 64 - 8, (cj - 1) * 64 - 8, side + 16);
-    let bl = erode::blend(3, r0i, r0j, rw, rw, &mut |qi, qj| {
+    let use_min = std::env::var("ERODE_BLEND").is_err();
+    // Stage A alone, at level 6, for comparison.
+    let a6: Vec<f64> = (0..side * side)
+        .map(|q| init_b(face, (ci - 1) * 64 + (q % side) as i64, (cj - 1) * 64 + (q / side) as i64))
+        .collect();
+    let mut get = |qi: i64, qj: i64| {
         b_cache
             .entry((qi, qj))
-            .or_insert_with(|| Rc::new(erode::solve_at(g, pr, face, 3, qi, qj, 3, steps_b, &init_b)))
+            .or_insert_with(|| Rc::new(erode::solve_at(g, pr, face, 3, qi, qj, 3, steps_b, use_min, &init_b)))
             .clone()
-    });
+    };
+    let own: Vec<f64> = (0..side * side)
+        .map(|q| {
+            let (i, j) = ((ci - 1) * 64 + (q % side) as i64, (cj - 1) * 64 + (q / side) as i64);
+            let w = get(i.div_euclid(8), j.div_euclid(8));
+            w.elev[(j - w.j0) as usize * 24 + (i - w.i0) as usize]
+        })
+        .collect();
+    row("young_range", "B own window only", &relief::measure(&own, side, side, 1386.9, 1386.9));
+    row("young_range", "stage A at level 6", &relief::measure(&a6, side, side, 1386.9, 1386.9));
+    let bl = if use_min {
+        erode::combine_min(3, r0i, r0j, rw, rw, &mut get)
+    } else {
+        erode::blend(3, r0i, r0j, rw, rw, &mut get)
+    };
+    let deep = |h: &[f64], d: f64| {
+        relief::hollows(h, side, side, d).iter().filter(|&&b| b).count() as f64 / (side * side) as f64
+    };
+    eprintln!("  stage A alone at level 6: hollows >2 m {:.3}, >20 m {:.3}", deep(&a6, 2.0), deep(&a6, 20.0));
     let mut out = vec![0.0; side * side];
-    let fill_on = std::env::var("ERODE_NOFILL").is_err();
+    let fill_on = std::env::var("ERODE_FILL").is_ok();
     for pj in 0..side / 8 {
         for pi in 0..side / 8 {
             let mut win = vec![0.0; 24 * 24];
@@ -832,7 +926,11 @@ fn erode2(g: &Global, c: usize, pr: &linger_planet::erode::Params, steps_b: u32)
         b_cache.len(),
         tb * 1e3
     );
-    (out, ta, tb)
+    match std::env::var("ERODE_SHOW").as_deref() {
+        Ok("a") => (a6, ta, tb),
+        Ok("own") => (own, ta, tb),
+        _ => (out, ta, tb),
+    }
 }
 
 fn main() {

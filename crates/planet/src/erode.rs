@@ -77,6 +77,32 @@ fn corners(face: u8, x: f64, y: f64) -> [(usize, f64); 4] {
     [(k(0, 0), (1.0 - tx) * (1.0 - ty)), (k(1, 0), tx * (1.0 - ty)), (k(0, 1), (1.0 - tx) * ty), (k(1, 1), tx * ty)]
 }
 
+/// A level-0 field at a point as a uniform cubic B-spline over the 4 x 4 nearest cell centres:
+/// smooth to the second derivative, so a field that drives erosion leaves no straight lineaments
+/// along level-0 cell rows, which bilinear weights do (0026 step 2). `x`, `y` as in `corners`.
+fn smooth0(face: u8, x: f64, y: f64, f: &dyn Fn(usize) -> f64) -> f64 {
+    let (fx, fy) = (x - 0.5, y - 0.5);
+    let (qx, qy) = (fx.floor(), fy.floor());
+    let b = |t: f64| {
+        let s = 1.0 - t;
+        [
+            s * s * s / 6.0,
+            (3.0 * t * t * t - 6.0 * t * t + 4.0) / 6.0,
+            (-3.0 * t * t * t + 3.0 * t * t + 3.0 * t + 1.0) / 6.0,
+            t * t * t / 6.0,
+        ]
+    };
+    let (wx, wy) = (b(fx - qx), b(fy - qy));
+    let mut v = 0.0;
+    for (dj, wj) in wy.iter().enumerate() {
+        for (di, wi) in wx.iter().enumerate() {
+            let c = cube::index(cube::wrap(face, 0, qx as i64 + di as i64 - 1, qy as i64 + dj as i64 - 1));
+            v += wi * wj * f(c);
+        }
+    }
+    v
+}
+
 /// Direction of steepest uplift increase at a level-0 cell (a tangent vector, metres of uplift
 /// per radian), from its four neighbours: the push across a convergent boundary.
 fn uplift_gradient(g: &Global, c: usize) -> [f64; 3] {
@@ -95,13 +121,11 @@ fn uplift_gradient(g: &Global, c: usize) -> [f64; 3] {
 /// a hashed wavelength and phase; the trains are blended as phasors, so where neighbours disagree
 /// the ridges fade out instead of breaking (after the gullies in `cascade`). Depends only on the
 /// seed and `p`, so neighbouring windows agree.
-fn uplift_at(g: &Global, pr: &Params, cs: &[(usize, f64); 4], p: [f64; 3]) -> f64 {
+fn uplift_at(g: &Global, pr: &Params, cs: &[(usize, f64); 4], u0: f64, p: [f64; 3]) -> f64 {
     let seed = g.seed;
     let r = g.radius_m;
-    let mut u0 = 0.0;
     let (mut re, mut im, mut wsum) = (0.0, 0.0, 0.0);
     for &(c, w) in cs {
-        u0 += w * g.uplift[c].max(0.0);
         let grad = uplift_gradient(g, c);
         let gl = dot(grad, grad).sqrt();
         if gl <= 0.0 {
@@ -139,7 +163,7 @@ const D8: [(i64, i64); 8] = [(-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (1, -1)
 /// Solve the window around level-0 cell `c` at level 6, from the smooth level-0 surface.
 pub fn solve(g: &Global, c: usize, pr: &Params) -> Window {
     let cell = cube::cell_at(0, c);
-    solve_at(g, pr, cell.face, 0, cell.i as i64, cell.j as i64, LEVEL, pr.steps, &|face, i, j| {
+    solve_at(g, pr, cell.face, 0, cell.i as i64, cell.j as i64, LEVEL, pr.steps, false, &|face, i, j| {
         let s = (1i64 << LEVEL) as f64;
         corners(face, (i as f64 + 0.5) / s, (j as f64 + 0.5) / s).iter().map(|&(q, w)| w * g.elevation[q]).sum()
     })
@@ -148,7 +172,9 @@ pub fn solve(g: &Global, c: usize, pr: &Params) -> Window {
 /// Solve the window of parent cell (`pi`, `pj`) at `parent` level and its ring of neighbours, at
 /// level `parent + k` (3 * 2^k cells a side). `init(face, i, j)` gives the starting height of a
 /// cell at the solve level (face-frame lattice coordinates); the window's edge and the sea stay
-/// at it.
+/// at it. With `cut` the surface never rises above its start: uplift holds the range up against
+/// the finer rivers, which only cut (stage B of 0026 step 2), so overlapping windows can be
+/// combined by `combine_min`.
 #[allow(clippy::too_many_arguments)]
 pub fn solve_at(
     g: &Global,
@@ -159,6 +185,7 @@ pub fn solve_at(
     pj: i64,
     k: u8,
     steps: u32,
+    cut: bool,
     init: &dyn Fn(u8, i64, i64) -> f64,
 ) -> Window {
     let level = parent + k;
@@ -181,17 +208,41 @@ pub fn solve_at(
             let cs = corners(face, (i as f64 + 0.5) / l0, (j as f64 + 0.5) / l0);
             let q = jj * side + ii;
             base[q] = init(face, i, j);
-            rain[q] = cs.iter().map(|&(c, w)| w * g.precipitation[c]).sum::<f64>() / 1000.0;
-            uplift[q] = uplift_at(g, pr, &cs, dir(i, j));
+            let (x, y) = ((i as f64 + 0.5) / l0, (j as f64 + 0.5) / l0);
+            rain[q] = smooth0(face, x, y, &|c| g.precipitation[c]) / 1000.0;
+            let u0 = smooth0(face, x, y, &|c| g.uplift[c].max(0.0));
+            uplift[q] = uplift_at(g, pr, &cs, u0, dir(i, j));
         }
     }
-    // Fixed cells: the window's edge and the sea.
-    let fixed: Vec<bool> = (0..n)
-        .map(|q| {
-            let (i, j) = (q % side, q / side);
-            i == 0 || j == 0 || i == side - 1 || j == side - 1 || base[q] < 0.0
-        })
+    // Fixed cells: the sea, and outlets on the window's edge. A window that builds (stage A)
+    // drains out of its whole edge. A cut-only window (stage B) drains only where the start's
+    // valleys leave it, the edge cells lower than both neighbours along the edge ring (and the
+    // lowest edge cell, so there is always one); its other edge cells are cut like any other,
+    // so a window's own edge does not shape its valleys (0026 point 4).
+    let ring: Vec<usize> = (0..side - 1)
+        .chain((0..side - 1).map(|t| (t * side) + side - 1))
+        .chain((0..side - 1).map(|t| (side - 1) * side + side - 1 - t))
+        .chain((0..side - 1).map(|t| (side - 1 - t) * side))
         .collect();
+    let mut fixed: Vec<bool> = base.iter().map(|&b| b < 0.0).collect();
+    if cut {
+        let rl = ring.len();
+        let low = |a: usize, b: usize| (base[a], a) < (base[b], b);
+        let mut lowest = ring[0];
+        for (t, &q) in ring.iter().enumerate() {
+            if low(q, lowest) {
+                lowest = q;
+            }
+            if low(q, ring[(t + 1) % rl]) && low(q, ring[(t + rl - 1) % rl]) {
+                fixed[q] = true;
+            }
+        }
+        fixed[lowest] = true;
+    } else {
+        for &q in &ring {
+            fixed[q] = true;
+        }
+    }
     let mut h: Vec<f64> = (0..n)
         .map(|q| {
             let (i, j) = (i0 + (q % side) as i64, j0 + (q / side) as i64);
@@ -200,7 +251,8 @@ pub fn solve_at(
             if fixed[q] { base[q] } else { base[q] + JITTER_M * r }
         })
         .collect();
-    let area = run(&mut h, side, dx, cell_area, &fixed, &uplift, &rain, pr, steps);
+    let cap = if cut { Some(&base[..]) } else { None };
+    let area = run(&mut h, side, dx, cell_area, &fixed, &uplift, &rain, cap, pr, steps);
     Window { face, i0, j0, dx, elev: h, base, uplift, area }
 }
 
@@ -215,6 +267,7 @@ fn run(
     fixed: &[bool],
     uplift: &[f64],
     rain: &[f64],
+    cap: Option<&[f64]>,
     pr: &Params,
     steps: u32,
 ) -> Vec<f64> {
@@ -264,7 +317,11 @@ fn run(
             let (ci, cj) = ((c % side) as i64, (c / side) as i64);
             let mut best = (0.0, usize::MAX, 0usize);
             for (d, &(di, dj)) in D8.iter().enumerate() {
-                let k = (cj + dj) as usize * side + (ci + di) as usize;
+                let (ni, nj) = (ci + di, cj + dj);
+                if ni < 0 || nj < 0 || ni >= side as i64 || nj >= side as i64 {
+                    continue;
+                }
+                let k = nj as usize * side + ni as usize;
                 let s = (h[c] - h[k]) / lens[d];
                 if s > best.0 {
                     best = (s, k, d);
@@ -293,6 +350,9 @@ fn run(
             let f = pr.k * pr.dt * area[c].powf(pr.m) / l;
             let hu = h[c] + uplift[c] * pr.dt;
             h[c] = ((hu + f * h[r]) / (1.0 + f)).min(h[r] + pr.smax * l);
+            if let Some(cap) = cap {
+                h[c] = h[c].min(cap[c]);
+            }
         }
     }
     area
@@ -373,6 +433,53 @@ pub fn blend(
                 }
             }
             out.push(v);
+        }
+    }
+    out
+}
+
+/// Share of a cut-only window's cut kept at a point `d` parent cells from the window's centre
+/// along one axis: all of it over its own parent cell, none at its edge (held at the start), a
+/// smoothstep between.
+fn taper(d: f64) -> f64 {
+    let t = ((1.5 - d.abs()) / 1.0).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// The cut-only windows of `parent`-level cells, `k` levels finer, combined over
+/// [i0, i0+w) x [j0, j0+h) at the solve level: each cell is its start less the deepest of the
+/// nine windows' cuts there, each cut tapered to nothing toward its window's edge (0026 step 2).
+/// Without the taper a window's valley would end in a cliff one cell inside its edge, which a
+/// plain minimum keeps until the window stops covering the cell: a step along the lattice. Where
+/// windows agree on a valley the deepest cut follows it through; averaging them instead would dam
+/// it wherever one window has a ridge.
+pub fn combine_min(
+    k: u8,
+    i0: i64,
+    j0: i64,
+    w: usize,
+    h: usize,
+    get: &mut dyn FnMut(i64, i64) -> std::rc::Rc<Window>,
+) -> Vec<f64> {
+    let per = 1i64 << k;
+    let side = 3 * per as usize;
+    let mut out = Vec::with_capacity(w * h);
+    for j in j0..j0 + h as i64 {
+        for i in i0..i0 + w as i64 {
+            let (x, y) = ((i as f64 + 0.5) / per as f64, (j as f64 + 0.5) / per as f64);
+            let (pi, pj) = (i.div_euclid(per), j.div_euclid(per));
+            let (mut start, mut cut) = (0.0, 0.0f64);
+            for qj in pj - 1..=pj + 1 {
+                let ty = taper(y - (qj as f64 + 0.5));
+                for qi in pi - 1..=pi + 1 {
+                    let win = get(qi, qj);
+                    let q = (j - win.j0) as usize * side + (i - win.i0) as usize;
+                    start = win.base[q];
+                    let tx = taper(x - (qi as f64 + 0.5));
+                    cut = cut.max(tx * ty * (win.base[q] - win.elev[q]));
+                }
+            }
+            out.push(start - cut);
         }
     }
     out
