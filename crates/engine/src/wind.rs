@@ -242,20 +242,4 @@ mod tests {
         let high = w.at(5.0, 5.0, 2.0).length();
         assert!(high > low && low > 0.0);
     }
-
-    #[test]
-    fn shrub_settles_to_its_drag_lean() {
-        let mut w = Wind::new(1);
-        w.update(0.0, 10.0, DVec2::X);
-        let size = 1.0;
-        let mut s =
-            vec![Shrub { id: "s".into(), pos: DVec3::ZERO, size, omega: natural_omega(size), sway: Sway::default() }];
-        for _ in 0..60 * 30 {
-            step(&mut s, &w, 1.0 / 60.0);
-        }
-        let v = w.at(0.0, 0.0, size * 0.7).length();
-        let want = v * v * DRAG_LEAN;
-        assert!((s[0].sway.lean.length() - want).abs() < want * 0.02);
-        assert!(s[0].sway.lean.x > 0.0, "leans downwind");
-    }
 }

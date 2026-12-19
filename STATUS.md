@@ -4,15 +4,20 @@ Updated 2026-12-19.
 
 ## Now
 
-Updated 2026-12-19 after a project review with Jeremy (decision 0028, `docs/Linger.md` changed, 58457b7c#q1 answered).
-- M1 (map), branch `claude/relief` (unmerged, worktree `.claude/worktrees/relief`). Work from there.
-- Line in progress: "It closes with a playtest of the map as it is." Every other M1 line is met on this branch.
-- The mountains line left M1: rungs in M2.5 (after M2), statistics in M3; the promise rule is a tolerance. The
-  relief prototypes (`erode.rs`, `valley.rs`, `relief` tools) stay outside the cascade, untouched until M2.5.
-- Next: check the map against M1's "Success looks like" in a windowed run with real input; make the playtest
-  start in the map (`scripts/playtest.sh` runs `linger` with no arguments, the walking game; the map is `--map`);
-  tag `playtest-8`; on Jeremy's OK verify and merge to main; then M2's five-line plan. Steps in `WORKLIST.md`.
-- Not playable yet: the newest tag, `playtest-7`, is the walking build from before the replan.
+Updated 2026-12-19, end of session 3.
+- M1 (map) is done: Jeremy played `playtest-8` on 2026-12-19 ("i like it") and OK'd the merge. Evidence in the
+  M1 row below. Faults seen and left for M2.5: inland land below sea level drawn as blocky patches of sea (seed 7,
+  22.7 N 6.1 W); biome edges along straight latitude lines; ranges are soft hills (decision 0028).
+- Now: M2 (descent), on a new branch `claude/descent` from main. First line: "During a scripted descent from orbit
+  to eye height, no drawn tile is more than one pixel away from its finest version".
+- Next: open M2 with its five-line plan (proposal: 1. start in orbit over the map's planet, a clay sphere from
+  the map's tiles, sun and sky; 2. tiles chosen by size on screen, parent until child, the pixel test on a
+  scripted descent; 3. flight no faster than altitude per second, 60 fps, fix the failing budget suite on the way;
+  4. heightfield to 1 m handing over to the near field, land and walk; 5. map-terrain match check, playtest-9).
+- Open for M2's frame line (verify at the merge, 2026-12-19): budget fails on main and branch alike (30 to 50 fps,
+  GPU p99 up to 24 ms). Dusk shimmer p95 0.0205 and 0.0235 against 0.02 (main 0.0185): the walking site moved with
+  the generator (90bf30e), so the views see other ground ("across the wash" ΔE 0.02, was 0.26); renderer
+  unchanged. Merged anyway on Jeremy's OK; the verify views need re-aiming at the new site.
 
 ## Before the replan (history)
 
@@ -171,6 +176,7 @@ Light, shadows, the eye, sound and the measurement tools are physics-checked and
 
 | ID | Milestone | State | Evidence |
 | --- | --- | --- | --- |
+| M1 | Map | done 2026-12-19 | Playtest `playtest-8`, Jeremy: "i like it". `scripts/map_check.sh release`: flight of 8,184 tiles, latency p95 28 ms, max 61 ms (line 100 ms), no frame with a hole, frame p99 12 ms; jumps sharp within 274 ms worst (line 1 s), top-of-map jumps 2.6 ms; regenerate 180 ms (line 5 s). Promise test (layers averaged up within a pixel of the parent), rivers traced planet to 10 m, determinism bit for bit in any tile order, tiles across face edges: unit tests in check.sh. |
 | T1 | Live link and change log | done 2026-12-12 | `scripts/check-live.sh` at 2560x1440 on the RX 9070 XT. Param, scene, light and time changes were on screen in 15 to 16 ms, and a shader file edit in 282 ms (B14: under 2 s). Replay matched 126 of 126 captured frames and 6 of 6 state checkpoints bit for bit, across a shader hot reload and a Luau script. |
 | T2 | Telemetry | done 2026-12-12 | Idle live-link cost was 0.015 ms p99 and 0.039 ms max per frame (B13: under 0.5 ms). A 120-frame full-resolution clip held 60 fps, with a 16.7 ms maximum frame interval and no frame over 50 ms (B1). Frames and clips work from the final, radiance, depth and normal buffers; light probes, pixel probes, CPU and GPU timings and state hashes also work. |
 | T3 | Hot shaders and compute on frames | done 2026-12-12 | `scripts/check-live.sh`: all four starter probes run live at 1440p and report (`probe.run name=shimmer|grain|delta_e|darkness`). Readings at dusk with a lamp: darkness audit clean (0 of 3.7 M pixels over bound); shimmer p95 0.33; grain rms 0.21 to 0.22 in all bands; ΔE mean 1.10, p95 3.6, luminance ratio 0.999 against a 128-frame reference. Motion vectors verified: with sky noise off, shimmer p95 stays at 0.0005 while turning and walking. Replay still matches 126/126 captures and 7/7 states, including a reference build. Thresholds and design in docs/decisions/0003. |

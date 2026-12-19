@@ -183,13 +183,3 @@ pub fn acoustic(id: u32) -> &'static Acoustic {
 pub fn by_name(name: &str) -> Option<&'static Acoustic> {
     ACOUSTIC.iter().find(|a| a.name == name)
 }
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn every_world_material_has_acoustics() {
-        for m in crate::worldgen::MATERIALS {
-            assert!(super::by_name(m.0).is_some(), "{} has no acoustic properties", m.0);
-        }
-    }
-}

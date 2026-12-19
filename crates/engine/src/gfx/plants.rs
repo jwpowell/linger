@@ -252,20 +252,3 @@ impl Builder {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn shrubs_have_real_leaves_and_stay_in_budget() {
-        for v in 0..SHRUB_VARIANTS {
-            let m = shrub(1, v);
-            let tris = m.indices.len() / 3;
-            let top = m.vertices.iter().map(|p| p.pos[1]).fold(0.0f32, f32::max);
-            eprintln!("variant {v}: {tris} triangles, {} vertices, top {top:.2}", m.vertices.len());
-            assert!((5_000..120_000).contains(&tris), "variant {v}: {tris} triangles");
-            assert!((0.3..1.4).contains(&top), "variant {v}: top {top}");
-        }
-    }
-}

@@ -23,8 +23,14 @@ use gpu::{HEADER, MapGpu, PixelStats, SLOTS, TABLE};
 use view::View;
 
 const EMPTY: u64 = u64::MAX;
+/// Mean level-0 cell edge (m): a quarter of the circumference over 128 cells.
+const CELL0_M: f64 = 78_200.0;
 /// Pixels beyond the window edge whose tiles are fetched ahead of a pan.
 const PREFETCH_MARGIN_PX: f64 = 256.0;
+/// Tiles of this level and coarser (510 of them) are built once per planet and never evicted, so a
+/// view from the top of the map is sharp wherever it jumps (M1: "jumps between places seen from
+/// high altitude show no visible delay"), and any other jump starts from cells 10 km wide.
+const PIN_LEVEL: u8 = 3;
 
 struct Queue {
     jobs: Vec<TileId>,
@@ -64,7 +70,7 @@ fn half(x: f64) -> u32 {
 }
 
 /// A tile as the GPU holds it, made on the worker that built it: heights relative to the tile's
-/// mean in f32, and the other layers packed two words a sample (as map.comp reads them).
+/// mean in f32, and the other layers packed three words a sample (as map.comp reads them).
 struct Packed {
     base: f32,
     rel: Vec<f32>,
@@ -72,25 +78,68 @@ struct Packed {
 }
 
 impl Packed {
-    fn new(grid: &Grid) -> Packed {
+    fn new(grid: &Grid, seed: u64) -> Packed {
         let n = (SIDE * SIDE) as usize;
         let base = (grid.elev.iter().sum::<f64>() / n as f64) as f32;
         let rel = grid.elev.iter().map(|&e| (e - base as f64) as f32).collect();
-        let mut layers = Vec::with_capacity(n * 2);
+        let mut layers = Vec::with_capacity(n * 3);
+        let cells = linger_planet::cube::cells_per_edge(grid.level) as i64;
         for k in 0..n {
             let t = linger_planet::global::temperature_at(grid.tsl[k], grid.elev[k]);
             let biome = linger_planet::global::biome_of(t, grid.rain[k], grid.elev[k]);
-            layers.push(half(grid.uplift[k]) | half(t) << 16);
-            // Rivers: the bit, the direction out, and a discharge class (doublings above the
-            // threshold) for the line's width.
-            let r = grid.river[k];
-            let river = if linger_planet::river::is_river(r) {
-                let q = (grid.flow[k] / linger_planet::river::RIVER_MIN_DISCHARGE).max(1.0).log2().min(15.0) as u32;
-                1 | (linger_planet::river::out_dir(r) as u32) << 1 | q << 3
+            // Temperature to 1/8 °C from -70 °C (10 bits), and the drainage class: how many
+            // cells' rain a cell carries (discharge over the rain on one cell of this level), in
+            // half-doublings (6 bits), for a channel's width at any zoom.
+            let tq = ((t + 70.0) * 8.0).round().clamp(0.0, 1023.0) as u32;
+            let d = grid.drain[k];
+            let dq = if linger_planet::river::drains(d) {
+                let cell_m = CELL0_M / (1u64 << grid.level) as f64;
+                let own = grid.rain[k].max(10.0) * 1e-3 * cell_m * cell_m;
+                (2.0 * (grid.q[k] / own).max(1.0).log2()).round().min(63.0) as u32
             } else {
                 0
             };
-            layers.push(half(grid.rain[k]) | (grid.plate[k] as u32 & 0x1f) << 16 | (biome as u32) << 21 | river << 25);
+            layers.push(half(grid.uplift[k]) | tq << 16 | dq << 26);
+            // Drainage: the bit and the direction out (a river cell drains the way it flows);
+            // rivers: the bit and a discharge class (doublings above the threshold, 3 bits).
+            let r = grid.river[k];
+            let rq = if linger_planet::river::is_river(r) {
+                1 | ((grid.flow[k] / linger_planet::river::RIVER_MIN_DISCHARGE).max(1.0).log2().min(7.0) as u32) << 1
+            } else {
+                0
+            };
+            let drain =
+                if linger_planet::river::drains(d) { 1 | (linger_planet::river::out_dir(d) as u32) << 1 } else { 0 };
+            layers.push(
+                half(grid.rain[k])
+                    | (grid.plate[k] as u32 & 0x1f) << 16
+                    | (biome as u32) << 21
+                    | drain << 25
+                    | rq << 28,
+            );
+            // Channel curves (decision 0025): the exit crossing and the main entry in the cell's
+            // own frame, and the entries (heads carry too little water to be drawn). Only for cells on the tile's face with
+            // their neighbours in the tile (the shader skips the rest).
+            let (i, j) = (grid.i0 + (k % grid.w) as i64, grid.j0 + (k / grid.w) as i64);
+            let inside = (0..cells).contains(&i) && (0..cells).contains(&j);
+            let edge = k % grid.w == 0 || k / grid.w == 0 || k % grid.w == grid.w - 1 || k / grid.w == grid.h - 1;
+            let ci = if inside && !edge { grid.cell_in(seed, i, j) } else { None };
+            let mut z = 0u32;
+            if let Some(c) = ci {
+                // Position along the edge in 63rds (6 bits), lean in 15ths from -1 (5 bits).
+                let s6 = |s: f64| (s * 63.0).round().clamp(0.0, 63.0) as u32;
+                let l5 = |l: f64| (l * 15.0 + 15.0).round().clamp(0.0, 31.0) as u32;
+                z = s6(c.exit.s) | l5(c.exit.lean) << 6;
+                if let Some((m, e)) = c.main {
+                    z |= s6(e.s) << 11 | l5(e.lean) << 17 | (m as u32) << 22 | 1 << 24;
+                }
+                for (d, e) in c.entries.iter().enumerate() {
+                    if e.is_some() {
+                        z |= 1 << (25 + d);
+                    }
+                }
+            }
+            layers.push(z);
         }
         Packed { base, rel, layers }
     }
@@ -106,10 +155,11 @@ pub enum Layer {
     Rainfall,
     Biomes,
     Rivers,
+    Channels,
 }
 
 impl Layer {
-    pub const ALL: [Layer; 7] = [
+    pub const ALL: [Layer; 8] = [
         Layer::Relief,
         Layer::Plates,
         Layer::Uplift,
@@ -117,6 +167,7 @@ impl Layer {
         Layer::Rainfall,
         Layer::Biomes,
         Layer::Rivers,
+        Layer::Channels,
     ];
 
     pub fn name(self) -> &'static str {
@@ -128,6 +179,7 @@ impl Layer {
             Layer::Rainfall => "rainfall",
             Layer::Biomes => "biomes",
             Layer::Rivers => "rivers",
+            Layer::Channels => "channels",
         }
     }
 
@@ -158,6 +210,24 @@ pub struct Tiles {
     build_ms: Vec<f64>,
     wanted_prev: HashSet<TileId>,
     prefetch: HashSet<TileId>,
+    /// Tiles of PIN_LEVEL and coarser not yet resident.
+    pins: Vec<TileId>,
+}
+
+/// Every tile of levels 1 to PIN_LEVEL, coarsest first (the roots are built with the planet).
+fn pins() -> Vec<TileId> {
+    let mut v = Vec::new();
+    for level in 1..=PIN_LEVEL {
+        let n = TileId::tiles_per_edge(level);
+        for face in 0..6u8 {
+            for y in 0..n {
+                for x in 0..n {
+                    v.push(TileId { face, level, x, y });
+                }
+            }
+        }
+    }
+    v
 }
 
 impl Tiles {
@@ -196,6 +266,7 @@ impl Tiles {
             build_ms: Vec::new(),
             wanted_prev: HashSet::new(),
             prefetch: HashSet::new(),
+            pins: pins(),
         };
         t.build_roots(g);
         t
@@ -205,7 +276,7 @@ impl Tiles {
         for f in 0..6u8 {
             let id = TileId::root(f);
             let grid = tile::build(&self.global, id);
-            self.upload(id, &Packed::new(&grid), g, 0);
+            self.upload(id, &Packed::new(&grid, self.global.seed), g, 0);
         }
     }
 
@@ -227,6 +298,7 @@ impl Tiles {
         self.arrived.clear();
         self.wanted_prev.clear();
         self.prefetch.clear();
+        self.pins = pins();
         self.build_roots(g);
     }
 
@@ -268,6 +340,13 @@ impl Tiles {
                 p = t.parent();
             }
         }
+        // After what the view draws, before what it may draw next: the pinned levels.
+        self.pins.retain(|id| !self.resident.contains_key(id));
+        for &id in &self.pins {
+            if !self.requested.contains_key(&id) && !q.taken.contains(&id) {
+                jobs.push(id);
+            }
+        }
         self.prefetch.clear();
         for &id in prefetch {
             if let Some(r) = self.resident.get_mut(&id) {
@@ -298,7 +377,7 @@ impl Tiles {
             let Some(t0) = self.requested.remove(&b.id) else {
                 // Prefetched, or no longer wanted: keep it (prefetched ones may evict older tiles,
                 // never ones drawn this frame), it is likely wanted soon.
-                if self.prefetch.contains(&b.id) || !self.free.is_empty() {
+                if b.id.level <= PIN_LEVEL || self.prefetch.contains(&b.id) || !self.free.is_empty() {
                     self.upload(b.id, &b.grid, g, frame.saturating_sub(1));
                 }
                 continue;
@@ -313,9 +392,12 @@ impl Tiles {
         let slot = match self.free.pop() {
             Some(s) => s,
             None => {
-                // Evict the least recently used tile that this frame does not draw; roots stay.
-                let Some((&victim, _)) =
-                    self.resident.iter().filter(|(t, r)| t.level > 0 && r.used < frame).min_by_key(|(_, r)| r.used)
+                // Evict the least recently used tile that this frame does not draw; pinned levels stay.
+                let Some((&victim, _)) = self
+                    .resident
+                    .iter()
+                    .filter(|(t, r)| t.level > PIN_LEVEL && r.used < frame)
+                    .min_by_key(|(_, r)| r.used)
                 else {
                     return false;
                 };
@@ -324,7 +406,7 @@ impl Tiles {
         };
         let n = (SIDE * SIDE) as usize;
         g.atlas.write(slot as usize * n * 4, &grid.rel);
-        g.layers.write(slot as usize * n * 8, &grid.layers);
+        g.layers.write(slot as usize * n * 12, &grid.layers);
         g.slots.write(slot as usize * 16, &[grid.base, view::cell_m(&self.global, id) as f32, 0.0, 0.0]);
         self.resident.insert(id, Resident { slot, used: frame });
         true
@@ -383,7 +465,7 @@ fn worker(shared: &(Mutex<Queue>, Condvar), tx: &Sender<Built>) {
             (id, q.epoch, q.global.clone())
         };
         let t = Instant::now();
-        let grid = Packed::new(&tile::build(&global, id));
+        let grid = Packed::new(&tile::build(&global, id), global.seed);
         if tx.send(Built { id, epoch, grid, ms: t.elapsed().as_secs_f64() * 1e3, started: t }).is_err() {
             return;
         }

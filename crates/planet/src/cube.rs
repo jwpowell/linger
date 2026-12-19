@@ -118,6 +118,15 @@ pub fn wrap(face: u8, level: u8, i: i64, j: i64) -> Cell {
     wrap(f2, level, i2, j2)
 }
 
+/// Whether the direction a cell's edge `d` runs along (+j for d 0 and 1, +i for 2 and 3) points
+/// the way x + y + z grows. Along a face edge both faces' along axes lie on the same cube edge, so
+/// this orients the edge the same way from either side (channel crossings, decision 0025).
+pub fn along_positive(face: u8, d: usize) -> bool {
+    let [_, a, b] = FACES[face as usize];
+    let v = if d < 2 { b } else { a };
+    v[0] + v[1] + v[2] > 0.0
+}
+
 fn neg(v: [f64; 3]) -> [f64; 3] {
     [-v[0], -v[1], -v[2]]
 }

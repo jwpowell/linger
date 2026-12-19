@@ -43,7 +43,7 @@ too: the coarse mesh must never show through the fine ground.
 
 - The coarse mesh sits up to a bank's height low at bank lips. It only shows past 40 m, and in the
   last level's 8 m fade band there.
-- The test `a_bank_runs_straight_and_the_coarse_mesh_stays_under_it` checks three things: the
+- (Deleted 2026-12-14 with the other pre-replan near-field tests.) The test `a_bank_runs_straight_and_the_coarse_mesh_stays_under_it` checked three things: the
   drawn ground matches the samples to 2.1 cm, the half-height line of the steepest banks near the
   site zigzags 2 cm against the triangles' 8 cm, and the coarse mesh stays under the cut.
 - Base objects are reseated on `base_height`, so the pinned base-world hash changed.

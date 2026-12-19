@@ -56,11 +56,14 @@ struct Args {
     mute: bool,
     sound: bool,
     map: bool,
+    walk: bool,
 }
 
 const USAGE: &str =
-    "linger [--map] [--headless] [--frames N] [--replay SESSION] [--link ADDR | --no-link] [--mute] [--sound] [--size WxH]
-       [--no-vsync] [--validation] [--seed N] [--script FILE.luau] [--no-log]";
+    "linger [--map | --walk] [--headless] [--frames N] [--replay SESSION] [--link ADDR | --no-link] [--mute] [--sound]
+       [--size WxH] [--no-vsync] [--validation] [--seed N] [--script FILE.luau] [--no-log]
+In a window it opens the planet map unless --walk asks for the walking game; headless and replays run the
+walking game unless --map asks for the map.";
 
 fn parse_args() -> Result<Args> {
     let mut a = Args {
@@ -78,6 +81,7 @@ fn parse_args() -> Result<Args> {
         mute: false,
         sound: false,
         map: false,
+        walk: false,
     };
     let mut link_set = false;
     let mut it = std::env::args().skip(1);
@@ -109,12 +113,21 @@ fn parse_args() -> Result<Args> {
             "--mute" => a.mute = true,
             "--sound" => a.sound = true,
             "--map" => a.map = true,
+            "--walk" => a.walk = true,
             "-h" | "--help" => {
                 println!("{USAGE}");
                 std::process::exit(0);
             }
             other => bail!("unknown argument {other}\n{USAGE}"),
         }
+    }
+    if a.map && a.walk {
+        bail!("--map and --walk are two different programs; pick one\n{USAGE}");
+    }
+    // M1: "The developer starts the application and sees a map of the planet." A window opens
+    // the map by default; agents' headless games and replays keep the walking game they drive.
+    if !a.walk && !a.headless && a.replay.is_none() {
+        a.map = true;
     }
     if !link_set {
         // The player's windowed game takes the well-known port; a headless game (an agent's)

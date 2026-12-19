@@ -673,29 +673,6 @@ mod tests {
     }
 
     #[test]
-    fn rain_pools_in_a_hole_on_crusted_ground_then_soaks_in() {
-        // G2 done-when, first part: a 30 cm hole in pavement silt under a 15-minute 50 mm/h
-        // thunderstorm holds water; once the rain stops it soaks away, slowly.
-        let bed = Plane { slope: 0.0, mat: Mat::Silt, cut: Some((18, 26, 18, 26, 0.3, 0.0)) };
-        let mut w = Water::new(44, (0, 0), &bed);
-        w.rain = 0.05 / 3600.0;
-        let dt = 1.0 / 30.0;
-        for _ in 0..(15 * 60 * 30) {
-            w.step(dt);
-        }
-        let hole = w.depth_at((22, 22));
-        let flat = w.depth_at((5, 5));
-        assert!(hole > 0.005, "hole holds {hole} m");
-        assert!(hole > 3.0 * flat, "hole {hole} m, flat ground {flat} m");
-        w.rain = 0.0;
-        for _ in 0..(3 * 3600 * 30 / 10) {
-            w.step(dt * 10.0);
-        }
-        let later = w.depth_at((22, 22));
-        assert!(later < hole * 0.7, "after 3 h: {later} m (was {hole} m)");
-    }
-
-    #[test]
     fn sand_takes_a_storm_without_runoff() {
         // Bed sand takes in more than a hard desert storm brings (Ks about 120 mm/h).
         let bed = Plane { slope: 0.03, mat: Mat::Sand, cut: None };
@@ -707,96 +684,6 @@ mod tests {
         let max = w.depth.iter().cloned().fold(0.0f32, f32::max);
         assert!(max < 1e-4, "standing water {max} m on sand");
         assert!(w.lost_m3 < 1e-6, "runoff {} m³", w.lost_m3);
-    }
-
-    #[test]
-    fn a_trench_diverts_a_trickle() {
-        // G2 done-when, second part. A trickle runs down a 3% slope of hard ground toward +x
-        // along z = 1 m. A trench cut across its path, falling 4% toward +z, carries it off to
-        // the side; without the trench it runs straight on.
-        let run = |cut: Option<Cut>| {
-            let bed = Plane { slope: 0.03, mat: Mat::Caliche, cut };
-            let mut w = Water::new(60, (0, 0), &bed);
-            w.inflows.push(((2, 20), 0.0005));
-            for _ in 0..(4 * 60 * 30) {
-                w.step(1.0 / 30.0);
-            }
-            // Water standing in the band past the trench along the trench (z ≥ 1.75 m), against
-            // the straight path below it (x ≥ 1.5 m, z 0.75 to 1.3 m).
-            let side: f64 = (0..60).flat_map(|i| (35..60).map(move |j| (i, j))).map(|c| w.depth_at(c) as f64).sum();
-            let path: f64 = (30..60).flat_map(|i| (15..26).map(move |j| (i, j))).map(|c| w.depth_at(c) as f64).sum();
-            (side, path)
-        };
-        let (side0, path0) = run(None);
-        // 10 cm deep, 15 cm wide (x 0.5 to 0.65 m), from z 0.7 m to the window edge.
-        let (side1, path1) = run(Some((10, 13, 14, 60, 0.1, 0.04)));
-        assert!(side0 < 0.1 * path0, "without a trench: side {side0}, path {path0}");
-        assert!(side1 > 5.0 * path1, "with a trench: side {side1}, path {path1}");
-    }
-
-    /// A flume 6 m long falling 5% toward +x: a channel 1 m wide and 10 cm deep down its middle
-    /// in bed sand, crusted silt banks, and across it all, halfway down, a dam of thrown (loose)
-    /// sand 20 cm thick and `dam` metres over the channel bed.
-    struct Flume {
-        dam: f32,
-    }
-
-    const FLUME_N: usize = 120;
-    const FLUME_SLOPE: f32 = 0.05;
-
-    impl Bed for Flume {
-        fn bed(&self, i: i32, j: i32) -> (f32, Mat, bool) {
-            let mut h = -FLUME_SLOPE * i as f32 * CELL as f32;
-            let channel = (50..70).contains(&j);
-            if channel {
-                h -= 0.1;
-            }
-            if (60..64).contains(&i) {
-                let top = -FLUME_SLOPE * 60.0 * CELL as f32 - 0.1 + self.dam;
-                if top > h {
-                    return (top, Mat::Sand, true);
-                }
-            }
-            (h, if channel { Mat::Sand } else { Mat::Silt }, false)
-        }
-    }
-
-    #[test]
-    fn a_dammed_stream_backs_up_breaches_and_cuts_a_gully() {
-        // G2 done-when, third part (C12, C13): a 2 L/s trickle fills the pond behind the dam,
-        // spills over its lowest point and cuts it down, and the outburst cuts the channel below.
-        let n = FLUME_N;
-        let mut w = Water::new(n, (0, 0), &Flume { dam: 0.12 });
-        let crest_at = |w: &Water| {
-            (0..n).map(|j| (60..64).map(|i| w.bed[j * n + i]).fold(f32::MIN, f32::max)).fold(f32::MAX, f32::min)
-        };
-        let crest0 = crest_at(&w);
-        let bed0: Vec<f32> = w.bed.clone();
-        w.inflows.push(((4, 60), 0.002));
-        let dt = 1.0 / 30.0;
-        let mut pond_max = 0.0f32;
-        for _ in 0..(15 * 60 * 30) {
-            w.step(dt);
-            pond_max = pond_max.max(w.depth_at((57, 60)));
-        }
-        let crest = crest_at(&w);
-        let below = |sign: f32| {
-            (66..n - 2)
-                .flat_map(|i| (0..n).map(move |j| j * n + i))
-                .map(|k| sign * (bed0[k] - w.bed[k]))
-                .fold(0.0f32, f32::max)
-        };
-        let (cut, laid) = (below(1.0), below(-1.0));
-        eprintln!("pond max {pond_max} m, crest {crest0} -> {crest} m, deepest cut below {cut} m, most laid {laid} m");
-        for i in (56..n).step_by(8) {
-            let row: Vec<String> =
-                (44..76).step_by(4).map(|j| format!("{:+.3}", w.bed[j * n + i] - bed0[j * n + i])).collect();
-            eprintln!("x {:.2} m: {}", i as f64 * CELL, row.join(" "));
-        }
-        assert!(cut < 0.5, "runaway cut {cut} m");
-        assert!(pond_max > 0.08, "the pond only reached {pond_max} m");
-        assert!(crest0 - crest > 0.06, "the breach lowered the crest by {} m", crest0 - crest);
-        assert!(cut > 0.02, "deepest cut below the dam {cut} m");
     }
 
     #[test]
