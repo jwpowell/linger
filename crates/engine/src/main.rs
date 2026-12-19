@@ -48,6 +48,9 @@ struct Args {
     headless: bool,
     frames: Option<u64>,
     replay: Option<PathBuf>,
+    /// --shots N: during a replay, save the frame (PNG), its radiance (EXR) and the place every N
+    /// frames to <session>/shots/.
+    shots: Option<u64>,
     link: Option<String>,
     width: u32,
     height: u32,
@@ -67,7 +70,7 @@ struct Args {
 }
 
 const USAGE: &str =
-    "linger [--fly | --map | --walk] [--at LAT,LON[,ALT_M]] [--headless] [--frames N] [--replay SESSION]
+    "linger [--fly | --map | --walk] [--at LAT,LON[,ALT_M]] [--headless] [--frames N] [--replay SESSION [--shots N]]
        [--link ADDR | --no-link] [--mute] [--sound] [--size WxH] [--no-vsync] [--validation] [--seed N]
        [--script FILE.luau] [--no-log]
 In a window it opens the planet game in orbit (--fly), unless --map asks for the planet map or --walk for the
@@ -88,7 +91,7 @@ pub fn switch_program(args: &[String]) -> anyhow::Error {
     while let Some(a) = it.next() {
         match a.as_str() {
             "--map" | "--fly" | "--walk" => {}
-            "--at" | "--seed" | "--script" | "--replay" | "--frames" => {
+            "--at" | "--seed" | "--script" | "--replay" | "--shots" | "--frames" => {
                 it.next();
             }
             _ => all.push(a),
@@ -109,6 +112,7 @@ fn parse_args() -> Result<Args> {
         headless: false,
         frames: None,
         replay: None,
+        shots: None,
         link: None,
         width: 2560,
         height: 1440,
@@ -132,6 +136,7 @@ fn parse_args() -> Result<Args> {
             "--headless" => a.headless = true,
             "--frames" => a.frames = Some(val()?.parse()?),
             "--replay" => a.replay = Some(val()?.into()),
+            "--shots" => a.shots = Some(val()?.parse()?),
             "--link" => {
                 a.link = Some(val()?);
                 link_set = true;
@@ -197,6 +202,7 @@ fn options(a: &Args) -> Options {
         captures_dir: root.join("captures"),
         link_addr: a.link.clone(),
         replay: a.replay.clone(),
+        shots: a.shots,
         log: !a.no_log,
         audio_device: (a.sound || (!a.headless && a.replay.is_none() && !a.fly)) && !a.mute,
         planet: a.fly.then(|| match a.at {

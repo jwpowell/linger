@@ -234,6 +234,9 @@ pub struct Options {
     pub captures_dir: PathBuf,
     pub link_addr: Option<String>,
     pub replay: Option<PathBuf>,
+    /// During a replay, save the final frame every this many frames to the replayed session's
+    /// shots/ folder (to see what a playtest showed).
+    pub shots: Option<u64>,
     pub log: bool,
     /// Open the sound device; otherwise the mixer runs silent (clips still capture).
     pub audio_device: bool,
@@ -1034,6 +1037,23 @@ impl Engine {
                 clip: false,
                 start_frame: f,
             });
+        }
+        // --shots: what the player saw, every n frames. Not logged captures, so nothing to match.
+        if let Some(n) = self.opts.shots
+            && f.is_multiple_of(n.max(1))
+        {
+            let dir = self.replay.as_ref().unwrap().replay.dir.join("shots");
+            std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+            self.handle_capture("frame", &json!({"path": dir.join(format!("{f:06}.png")), "width": 960}))?;
+            let rad = dir.join(format!("{f:06}.exr"));
+            self.handle_capture("frame", &json!({"path": rad, "source": "radiance", "width": 960}))?;
+            // Where it was, in the terms fly.goto and env.time take, to stand there again.
+            if let Some(pv) = &self.planet {
+                let (lat, lon, heading) = pv.flight.place();
+                let at = json!({"lat": lat, "lon": lon, "alt_m": pv.flight.alt, "heading_deg": heading,
+                    "pitch_deg": pv.flight.pitch.to_degrees(), "planet_time_s": self.planet_time()});
+                std::fs::write(dir.join(format!("{f:06}.json")), at.to_string())?;
+            }
         }
         let ticks = target.checked_sub(self.tick).context("replay schedule goes backwards")?;
         let mut tick_entries = tick_entries.into_iter().peekable();
