@@ -101,14 +101,23 @@ fn unit(z: u64) -> f64 {
     (z >> 11) as f64 / (1u64 << 53) as f64
 }
 
-/// The ground of the finest level along `dir`: its height above the sphere, the sea level (m).
-pub fn finest(g: &Global, dir: DVec3) -> f64 {
+/// Lattice coordinates of `dir` at the finest level: face and fractional cell (centres at integers).
+fn finest_at(dir: DVec3) -> (u8, f64, f64) {
     let (face, u, v) = cube::face_uv(dir.to_array());
     let n = cube::cells_per_edge(MAX_LEVEL) as f64;
-    let (fi, fj) = ((u + 1.0) * 0.5 * n - 0.5, (v + 1.0) * 0.5 * n - 0.5);
+    (face, (u + 1.0) * 0.5 * n - 0.5, (v + 1.0) * 0.5 * n - 0.5)
+}
+
+/// The ground of the finest level along `dir`: its height above the sphere, the sea level (m).
+pub fn finest(g: &Global, dir: DVec3) -> f64 {
+    let (face, fi, fj) = finest_at(dir);
     let grid = cascade::window(g, face, MAX_LEVEL, fi.floor() as i64 - 2, fj.floor() as i64 - 2, 6, 6);
     globe::surface(grid.sample(fi, fj))
 }
+
+/// Finest-level cells each side of a cluster's middle: its points share one window of the
+/// finest level, which costs about what one point alone does.
+const CLUSTER_CELLS: f64 = 12.0;
 
 /// The point of a tile's mesh at grid coordinates (fx, fy), planet frame.
 fn on_mesh(b: &globe::Built, step: usize, fx: f64, fy: f64) -> DVec3 {
@@ -128,8 +137,10 @@ fn on_mesh(b: &globe::Built, step: usize, fx: f64, fy: f64) -> DVec3 {
     b.centre + q
 }
 
-/// Measure `tiles` of a shot's tiles at `per_tile` points each.
-pub fn measure(g: &Global, shot: &Shot, tiles: usize, per_tile: usize) -> Tally {
+/// Measure `tiles` of a shot's tiles at `clusters` places each, `per_cluster` points a place. A
+/// place is a patch of finest-level cells (CLUSTER_CELLS each side), so a coarse tile's mesh is
+/// tested at points a few metres apart, as close as its own triangles' detail.
+pub fn measure(g: &Global, shot: &Shot, tiles: usize, clusters: usize, per_cluster: usize) -> Tally {
     let mut t = Tally { shots: 1, ..Tally::default() };
     if shot.tiles.is_empty() {
         return t;
@@ -137,33 +148,54 @@ pub fn measure(g: &Global, shot: &Shot, tiles: usize, per_tile: usize) -> Tally 
     let r = g.radius_m;
     let cam_r = shot.cam.length();
     let cam_dir = shot.cam / cam_r;
+    // The tile's own cells: vertices 1 to TILE, half a cell to each side.
+    let span = (EDGE - 2) as f64;
     for k in 0..tiles {
         let h = mix(shot.frame.wrapping_mul(0x9e3779b97f4a7c15) ^ k as u64);
         let (id, kind) = shot.tiles[(h % shot.tiles.len() as u64) as usize];
         let b = globe::build(g, id);
         let step = STEPS[kind as usize];
-        for s in 0..per_tile {
-            let (hx, hy) = (mix(h ^ (2 * s as u64 + 1)), mix(h ^ (2 * s as u64 + 2).wrapping_mul(0xd6e8feb86659fd93)));
-            // The tile's own cells: vertices 1 to TILE, half a cell to each side.
-            let span = (EDGE - 2) as f64;
-            let p = on_mesh(&b, step, 0.5 + unit(hx) * span, 0.5 + unit(hy) * span);
-            let pr = p.length();
-            // A point over the horizon of the bare sphere is not in the picture.
-            let round = cam_dir.dot(p / pr).clamp(-1.0, 1.0).acos();
-            if round > (r / cam_r).min(1.0).acos() + (r / pr).min(1.0).acos() {
-                continue;
+        // A finest cell in the tile's grid units.
+        let reach = CLUSTER_CELLS / (1u64 << (MAX_LEVEL - id.level)) as f64;
+        for c in 0..clusters {
+            let hc = mix(h ^ (c as u64 + 1).wrapping_mul(0xa0761d6478bd642f));
+            let (cx, cy) = (0.5 + unit(hc) * span, 0.5 + unit(mix(hc)) * span);
+            let (face, ci, cj) = finest_at(on_mesh(&b, step, cx, cy).normalize());
+            let n = 2 * CLUSTER_CELLS as usize + 6;
+            let (i0, j0) = (ci.floor() as i64 - n as i64 / 2, cj.floor() as i64 - n as i64 / 2);
+            let grid = cascade::window(g, face, MAX_LEVEL, i0, j0, n, n);
+            for s in 0..per_cluster {
+                let (hx, hy) =
+                    (mix(hc ^ (2 * s as u64 + 1)), mix(hc ^ (2 * s as u64 + 2).wrapping_mul(0xd6e8feb86659fd93)));
+                let fx = (cx + (2.0 * unit(hx) - 1.0) * reach).clamp(0.5, 0.5 + span);
+                let fy = (cy + (2.0 * unit(hy) - 1.0) * reach).clamp(0.5, 0.5 + span);
+                let p = on_mesh(&b, step, fx, fy);
+                let pr = p.length();
+                // A point over the horizon of the bare sphere is not in the picture.
+                let round = cam_dir.dot(p / pr).clamp(-1.0, 1.0).acos();
+                if round > (r / cam_r).min(1.0).acos() + (r / pr).min(1.0).acos() {
+                    continue;
+                }
+                // Inside the cluster's window, else (across a face edge) a window of its own.
+                let (f2, fi, fj) = finest_at(p / pr);
+                let inside = f2 == face
+                    && fi >= (i0 + 1) as f64
+                    && fj >= (j0 + 1) as f64
+                    && fi <= (i0 + n as i64 - 2) as f64
+                    && fj <= (j0 + n as i64 - 2) as f64;
+                let ground = if inside { globe::surface(grid.sample(fi, fj)) } else { finest(g, p / pr) };
+                let off_m = pr - (r + ground);
+                let dist_m = (p - shot.cam).length();
+                t.add(Worst {
+                    px: off_m.abs() / (dist_m.max(1e-3) * shot.px_angle),
+                    off_m,
+                    dist_m,
+                    level: id.level,
+                    mesh_step: step,
+                    frame: shot.frame,
+                    alt_m: shot.alt_m,
+                });
             }
-            let off_m = pr - (r + finest(g, p / pr));
-            let dist_m = (p - shot.cam).length();
-            t.add(Worst {
-                px: off_m.abs() / (dist_m.max(1e-3) * shot.px_angle),
-                off_m,
-                dist_m,
-                level: id.level,
-                mesh_step: step,
-                frame: shot.frame,
-                alt_m: shot.alt_m,
-            });
         }
     }
     t
@@ -187,7 +219,7 @@ impl Checker {
             .name("fly-check".into())
             .spawn(move || {
                 while let Ok(shot) = shots.recv() {
-                    if out.send(measure(g, &shot, 12, 32)).is_err() {
+                    if out.send(measure(g, &shot, 12, 4, 8)).is_err() {
                         break;
                     }
                 }
@@ -225,7 +257,7 @@ mod tests {
         let b = globe::build(&g, id);
         let cam = b.centre + b.centre.normalize() * 50.0;
         let shot = Shot { cam, px_angle: 1e-3, frame: 7, alt_m: 50.0, tiles: vec![(id, 0)] };
-        let t = measure(&g, &shot, 4, 64);
+        let t = measure(&g, &shot, 4, 8, 8);
         assert!(t.samples > 200, "{} samples", t.samples);
         let w = t.worst.unwrap();
         // The mesh's planes cut under the bilinear patches by a hair; single precision adds a little.
@@ -242,7 +274,7 @@ mod tests {
         let b = globe::build(&g, id);
         let cam = b.centre + b.centre.normalize() * 200.0;
         let shot = Shot { cam, px_angle: 1e-3, frame: 7, alt_m: 200.0, tiles: vec![(id, 3)] };
-        let t = measure(&g, &shot, 4, 64);
+        let t = measure(&g, &shot, 4, 8, 8);
         assert!(t.over_one > 0 && t.quantile(0.5) > 0.05, "level 8 from 200 m: {:?}", t.worst);
     }
 }

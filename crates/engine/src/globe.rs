@@ -321,6 +321,9 @@ pub struct View {
     pub frame: u64,
     /// The view jumped: bring everything it needs in now, without fades.
     pub cut: bool,
+    /// Draw every tile this many levels coarser than it should be (dev, `render.planet_coarser`):
+    /// the image against the normal one is the change a level makes (M2 done-when).
+    pub coarser: u32,
 }
 
 pub struct Globe {
@@ -480,7 +483,8 @@ impl Globe {
         let round = (t.dir.dot(v.cam) / cam_r).clamp(-1.0, 1.0).acos() - t.cap;
         let reach = (r / cam_r).min(1.0).acos() + (r / (self.global.radius_m + t.top)).min(1.0).acos();
         let hidden = round > reach;
-        let past = |d2: f64| t.cell_m / (d2.sqrt().max(1e-3) * v.px_angle) / K_PX;
+        let k = K_PX * (1u32 << v.coarser.min(8)) as f64;
+        let past = |d2: f64| t.cell_m / (d2.sqrt().max(1e-3) * v.px_angle) / k;
         let now = past(d2[0]).max(past(d2[1]));
         (now, now.max(past(d2[2])), hidden)
     }
@@ -646,7 +650,7 @@ mod tests {
     use super::*;
 
     fn view(cam: DVec3, frame: u64, cut: bool) -> View {
-        View { cam, vel: DVec3::ZERO, px_angle: 2.0 * (32.5f64.to_radians()).tan() / 1440.0, frame, cut }
+        View { cam, vel: DVec3::ZERO, px_angle: 2.0 * (32.5f64.to_radians()).tan() / 1440.0, frame, cut, coarser: 0 }
     }
 
     #[test]

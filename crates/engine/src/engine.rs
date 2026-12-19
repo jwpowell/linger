@@ -70,6 +70,7 @@ impl Reply {
 pub struct RenderParams {
     pub sky_samples: ParamId,
     pub tile_skip: ParamId,
+    pub planet_coarser: ParamId,
     pub view_mode: ParamId,
     pub exposure_bias: ParamId,
     pub auto_exposure: ParamId,
@@ -95,6 +96,14 @@ impl RenderParams {
                 (0.0, 15.0),
                 "bits",
                 "Near-field levels left undrawn (bit k is LEVELS[k], 0 the finest): to compare levels (R3)",
+            ),
+            planet_coarser: p.register(
+                "render.planet_coarser",
+                "M2",
+                PValue::I32(0),
+                (0.0, 4.0),
+                "levels",
+                "Planet tiles drawn this many levels coarser than the view asks: to compare levels (M2)",
             ),
             sky_samples: p.register(
                 "render.sky_samples",
@@ -1601,6 +1610,7 @@ impl Engine {
                 px_angle: 2.0 * th / e.height as f64,
                 frame: f,
                 cut: pv.cut,
+                coarser: self.params.i32(self.rp.planet_coarser).clamp(0, 4) as u32,
             };
             pv.draws = pv.globe.update(&v);
             if let Some(c) = &mut pv.check

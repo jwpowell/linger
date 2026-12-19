@@ -3,7 +3,8 @@
 // mapping (this frame's eye model, without its noise), then CIEDE2000 between them in CIELAB (D65).
 // Build the reference first (reference.build) with the camera still.
 // params: 0, 1 a ground distance range in metres (when 1 is above 0: only ground pixels, normal
-// within about 30° of up, at that horizontal distance; used to compare detail levels, R3).
+// within about 30° of up, at that horizontal distance; used to compare detail levels, R3). When 1
+// is below 0: every ground pixel (M2, the planet's levels).
 // a = (sum ΔE, pixels with ΔE > 2, sum luminance, sum reference luminance). Histogram: ΔE in 0.01 steps.
 // Kernel image: (ΔE, luminance, reference luminance, 1).
 #include "probes/kernel.glsl"
@@ -61,6 +62,9 @@ void main() {
         vec3 p = camera_ray(vec2(px) + 0.5) * imageLoad(img_depth, px).r;
         float d = length(p.xz);
         counted = imageLoad(img_normal, px).y > 0.85 && d >= kparam(0) && d < kparam(1);
+    } else if (counted && kparam(1) < 0.0) {
+        // Every pixel that shows ground, at any distance (the planet game, M2).
+        counted = imageLoad(img_depth, px).r < 1e8;
     }
     if (counted) {
         vec3 dir = camera_ray(vec2(px) + 0.5);
