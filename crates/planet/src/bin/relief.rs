@@ -11,6 +11,9 @@
 //!                         the cascade's window and real ranges resampled to the same spacing
 //!                         (scripts/dem_fetch.py coarse); ERODE_IMG=out.ppm writes hillshades with
 //!                         hollows; ERODE="k m u_per_m fold smax dt steps" overrides the parameters
+//! relief valley [seed [cell]]  0027 prototype: valleys from carried floors at level 11, beside the
+//!                         cascade today and real ranges; VALLEY="share max_grad fill0 fill_max exit0
+//!                         min_slope floor_k passes", VALLEY_IMG=out.ppm (valley, cascade, real Annapurna)
 use linger_planet::cube;
 use linger_planet::relief::{self, Stats};
 use linger_planet::{Global, cascade, river};
@@ -933,6 +936,144 @@ fn erode2(g: &Global, c: usize, pr: &linger_planet::erode::Params, steps_b: u32)
     }
 }
 
+fn valley_cmd(args: &[String]) {
+    use linger_planet::valley;
+    let seed: u64 = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(1);
+    let mut pr = valley::Params::default();
+    if let Ok(v) = std::env::var("VALLEY") {
+        let f: Vec<f64> = v.split_whitespace().map(|x| x.parse().unwrap()).collect();
+        pr = valley::Params {
+            share: f[0],
+            max_grad: f[1],
+            fill0: f[2],
+            fill_max: f[3],
+            exit0: f[4],
+            min_slope: f[5],
+            floor_k: f[6],
+            passes: f[7] as usize,
+        };
+    }
+    eprintln!("{pr:?}");
+    let env = |k: &str, d: usize| std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d);
+    let (level, side) = (env("VALLEY_LEVEL", 11) as u8, env("VALLEY_SIDE", 1024));
+    let refs: Vec<Entry> =
+        std::fs::read_to_string(REF_PATH).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+    let g = Global::generate(seed);
+    let cells: Vec<(&str, usize)> = match args.get(3).and_then(|s| s.parse().ok()) {
+        Some(c) => vec![("young_range", c)],
+        None => places(&g).into_iter().filter(|(k, _)| *k == "young_range").collect(),
+    };
+    header();
+    for e in refs.iter().filter(|e| e.kind == "young_range") {
+        row(&e.kind, &format!("real {}", e.name), &e.stats);
+    }
+    let mut panels: Vec<Vec<[u8; 3]>> = Vec::new();
+    let ps = 768.min(side);
+    let crop = |h: &[f64]| -> Vec<f64> {
+        let o = (side - ps) / 2;
+        (0..ps * ps).map(|k| h[(k / ps + o) * side + k % ps + o]).collect()
+    };
+    let mut dx0 = 0.0;
+    for (kind, c) in cells {
+        let cell = cube::cell_at(0, c);
+        let s = 1i64 << level;
+        let (ci, cj) = (cell.i as i64 * s + s / 2, cell.j as i64 * s + s / 2);
+        let (i0, j0) = (ci - side as i64 / 2, cj - side as i64 / 2);
+        let nf = cube::cells_per_edge(level) as i64;
+        let far = 12 * s;
+        if i0 < far || j0 < far || i0 + side as i64 + far > nf || j0 + side as i64 + far > nf {
+            eprintln!("  cell {c}: too near a face edge for the prototype, skipped");
+            continue;
+        }
+        let t = std::time::Instant::now();
+        let (levels, reports) = valley::build(&g, &pr, cell.face, level, i0, j0, side);
+        let secs = t.elapsed().as_secs_f64();
+        let last = levels.last().unwrap();
+        let h = valley::window_of(last, i0, j0, side);
+        let dx = last.cell_m;
+        dx0 = dx;
+        let before = cascade::window(&g, cell.face, level, i0, j0, side, side);
+        row(kind, &format!("cascade {seed} cell {c}"), &relief::measure(&before.elev, side, side, dx, dx));
+        row(kind, &format!("valley {seed} cell {c}"), &relief::measure(&h, side, side, dx, dx));
+        eprintln!(
+            "  {secs:.1} s; level-0 mean {:.0} m, uplift {:.0} m, roughness {:.0} m",
+            g.elevation[c], g.uplift[c], g.roughness[c]
+        );
+        for r in &reports {
+            eprintln!(
+                "  level {:2}: side gradient {:.3}, fill {:6.0} m, control {:.2} (at a bound {:.3}), blocks shifted {:.3} (max {:.0} m), not above receiver {:.3}, flat entries {:.3}, mean error {:.1e} m",
+                r.level,
+                r.grad_p50,
+                r.fill_p50,
+                r.eta_p50,
+                r.clamped,
+                r.lifted,
+                r.lift_max,
+                r.not_above,
+                r.flat,
+                r.mean_err
+            );
+        }
+        // Steps between neighbours along a row, by the coarsest level whose cell line runs
+        // between them, split into pairs joined by flow and pairs on a divide.
+        let lw = last.grid.w as i64;
+        let ix = |i: i64, j: i64| ((j - last.grid.j0) * lw + i - last.grid.i0) as usize;
+        let mut by: Vec<[Vec<f64>; 2]> = (0..=level as usize).map(|_| [Vec::new(), Vec::new()]).collect();
+        for k in (0..side * side).filter(|k| k % side + 1 < side) {
+            let (i, j) = (i0 + (k % side) as i64, j0 + (k / side) as i64);
+            let (a, b) = (last.grid.drain[ix(i, j)], last.grid.drain[ix(i + 1, j)]);
+            // Directions: 0 east, 1 west.
+            let joined = (river::drains(a) && river::out_dir(a) == 0) || (river::drains(b) && river::out_dir(b) == 1);
+            let line = level as usize - ((i + 1).trailing_zeros() as usize).min(level as usize);
+            by[line][usize::from(!joined)].push((h[k + 1] - h[k]).abs());
+        }
+        eprintln!(
+            "  steps between neighbours (m) by the coarsest cell line between them: joined by flow | on a divide"
+        );
+        for (line, sets) in by.iter_mut().enumerate() {
+            let mut out = format!("    level {line:2} line:");
+            for set in sets.iter_mut() {
+                if set.is_empty() {
+                    out += "       none            |";
+                    continue;
+                }
+                set.sort_by(f64::total_cmp);
+                let p = |q: f64| set[((set.len() - 1) as f64 * q) as usize];
+                out += &format!(" n {:6} p50 {:5.0} p90 {:5.0} |", set.len(), p(0.5), p(0.9));
+            }
+            eprintln!("{out}");
+        }
+        let deep =
+            |d: f64| relief::hollows(&h, side, side, d).iter().filter(|&&b| b).count() as f64 / (side * side) as f64;
+        eprintln!("  hollows deeper than 2 / 10 / 50 m: {:.3} {:.3} {:.3}", deep(2.0), deep(10.0), deep(50.0));
+        if panels.is_empty() {
+            panels.push(shade_rgb(&crop(&h), ps, dx, 1));
+            panels.push(shade_rgb(&crop(&before.elev), ps, dx, 1));
+        }
+    }
+    if let Ok(path) = std::env::var("VALLEY_IMG") {
+        let name = std::env::var("VALLEY_REAL").unwrap_or("annapurna".into());
+        if let Some(h) = real_at(&name, ps, dx0) {
+            panels.push(shade_rgb(&h, ps, dx0, 1));
+        }
+        let gap = 8;
+        let width = panels.len() * ps + (panels.len() - 1) * gap;
+        let mut out = format!("P6 {width} {ps} 255\n").into_bytes();
+        for y in 0..ps {
+            for (k, p) in panels.iter().enumerate() {
+                if k > 0 {
+                    out.extend(std::iter::repeat_n(255u8, gap * 3));
+                }
+                for x in 0..ps {
+                    out.extend(p[y * ps + x]);
+                }
+            }
+        }
+        std::fs::write(&path, out).unwrap();
+        eprintln!("wrote {path}: valley, cascade today, real {name} (same spacing; hollows orange)");
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     match args.get(1).map(|s| s.as_str()) {
@@ -956,6 +1097,7 @@ fn main() {
         }
         Some("hollows") => hollows_cmd(&args),
         Some("erode") => erode_cmd(&args),
+        Some("valley") => valley_cmd(&args),
         Some("gen") => generated(args.get(2).and_then(|s| s.parse().ok()).unwrap_or(1)),
         _ => eprintln!("usage: relief dem | relief gen [seed]"),
     }

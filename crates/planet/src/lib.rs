@@ -16,6 +16,7 @@ pub mod relief;
 pub mod river;
 pub mod site;
 pub mod tile;
+pub mod valley;
 pub mod wash;
 
 use std::collections::BTreeMap;
