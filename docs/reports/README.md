@@ -11,7 +11,8 @@ unasked at a milestone. STATUS.md stays the short running record; a report is th
 - Its images in a folder of the same name: `docs/reports/YYYY-MM-DD-HHMM-topic/`. Link them relatively.
 - No external scripts, fonts or CDNs. Inline CSS and inline SVG only, so it renders from a plain checkout
   in any browser.
-- Reports go on their own branch (`claude/reports` or similar) so they can merge without unfinished work.
+- A report is committed on the branch of the code it refers to and merges to main with that code, never held
+  back on a branch of its own (Jeremy, 2026-12-19). A report about code already on main merges with the next merge.
 - Never edit an old report. Write a new one; they are snapshots. (The first report got its ids afterwards, once.)
 
 ## Ids: how Jeremy and Claude refer to reports in chat
