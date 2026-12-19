@@ -164,7 +164,10 @@ void main() {
             float lo = m1 - k * sd - 0.05 * m1 - 2.0 * st, hi = m1 + k * sd + 0.05 * m1 + 2.0 * st;
             vec3 hist = h.rgb;
             if (hy > hi && hy > 0.0) hist *= hi / hy;
-            else if (hy < lo && hy > 0.0) hist *= lo / hy;
+            // A history next to black (space, the night side) scaled up to the neighbourhood
+            // overflows, and a zero channel times infinity is NaN, which then never leaves the
+            // history (the black arc of playtest-9). Its colour says nothing there: take the sample.
+            else if (hy < lo && hy > 0.0) hist = hy > lo * 1e-6 ? hist * (lo / hy) : L;
             count = min(h.a * min(wsum, 1.0) + 1.0, cap);
             outL = mix(hist, L, 1.0 / count);
             moment = mix(hm, moment, 1.0 / count);

@@ -14,7 +14,7 @@ Suites (requirement ids from the spec):
   determinism  P4/I1: the replay reproduces every capture and state checkpoint, and a second replay
                ends in the same state; base-world generation is pinned by unit tests in check.sh
   planet       M2: scripted descents at -30 over hills, coast and plain land, with no drawn tile over one
-               pixel from its finest version, 60 fps and no frame over 50 ms; the image change of a
+               pixel from its finest version, no non-finite pixel, 60 fps and no frame over 50 ms; the image change of a
                detail level (every tile one level coarser) under the ΔE line; the planet session replays
 
 Exit code 0 when every suite that gates passes. Appearance probes that are known to fail before R1/R2
@@ -147,8 +147,8 @@ def planet_suite(bin_, out):
         cases.append({"case": f"descent over {name}", "landed": r["landed"], "seconds": r["seconds"],
                       "samples": c["samples"], "over_one_px": c["over_one_px"], "max_px": c["max_px"],
                       "fps": t["fps"], "frames_over_50ms": t["frames_over_50ms"], "gpu_max_ms": gpu["max"],
-                      "starved": r["most"]["starved"],
-                      "pass": r["landed"] and c["samples"] > 1000 and c["over_one_px"] == 0
+                      "starved": r["most"]["starved"], "nan_pixels": r["nan_pixels"],
+                      "pass": r["landed"] and c["samples"] > 1000 and c["over_one_px"] == 0 and r["nan_pixels"] == 0
                               and t["fps"] >= 59 and t["frames_over_50ms"] == 0})
     rows = L.call("script.run", path="scripts/luau/planet_lod_ab.luau", wait=True,
                   args={"alts": [3.0e5, 3.0e3, 30] if QUICK else [3.0e6, 3.0e5, 3.0e4, 3.0e3, 300, 30, 1.65],

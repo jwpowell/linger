@@ -1,6 +1,7 @@
 -- M2: the scripted descent from orbit to eye height. Holds forward and Shift, so the player flies
 -- at the limit (their own altitude per second) along `pitch` until they stand on the ground, and
--- reports the one-pixel check (fly.check), the tiles and the frame times on the way. Numbers only.
+-- reports the one-pixel check (fly.check), the tiles, the frame times and any pixel whose radiance is
+-- not finite (the nan probe, every frame) on the way. Numbers only.
 --   lingerctl script.run path=scripts/luau/descent.luau wait=true args='{"lat":16,"lon":172}'
 local args = ARGS or {}
 local lat, lon = args.lat or 16, args.lon or 172
@@ -14,9 +15,12 @@ local f0 = call("ping", {}).frame
 _call("player.input", {keys = {"forward", "brisk"}})
 local most = {drawn = 0, resident = 0, fading = 0, queued = 0, starved = 0, coarsened = 0, structures_mb = 0}
 local worst_wait, worst_build, frames, s = 0, 0, 0, nil
+local nan = 0
 local log = {}
 repeat
-  wait_frames(args.every or 6)
+  -- The nan probe runs over these frames: it is the wait.
+  local n = call("probe.run", {name = "nan", frames = args.every or 6})
+  nan += n.radiance + n.history
   frames += args.every or 6
   s = call("fly.state", {})
   for k, v in most do most[k] = math.max(v, s.tiles[k]) end
@@ -30,7 +34,7 @@ local last = call("fly.state", {})
 local t = call("timings", {since_frame = f0})
 local check = args.check ~= false and call("fly.check", {stop = true}) or nil
 return {
-  landed = s.walking, seconds = frames / 60, ground_m = last.ground_m, alt_m = last.alt_m,
+  landed = s.walking, seconds = frames / 60, nan_pixels = nan, ground_m = last.ground_m, alt_m = last.alt_m,
   check = check, most = most, wait_max_ms = last.tiles.wait_max_ms, build_max_ms = last.tiles.build_max_ms,
   built = last.tiles.built, meshes = last.tiles.meshes, timings = t, log = log,
 }
