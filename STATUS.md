@@ -10,7 +10,11 @@ Updated 2026-12-19, session 3 (after the project review, decision 0028).
 - Done for the playtest: a windowed `linger` opens the map (`--walk` for the walking game); on-screen help (H),
   a typed seed (Enter), notes saved with a picture of the view (N, `sessions/map-notes/`). Driven with real X
   input (XTest on a nested Xwayland). Generation parameters other than the seed are not exposed.
-- Next: Jeremy plays the map (`playtest-8`); on his OK verify and merge to main; then M2's five-line plan.
+- `playtest-8` tagged on 035c449; dry run of `playtest.sh` on it with real input: whole planet to 8 m, layers, seed
+  7, a note; no hole on any frame; tile latency p95 81 ms, max 100 ms under fast wheel zoom at 1600x900.
+- Seen in the dry run, left for M2.5: interior land below sea level drawn as sea in blocky valley-shaped patches
+  (seed 7, 22.7 N 6.1 W); biome edges along straight latitude lines.
+- Next: Jeremy plays `playtest-8`; on his OK verify and merge to main; then M2's five-line plan.
 - Mountains are M2.5 (decision 0028); the relief prototypes (`erode.rs`, `valley.rs`) stay outside the cascade.
 
 ## Before the replan (history)
