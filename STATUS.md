@@ -4,20 +4,18 @@ Updated 2026-12-19.
 
 ## Now
 
-Updated 2026-12-19, end of session 3.
-- M1 (map) is done: Jeremy played `playtest-8` on 2026-12-19 ("i like it") and OK'd the merge. Evidence in the
-  M1 row below. Faults seen and left for M2.5: inland land below sea level drawn as blocky patches of sea (seed 7,
-  22.7 N 6.1 W); biome edges along straight latitude lines; ranges are soft hills (decision 0028).
-- Now: M2 (descent), on a new branch `claude/descent` from main. First line: "During a scripted descent from orbit
-  to eye height, no drawn tile is more than one pixel away from its finest version".
-- Next: open M2 with its five-line plan (proposal: 1. start in orbit over the map's planet, a clay sphere from
-  the map's tiles, sun and sky; 2. tiles chosen by size on screen, parent until child, the pixel test on a
-  scripted descent; 3. flight no faster than altitude per second, 60 fps, fix the failing budget suite on the way;
-  4. heightfield to 1 m handing over to the near field, land and walk; 5. map-terrain match check, playtest-9).
-- Open for M2's frame line (verify at the merge, 2026-12-19): budget fails on main and branch alike (30 to 50 fps,
-  GPU p99 up to 24 ms). Dusk shimmer p95 0.0205 and 0.0235 against 0.02 (main 0.0185): the walking site moved with
-  the generator (90bf30e), so the views see other ground ("across the wash" ΔE 0.02, was 0.26); renderer
-  unchanged. Merged anyway on Jeremy's OK; the verify views need re-aiming at the new site.
+Updated 2026-12-19, session 4 (handed from Fable to Opus here; report b57e6cc0, `docs/reports/2026-12-19-1346-descent.html`).
+- M1 (map) is done and merged (`playtest-8`). M2 (descent) is on `claude/descent`, not playable by Jeremy yet.
+- M2 line in progress: "During a scripted descent from orbit to eye height, no drawn tile is more than one pixel
+  away from its finest version, and the measured image change between detail levels stays under the threshold".
+- Exists and passes its own test: `linger --fly` (orbit to standing, decision 0029), `fly.check`,
+  `scripts/luau/descent.luau`. One descent, straight down at 16 N 172 E, 2560x1440 headless: 15.9 s, worst
+  tile 0.80 px, none over 1 px (4194 samples), 60 fps, no frame over 50 ms, GPU p99 15.8 ms, no wait for tiles.
+- Next (in order): 1. image change between levels on the descent (the `pop` kernel) and slanted descents at
+  three places; 2. make `fly.check` take more shots (12 a descent now) and the mesh-kind caps stop biting (20
+  tiles coarsened; worst error came from one); 3. GPU margin at 1440p (max 16.8 ms); 4. terrain-matches-map
+  check; 5. map <-> flight hand-over (`--at`, a key each way), real-input drive, `playtest-9`.
+- Open from M1's merge: verify's budget suite fails on the walking game; dusk shimmer views need re-aiming.
 
 ## Before the replan (history)
 
