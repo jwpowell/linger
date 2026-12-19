@@ -9,11 +9,10 @@ Updated 2026-12-19, end of session 4 (Fable built the descent; Opus takes it fro
 - Line in progress: "During a scripted descent from orbit to eye height, no drawn tile is more than one pixel
   away from its finest version, and the measured image change between detail levels stays under the threshold".
 - Exists and passes its own test: `linger --fly` (decision 0029), `fly.check`, `scripts/luau/descent.luau`. One
-  descent (straight down, 16 N 172 E, 2560x1440 headless): 15.9 s, worst tile 0.80 px, 60 fps, longest frame
-  16.7 ms, GPU p99 15.8 ms, no wait for tiles. No M2 line is met yet (one path; image change not measured).
-- Next step: the image-change half of the line (ΔE between a level and the next, as `lod_ab.luau` does; the
-  `pop` kernel did not separate pops from content) on slanted descents at three places. Then the list in
-  `WORKLIST.md`, in order, ending in the map hand-over and `playtest-9`.
+  descent (straight down, 16 N 172 E, 1440p headless): 15.9 s, worst tile 0.80 px, 60 fps, longest frame 16.7 ms,
+  GPU p99 15.8 ms, no wait for tiles. No M2 line is met yet (one path; image change not measured).
+- Next step: the image-change half of the line (ΔE between a level and the next, as `lod_ab.luau` does) on
+  slanted descents at three places; then `WORKLIST.md` in order, ending in the map hand-over and `playtest-9`.
 - Jeremy's answers (2026-12-19, in `docs/Linger.md`): altitude per second stays; the sea may be walked on; 1.2 m.
 
 ## Before the replan (history)
