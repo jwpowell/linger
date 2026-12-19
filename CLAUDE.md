@@ -1,13 +1,13 @@
 # Linger
 
 A procedurally generated, true-size planet to explore. The promise: the ground you land on is the ground you saw
-from orbit, because every level of detail refines the one above and never contradicts it. Claude owns the repo and
-its technical decisions; Jeremy owns the product.
+from orbit, because every level of detail refines the one above and never visibly contradicts it. Claude owns the
+repo and its technical decisions; Jeremy owns the product.
 
-Source of truth: `docs/Linger.md` (promise, goals, non-goals, milestones M1 map, M2 descent, M3 stand there). Read
-it before a milestone. It replaced the earlier Claude Docs on 2026-12-13; those remain only as background for the
-rule ids below: requirements https://claude.ai/artifact/2wcJNGpbso4AMwTprxDFTX, architecture spec
-https://claude.ai/artifact/D5XpkSDsur1qkQYHbLsfzh. `STATUS.md` says where the work stands; `docs/decisions/`
+Source of truth: `docs/Linger.md` (promise, goals, non-goals, milestones M1 map, M2 descent, M2.5 ranges, M3 stand
+there). Read it before a milestone. It replaced the earlier Claude Docs on 2026-12-13; those remain only as
+background for the rule ids below: requirements https://claude.ai/artifact/2wcJNGpbso4AMwTprxDFTX, architecture
+spec https://claude.ai/artifact/D5XpkSDsur1qkQYHbLsfzh. `STATUS.md` says where the work stands; `docs/decisions/`
 records each technical choice and why.
 
 The player never sees labels, tints or readouts explaining the land; generator data views are development tools.
@@ -62,7 +62,9 @@ Cite the id in a code comment where a rule shapes the code.
 - Keep `WORKLIST.md` (gitignored) current. A Stop hook refuses to end a turn with open items unless a `WAITING:`
   line says why. Long commands and waits run in the background (a hook enforces it). Checkpoints never stop work.
 - Prove a milestone with its done-when line turned into a test or check; record numbers in STATUS.md. Never weaken
-  or delete a test to make it pass. Write a decision record when choosing between real alternatives.
+  or delete a test to make it pass. Tests from before the replan (2026-12-13) stay only if they support code the
+  current work uses or test an implementation the plan will actually use; delete the rest rather than preserve them,
+  so old design does not harden into new milestones. Write a decision record when choosing between real alternatives.
 - At the start of every session read `docs/Linger.md` and `STATUS.md` before anything else. On a bare "continue",
   state the done-when line being picked up and a five-line plan, then work. If STATUS.md does not say what is next,
   say so; don't guess.
@@ -79,6 +81,10 @@ Cite the id in a code comment where a rule shapes the code.
   - Reports are three lines: the done-when line, what Jeremy can now see or run, what failed twice. Say "exists and
     passes its own test" when that is all "done" means.
   - After two tries at the same problem without a gain, stop and say what is actually wrong instead of a third try.
+  - After a second design fails on the same done-when line, do not start a third. Question the line and the rules
+    around it (which of them the promise really needs, see decision 0028) and bring that to Jeremy in three lines.
+  - Write done-when lines as rungs Jeremy can see, plainest fault first, each one mergeable. Not as
+    "indistinguishable from real data"; statistics are guard rails.
   - Ideas outside the current milestone go under Later in `docs/Linger.md`, not into the work.
   - If Jeremy changes direction in chat, ask once whether it goes into `docs/Linger.md` or under Later, then follow it.
   - If Jeremy says it looks wrong while the measures pass, the measure is wrong: fix the test before polishing.

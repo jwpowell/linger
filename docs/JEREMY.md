@@ -69,8 +69,9 @@ looked?" is worth more than reading any code, because if the done-when is right 
 it is wrong, good code does not help.
 
 Ask for design detail only at the hard part of each milestone, and ask for one page with the alternatives
-considered. For M1 that part is the band between 78 km and 600 m, where mountain building and river networks have
-to become real processes. The rest of M1 is plumbing and you can leave it alone.
+considered. The hardest one is the band between 78 km and 600 m, where mountain building and river networks have
+to become real processes. It was first put inside M1 and is now its own milestone, M2.5 (decision 0028). The rest
+of M1 is plumbing and you can leave it alone.
 
 ## What Claude is good and bad at here
 
