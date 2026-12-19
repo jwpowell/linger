@@ -684,7 +684,11 @@ impl Renderer {
         debug_assert_eq!(verts.len(), crate::globe::VERTS);
         let vo = p.v0 as usize + slot as usize * crate::globe::VERTS;
         self.vertices.write(vo * size_of::<Vertex>(), verts);
-        p.pending.push(slot);
+        // One build per structure per batch: two builds into one structure in one call are not
+        // allowed (VUID 03698) and corrupt it.
+        if !p.pending.contains(&slot) {
+            p.pending.push(slot);
+        }
         let key = MeshKey::Planet(slot);
         let k = kind as usize;
         let old = p.kind[slot as usize] as usize;

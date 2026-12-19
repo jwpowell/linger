@@ -455,9 +455,12 @@ impl Globe {
                     dir: b.dir,
                     cap: b.cap,
                     kind: want as u8,
-                    seen: 0,
+                    // In use from the frame it arrives: its structure is built in this frame's
+                    // commands, so `slot` must not hand it out again before then (it did, with
+                    // every slot taken, and one structure was built twice in one batch: a GPU hang).
+                    seen: frame,
                     used: frame,
-                    drawn: 0,
+                    drawn: frame,
                 },
             );
             self.uploads.push((slot, want as u8, b.verts));
@@ -690,6 +693,37 @@ mod tests {
         assert!((area - 6.0).abs() < 1e-9, "{area}");
         assert!(globe.stats.finest >= 9, "finest level {}", globe.stats.finest);
         assert!(d.len() < SLOTS / 2, "{} tiles drawn", d.len());
+    }
+
+    /// With every slot taken (a 4K window low over the ground), a slot is never handed out again
+    /// while a frame in flight may still read it: not in the frame it was filled, and not while
+    /// the last frame (which may still be on the GPU) draws it. Reusing one in its own frame built one structure twice in one
+    /// batch, which corrupted it and hung the GPU (playtest-9 at 3840 x 2060).
+    #[test]
+    fn a_full_pool_never_reuses_a_slot_in_flight() {
+        let g: &'static Global = Box::leak(Box::new(Global::generate(1)));
+        let r = g.radius_m;
+        let mut globe = Globe::new(g);
+        let dir = DVec3::new(0.3, 0.5, 0.8).normalize();
+        let px_angle = 2.0 * (32.5f64.to_radians()).tan() / 4320.0;
+        let at = |f: u64| dir * (r + 2.0e6 * 0.985f64.powi(f as i32));
+        globe.update(&View { cam: at(1), vel: DVec3::ZERO, px_angle, frame: 1, cut: true, coarser: 0 });
+        globe.uploads.clear();
+        let mut last: BTreeSet<u32> = BTreeSet::new();
+        let mut most = 0;
+        for f in 2..500u64 {
+            let vel = (at(f + 1) - at(f)) * 60.0;
+            let d = globe.update(&View { cam: at(f), vel, px_angle, frame: f, cut: false, coarser: 0 });
+            let up: Vec<u32> = globe.uploads.drain(..).map(|(s, _, _)| s).collect();
+            let unique: BTreeSet<u32> = up.iter().copied().collect();
+            assert_eq!(unique.len(), up.len(), "frame {f}: a slot filled twice in one frame");
+            for s in &unique {
+                assert!(!last.contains(s), "frame {f}: slot {s} refilled while the last frame draws it");
+            }
+            last = d.iter().map(|t| t.slot).collect();
+            most = most.max(globe.stats.resident);
+        }
+        assert_eq!(most, SLOTS, "the pool must fill for this test to mean anything");
     }
 
     #[test]
