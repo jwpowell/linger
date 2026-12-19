@@ -11,7 +11,7 @@ Updated 2026-12-19, end of session 5 (Opus, Jeremy away an hour). Report 3c5f03a
 - Frames: headless 2560x1440 60 fps, none over 50 ms, GPU max 15.4 ms; 1600x900 window, real keys, longest 27 ms.
   Full-size window not measurable through nested Xwayland. Terrain matches the map: unit test, 0.01 cell.
 - verify.py planet suite (`--suite planet`) found planet sessions did not replay (clock logged before the 09:30
-  start); fixed, they replay exactly.
+  start); fixed: 29 of 29 checkpoints. Quick suite passes.
 - Next: Jeremy plays `playtest-9` (3c5f03a1#q1: close M2 on his eye for the full-size window?); then the merge.
 
 ## Before the replan (history)
