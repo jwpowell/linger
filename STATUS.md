@@ -9,11 +9,11 @@ Updated 2026-12-19. M1 (map), branch `claude/relief` (unmerged). Line: "Mountain
 - Tried (0027): carried floors (hollows 0.118 -> 0.009, slope 0.331, cliffs on cell lines, seam 6.0), then shared
   heights on cell lines (cfa42a6a#q1): sides meet, grid lines remain (walls on lines, seam 9.5, slope 0.06).
 - Wrong: children drain inside their parent (0025), so every divide is a straight cell line; ground that follows
-  the tree has its ridges there whatever draws it (0027, last section).
-- Waiting for Jeremy on 58457b7c#q1 (docs/reports/2026-12-19-1114-shared-ridges.html, branch claude/reports):
-  park the line (recommended), rework the tree, or bend the lattice. Start none of them unasked.
-- Next meanwhile: "While panning or zooming, a tile is on screen within 100 ms ...", measured on the map as it is.
-- Not playable: nothing new is in the map; the last playtest tag is unchanged.
+  the tree has its ridges there whatever draws it (0027, last section). Waiting for Jeremy on 58457b7c#q1 (report
+  2026-12-19-1114-shared-ridges, claude/reports): park the line (recommended), rework the tree, or bend the lattice.
+- Map speed line met 2026-12-19 (`scripts/map_check.sh release`, 2560x1440): pan and zoom worst 59 ms; jumps
+  sharp in 274 ms at worst (limit 1 s); whole-planet jumps 2 ms (levels 0 to 3 stay loaded); no hole; regen 0.17 s.
+- Next: Jeremy's answer. Not playable: nothing new shows in the map; the last playtest tag is unchanged.
 
 ## Before the replan (history)
 

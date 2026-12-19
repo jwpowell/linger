@@ -27,6 +27,10 @@ const EMPTY: u64 = u64::MAX;
 const CELL0_M: f64 = 78_200.0;
 /// Pixels beyond the window edge whose tiles are fetched ahead of a pan.
 const PREFETCH_MARGIN_PX: f64 = 256.0;
+/// Tiles of this level and coarser (510 of them) are built once per planet and never evicted, so a
+/// view from the top of the map is sharp wherever it jumps (M1: "jumps between places seen from
+/// high altitude show no visible delay"), and any other jump starts from cells 10 km wide.
+const PIN_LEVEL: u8 = 3;
 
 struct Queue {
     jobs: Vec<TileId>,
@@ -206,6 +210,24 @@ pub struct Tiles {
     build_ms: Vec<f64>,
     wanted_prev: HashSet<TileId>,
     prefetch: HashSet<TileId>,
+    /// Tiles of PIN_LEVEL and coarser not yet resident.
+    pins: Vec<TileId>,
+}
+
+/// Every tile of levels 1 to PIN_LEVEL, coarsest first (the roots are built with the planet).
+fn pins() -> Vec<TileId> {
+    let mut v = Vec::new();
+    for level in 1..=PIN_LEVEL {
+        let n = TileId::tiles_per_edge(level);
+        for face in 0..6u8 {
+            for y in 0..n {
+                for x in 0..n {
+                    v.push(TileId { face, level, x, y });
+                }
+            }
+        }
+    }
+    v
 }
 
 impl Tiles {
@@ -244,6 +266,7 @@ impl Tiles {
             build_ms: Vec::new(),
             wanted_prev: HashSet::new(),
             prefetch: HashSet::new(),
+            pins: pins(),
         };
         t.build_roots(g);
         t
@@ -275,6 +298,7 @@ impl Tiles {
         self.arrived.clear();
         self.wanted_prev.clear();
         self.prefetch.clear();
+        self.pins = pins();
         self.build_roots(g);
     }
 
@@ -316,6 +340,13 @@ impl Tiles {
                 p = t.parent();
             }
         }
+        // After what the view draws, before what it may draw next: the pinned levels.
+        self.pins.retain(|id| !self.resident.contains_key(id));
+        for &id in &self.pins {
+            if !self.requested.contains_key(&id) && !q.taken.contains(&id) {
+                jobs.push(id);
+            }
+        }
         self.prefetch.clear();
         for &id in prefetch {
             if let Some(r) = self.resident.get_mut(&id) {
@@ -346,7 +377,7 @@ impl Tiles {
             let Some(t0) = self.requested.remove(&b.id) else {
                 // Prefetched, or no longer wanted: keep it (prefetched ones may evict older tiles,
                 // never ones drawn this frame), it is likely wanted soon.
-                if self.prefetch.contains(&b.id) || !self.free.is_empty() {
+                if b.id.level <= PIN_LEVEL || self.prefetch.contains(&b.id) || !self.free.is_empty() {
                     self.upload(b.id, &b.grid, g, frame.saturating_sub(1));
                 }
                 continue;
@@ -361,9 +392,12 @@ impl Tiles {
         let slot = match self.free.pop() {
             Some(s) => s,
             None => {
-                // Evict the least recently used tile that this frame does not draw; roots stay.
-                let Some((&victim, _)) =
-                    self.resident.iter().filter(|(t, r)| t.level > 0 && r.used < frame).min_by_key(|(_, r)| r.used)
+                // Evict the least recently used tile that this frame does not draw; pinned levels stay.
+                let Some((&victim, _)) = self
+                    .resident
+                    .iter()
+                    .filter(|(t, r)| t.level > PIN_LEVEL && r.used < frame)
+                    .min_by_key(|(_, r)| r.used)
                 else {
                     return false;
                 };
