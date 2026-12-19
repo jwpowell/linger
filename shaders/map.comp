@@ -63,6 +63,15 @@ layout(std430, binding = 5) readonly buffer Layers {
     uint v[];
 } L;
 
+// On-screen text in the window (playtest help, typed seed or note; crates/engine/src/map/gpu.rs
+// set_hud): x columns, y rows, z scale, w shown; then one byte a character. Never in captures.
+layout(std430, binding = 6) readonly buffer Hud {
+    uvec4 hud_info;
+    uint hud_text[];
+};
+
+#include "hud.glsl"
+
 layout(std430, binding = 4) buffer Stats {
     uint holes;    // pixels on the planet with no tile at all
     uint coarser;  // pixels drawn from an ancestor of the wanted tile
@@ -215,13 +224,42 @@ vec3 tint(float e) {
     return C[5];
 }
 
+// Write a pixel (display-encoded colour) with the on-screen text over it: white glyphs on a
+// dimmed band behind each line's text, top left.
+void put(uvec2 px, vec3 c) {
+    if (hud_info.w != 0u) {
+        int sc = int(hud_info.z);
+        ivec2 q = ivec2(px) - ivec2(16);
+        ivec2 cell = ivec2(8 * sc, 10 * sc);
+        if (q.x >= 0 && q.y >= 0) {
+            ivec2 rc = q / cell;
+            if (rc.x < int(hud_info.x) && rc.y < int(hud_info.y)) {
+                uint row_start = uint(rc.y) * hud_info.x;
+                uint len = 0u;
+                for (uint i = 0u; i < hud_info.x; i++) {
+                    uint ch = (hud_text[(row_start + i) >> 2] >> (((row_start + i) & 3u) * 8u)) & 255u;
+                    if (ch > 32u) len = i + 1u;
+                }
+                if (uint(rc.x) <= len && len > 0u) {
+                    c *= 0.3;
+                    ivec2 g = (q - rc * cell) / sc - ivec2(0, 1);
+                    uint idx = row_start + uint(rc.x);
+                    uint ch = (hud_text[idx >> 2] >> ((idx & 3u) * 8u)) & 255u;
+                    if (glyph_bit(ch, g)) c = vec3(1.0);
+                }
+            }
+        }
+    }
+    imageStore(out_img, ivec2(px), vec4(c, 1));
+}
+
 void main() {
     uvec2 px = gl_GlobalInvocationID.xy;
     if (px.x >= P.width || px.y >= P.height) return;
     dvec2 s = (dvec2(px) + 0.5 - dvec2(P.width, P.height) * 0.5) * P.m_per_px / P.radius_m;
     double rr = dot(s, s);
     if (rr >= 1.0) {
-        imageStore(out_img, ivec2(px), vec4(srgb(vec3(0.004, 0.005, 0.008)), 1));
+        put(px, srgb(vec3(0.004, 0.005, 0.008)));
         return;
     }
     dvec3 d = P.centre.xyz * sqrt(1.0 - rr) + P.east.xyz * s.x - P.north.xyz * s.y;
@@ -253,7 +291,7 @@ void main() {
     }
     if (slot < 0) {
         atomicAdd(ST.holes, 1);
-        imageStore(out_img, ivec2(px), vec4(1, 0, 1, 1));
+        put(px, vec3(1, 0, 1));
         return;
     }
     if (level < want) atomicAdd(ST.coarser, 1);
@@ -384,5 +422,5 @@ void main() {
         c *= mix(0.8, 1.0, clamp(shade, 0.0, 1.6) / 1.6) * 1.05;
     }
     c = mix(c, vec3(0.03, 0.18, 0.60), river);
-    imageStore(out_img, ivec2(px), vec4(srgb(clamp(c, 0.0, 1.0)), 1));
+    put(px, srgb(clamp(c, 0.0, 1.0)));
 }

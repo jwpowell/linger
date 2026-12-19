@@ -19,6 +19,9 @@ pub const TABLE: usize = 8192;
 /// Bytes of the parameter header before the table (std430 layout of `Params` in map.comp).
 pub const HEADER: usize = 144;
 const SIDE: usize = linger_planet::tile::SIDE as usize;
+/// On-screen text (playtest help, typed seed or note): columns and rows, one byte a character.
+pub const HUD_COLS: usize = 120;
+pub const HUD_ROWS: usize = 16;
 
 pub struct Swap {
     swapchain: vk::SwapchainKHR,
@@ -50,6 +53,8 @@ pub struct MapGpu {
     pub layers: Buffer,
     pub slots: Buffer,
     stats: Buffer,
+    hud: Buffer,
+    hud_shown: bool,
     readback: Option<Buffer>,
     swap: Option<Swap>,
     cmd: vk::CommandBuffer,
@@ -76,6 +81,7 @@ impl MapGpu {
             b(3, T::STORAGE_BUFFER),
             b(4, T::STORAGE_BUFFER),
             b(5, T::STORAGE_BUFFER),
+            b(6, T::STORAGE_BUFFER),
         ];
         let set_layout = unsafe {
             d.create_descriptor_set_layout(&vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings), None)?
@@ -85,7 +91,7 @@ impl MapGpu {
             unsafe { d.create_pipeline_layout(&vk::PipelineLayoutCreateInfo::default().set_layouts(&sls), None)? };
         let sizes = [
             vk::DescriptorPoolSize { ty: T::STORAGE_IMAGE, descriptor_count: 1 },
-            vk::DescriptorPoolSize { ty: T::STORAGE_BUFFER, descriptor_count: 5 },
+            vk::DescriptorPoolSize { ty: T::STORAGE_BUFFER, descriptor_count: 6 },
         ];
         let pool = unsafe {
             d.create_descriptor_pool(&vk::DescriptorPoolCreateInfo::default().max_sets(1).pool_sizes(&sizes), None)?
@@ -106,6 +112,9 @@ impl MapGpu {
             ctx.create_buffer((SLOTS * SIDE * SIDE * 12) as u64, usage, MemoryLocation::CpuToGpu, "map layers")?;
         let slots = ctx.create_buffer((SLOTS * 16) as u64, usage, MemoryLocation::CpuToGpu, "map slots")?;
         let stats = ctx.create_buffer(16, usage, MemoryLocation::GpuToCpu, "map stats")?;
+        let mut hud =
+            ctx.create_buffer((16 + HUD_COLS * HUD_ROWS) as u64, usage, MemoryLocation::CpuToGpu, "map hud")?;
+        hud.write(0, &[0u32; 4]);
         let cmd = unsafe {
             d.allocate_command_buffers(
                 &vk::CommandBufferAllocateInfo::default().command_pool(ctx.cmd_pool).command_buffer_count(1),
@@ -129,6 +138,8 @@ impl MapGpu {
             layers,
             slots,
             stats,
+            hud,
+            hud_shown: false,
             readback: None,
             swap: None,
             cmd,
@@ -190,7 +201,7 @@ impl MapGpu {
         let ii = [vk::DescriptorImageInfo::default().image_view(out.view).image_layout(vk::ImageLayout::GENERAL)];
         let bi = |b: &Buffer| [vk::DescriptorBufferInfo::default().buffer(b.buffer).range(vk::WHOLE_SIZE)];
         let (b1, b2, b3, b4) = (bi(&self.params), bi(&self.atlas), bi(&self.slots), bi(&self.stats));
-        let b5 = bi(&self.layers);
+        let (b5, b6) = (bi(&self.layers), bi(&self.hud));
         let w = |i: u32| vk::WriteDescriptorSet::default().dst_set(self.set).dst_binding(i);
         let writes = [
             w(0).descriptor_type(vk::DescriptorType::STORAGE_IMAGE).image_info(&ii),
@@ -199,6 +210,7 @@ impl MapGpu {
             w(3).descriptor_type(vk::DescriptorType::STORAGE_BUFFER).buffer_info(&b3),
             w(4).descriptor_type(vk::DescriptorType::STORAGE_BUFFER).buffer_info(&b4),
             w(5).descriptor_type(vk::DescriptorType::STORAGE_BUFFER).buffer_info(&b5),
+            w(6).descriptor_type(vk::DescriptorType::STORAGE_BUFFER).buffer_info(&b6),
         ];
         unsafe { self.ctx.device.update_descriptor_sets(&writes, &[]) };
         self.out = Some(out);
@@ -266,10 +278,27 @@ impl MapGpu {
         Ok(extent)
     }
 
-    /// Draw one frame and wait for it. With `capture`, returns the frame's RGBA8 pixels.
+    /// Text to draw over the map, top left, at `scale` screen pixels per font pixel; no lines
+    /// hides it. Lines are cut to HUD_COLS characters and HUD_ROWS lines; non-ASCII shows as '?'.
+    /// Captures never contain it (see `frame`).
+    pub fn set_hud(&mut self, lines: &[String], scale: u32) {
+        let mut chars = vec![0u8; HUD_COLS * HUD_ROWS];
+        for (r, l) in lines.iter().take(HUD_ROWS).enumerate() {
+            for (c, ch) in l.chars().take(HUD_COLS).enumerate() {
+                chars[r * HUD_COLS + c] = if ch.is_ascii() { ch as u8 } else { b'?' };
+            }
+        }
+        self.hud_shown = !lines.is_empty();
+        self.hud.write(0, &[HUD_COLS as u32, HUD_ROWS as u32, scale.max(1), u32::from(self.hud_shown)]);
+        self.hud.write(16, &chars);
+    }
+
+    /// Draw one frame and wait for it. With `capture`, returns the frame's RGBA8 pixels, drawn
+    /// without the on-screen text (the window shows that frame without it too).
     pub fn frame(&mut self, capture: bool) -> Result<(PixelStats, Option<Vec<u8>>)> {
         let d = self.ctx.device.clone();
         self.stats.write(0, &[0u32; 4]);
+        self.hud.write(12, &[u32::from(self.hud_shown && !capture)]);
         let mut image_index = None;
         if let (Some(sw), Some(f)) = (&self.swap, &self.ctx.swapchain_fn) {
             match unsafe { f.acquire_next_image(sw.swapchain, u64::MAX, self.acquired, vk::Fence::null()) } {
@@ -407,7 +436,9 @@ impl Drop for MapGpu {
             if let Some(mut o) = self.out.take() {
                 ctx.destroy_image(&mut o);
             }
-            for b in [&mut self.params, &mut self.atlas, &mut self.slots, &mut self.stats] {
+            for b in
+                [&mut self.params, &mut self.atlas, &mut self.layers, &mut self.slots, &mut self.stats, &mut self.hud]
+            {
                 ctx.destroy_buffer(b);
             }
             if let Some(mut r) = self.readback.take() {

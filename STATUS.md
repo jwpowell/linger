@@ -4,15 +4,14 @@ Updated 2026-12-19.
 
 ## Now
 
-Updated 2026-12-19 after a project review with Jeremy (decision 0028, `docs/Linger.md` changed, 58457b7c#q1 answered).
+Updated 2026-12-19, session 3 (after the project review, decision 0028).
 - M1 (map), branch `claude/relief` (unmerged, worktree `.claude/worktrees/relief`). Work from there.
 - Line in progress: "It closes with a playtest of the map as it is." Every other M1 line is met on this branch.
-- The mountains line left M1: rungs in M2.5 (after M2), statistics in M3; the promise rule is a tolerance. The
-  relief prototypes (`erode.rs`, `valley.rs`, `relief` tools) stay outside the cascade, untouched until M2.5.
-- Next: check the map against M1's "Success looks like" in a windowed run with real input; make the playtest
-  start in the map (`scripts/playtest.sh` runs `linger` with no arguments, the walking game; the map is `--map`);
-  tag `playtest-8`; on Jeremy's OK verify and merge to main; then M2's five-line plan. Steps in `WORKLIST.md`.
-- Not playable yet: the newest tag, `playtest-7`, is the walking build from before the replan.
+- Done for the playtest: a windowed `linger` opens the map (`--walk` for the walking game); on-screen help (H),
+  a typed seed (Enter), notes saved with a picture of the view (N, `sessions/map-notes/`). Driven with real X
+  input (XTest on a nested Xwayland). Generation parameters other than the seed are not exposed.
+- Next: Jeremy plays the map (`playtest-8`); on his OK verify and merge to main; then M2's five-line plan.
+- Mountains are M2.5 (decision 0028); the relief prototypes (`erode.rs`, `valley.rs`) stay outside the cascade.
 
 ## Before the replan (history)
 

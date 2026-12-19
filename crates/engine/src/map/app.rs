@@ -1,5 +1,6 @@
 //! Running the map: headless (an agent's, driven over the live link) or in a window (drag to pan,
-//! wheel to zoom about the pointer). Both answer the same `map.*` link methods (dev only, I16).
+//! wheel to zoom about the pointer, keys and on-screen help for a playtest: a typed seed, notes
+//! saved with a picture of the view). Both answer the same `map.*` link methods (dev only, I16).
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -51,6 +52,8 @@ const METHODS: &[(&str, &str)] = &[
 #[derive(Default)]
 struct Waiting {
     frames: Vec<(PathBuf, Replier)>,
+    /// Captures nobody waits on (a playtest note's picture).
+    shots: Vec<PathBuf>,
     settles: Vec<(Instant, Replier)>,
     tour: Option<Tour>,
 }
@@ -188,10 +191,15 @@ fn step(map: &mut Map, link: &Option<LinkServer>, w: &mut Waiting) -> Result<boo
             w.settles.push((Instant::now() + Duration::from_secs(30), t.reply));
         }
     }
-    let capture = !w.frames.is_empty();
+    let capture = !w.frames.is_empty() || !w.shots.is_empty();
     let pixels = map.frame(capture)?;
     if let Some(px) = pixels {
         let ext = map.gpu.extent;
+        for path in w.shots.drain(..) {
+            if let Err(e) = crate::telemetry::write_png(&path, ext.width, ext.height, png::ColorType::Rgba, &px) {
+                log::error!("note picture {}: {e:#}", path.display());
+            }
+        }
         for (path, r) in w.frames.drain(..) {
             match crate::telemetry::write_png(&path, ext.width, ext.height, png::ColorType::Rgba, &px) {
                 Ok(()) => r.ok(json!({"path": path.display().to_string(), "width": ext.width, "height": ext.height})),
@@ -255,6 +263,9 @@ pub fn run_windowed(a: MapArgs) -> Result<()> {
         cursor: (0.0, 0.0),
         keys: Keys::default(),
         shift: false,
+        help: true,
+        typing: None,
+        toast: None,
         error: None,
     };
     el.run_app(&mut app)?;
@@ -285,8 +296,30 @@ struct App {
     cursor: (f64, f64),
     keys: Keys,
     shift: bool,
+    /// The key list on screen (H toggles it).
+    help: bool,
+    /// A seed or note being typed: the keys type into it until Enter or Esc.
+    typing: Option<Typing>,
+    /// A short message on screen until the given time.
+    toast: Option<(String, Instant)>,
     error: Option<anyhow::Error>,
 }
+
+enum Typing {
+    Seed(String),
+    Note(String),
+}
+
+const HELP: &[&str] = &[
+    "drag, arrows or WASD  pan       wheel, E / Q  zoom       Home  whole planet",
+    "L / Shift+L  next / previous layer: relief, plates, uplift, temperature,",
+    "             rainfall, biomes, rivers, channels",
+    "PgUp / PgDn  next / previous seed       Enter  type a seed",
+    "N  write a note (saved with a picture of this view)      H  hide this help      Esc  quit",
+];
+
+/// Where playtest notes go, in the folder the map runs from (the playtest's frozen copy).
+const NOTES_DIR: &str = "sessions/map-notes";
 
 impl App {
     fn init(&mut self, el: &ActiveEventLoop) -> Result<()> {
@@ -305,13 +338,118 @@ impl App {
         Ok(())
     }
 
+    /// What the window shows over the map: where the view is, then help, typing or a message.
+    fn hud_lines(help: bool, typing: &Option<Typing>, toast: &Option<(String, Instant)>, map: &Map) -> Vec<String> {
+        let mut lines = vec![Self::status(map)];
+        if map.regen_ms.is_none() {
+            lines[0].push_str("   generating...");
+        }
+        match typing {
+            Some(Typing::Seed(t)) => lines.push(format!("seed: {t}_      (digits, Enter to generate, Esc to cancel)")),
+            Some(Typing::Note(t)) => lines.push(format!("note: {t}_      (Enter to save, Esc to cancel)")),
+            None => {}
+        }
+        if let Some((m, until)) = toast
+            && Instant::now() < *until
+        {
+            lines.push(m.clone());
+        }
+        if help {
+            lines.push(String::new());
+            lines.extend(HELP.iter().map(|l| l.to_string()));
+        } else {
+            lines.push("H  help".into());
+        }
+        lines
+    }
+
+    fn status(map: &Map) -> String {
+        let ext = map.gpu.extent;
+        let v = map.view.describe(map.tiles.global.radius_m, ext.width);
+        let span = v["span_m"].as_f64().unwrap_or(0.0);
+        let span = if span >= 2000.0 { format!("{:.0} km", span / 1000.0) } else { format!("{span:.1} m") };
+        let (lat, lon) = (v["lat"].as_f64().unwrap_or(0.0), v["lon"].as_f64().unwrap_or(0.0));
+        format!(
+            "seed {}   {}   {:.4} {}, {:.4} {}   {} across",
+            map.seed,
+            map.layer.name(),
+            lat.abs(),
+            if lat >= 0.0 { 'N' } else { 'S' },
+            lon.abs(),
+            if lon >= 0.0 { 'E' } else { 'W' },
+            span
+        )
+    }
+
+    fn say(&mut self, m: String) {
+        self.toast = Some((m, Instant::now() + Duration::from_secs(4)));
+    }
+
+    /// Save a note: a line in notes.md with the time, the view and the text, and a picture of the
+    /// view (taken on the next frame, without the on-screen text).
+    fn save_note(&mut self, text: &str) {
+        let Some(map) = self.map.as_ref() else { return };
+        let stamp = crate::engine::now_stamp();
+        let dir = PathBuf::from(NOTES_DIR);
+        let png = format!("{stamp}.png");
+        let line = format!("- {stamp}  {}  [{png}]\n  {text}\n", Self::status(map));
+        let r = std::fs::create_dir_all(&dir).and_then(|_| {
+            use std::io::Write;
+            std::fs::OpenOptions::new().create(true).append(true).open(dir.join("notes.md"))?.write_all(line.as_bytes())
+        });
+        match r {
+            Ok(()) => {
+                self.waiting.shots.push(dir.join(&png));
+                self.say(format!("note saved to {NOTES_DIR}/notes.md"));
+            }
+            Err(e) => self.say(format!("note not saved: {e}")),
+        }
+    }
+
+    /// A key while typing a seed or note. True if it was taken.
+    fn type_key(&mut self, code: KeyCode, text: Option<&str>) -> bool {
+        let Some(t) = self.typing.as_mut() else { return false };
+        let seed = matches!(t, Typing::Seed(_));
+        let buf = match t {
+            Typing::Seed(b) | Typing::Note(b) => b,
+        };
+        match code {
+            KeyCode::Escape => self.typing = None,
+            KeyCode::Backspace => {
+                buf.pop();
+            }
+            KeyCode::Enter | KeyCode::NumpadEnter => match self.typing.take() {
+                Some(Typing::Seed(b)) => match b.trim().parse::<u64>() {
+                    Ok(seed) => {
+                        if let Some(map) = self.map.as_mut() {
+                            map.regenerate(seed);
+                        }
+                    }
+                    Err(_) if b.trim().is_empty() => {}
+                    Err(_) => self.say(format!("not a seed: {b}")),
+                },
+                Some(Typing::Note(b)) if !b.trim().is_empty() => self.save_note(b.trim()),
+                _ => {}
+            },
+            _ => {
+                for ch in text.unwrap_or("").chars() {
+                    let ok = if seed { ch.is_ascii_digit() } else { !ch.is_control() };
+                    if ok && buf.len() < if seed { 20 } else { 100 } {
+                        buf.push(ch);
+                    }
+                }
+            }
+        }
+        true
+    }
+
     fn title(map: &Map) -> String {
         let ext = map.gpu.extent;
         let v = map.view.describe(map.tiles.global.radius_m, ext.width);
         let span = v["span_m"].as_f64().unwrap_or(0.0);
         let span = if span >= 2000.0 { format!("{:.0} km", span / 1000.0) } else { format!("{span:.1} m") };
         format!(
-            "Linger map [dev]  seed {}  {}  {:.4}°, {:.4}°  {} across  (drag pan, wheel zoom, L layer, PgUp/PgDn seed, Home planet)",
+            "Linger map [dev]  seed {}  {}  {:.4}°, {:.4}°  {} across",
             map.seed,
             map.layer.name(),
             v["lat"].as_f64().unwrap_or(0.0),
@@ -371,6 +509,10 @@ impl ApplicationHandler for App {
             WindowEvent::KeyboardInput { event, .. } => {
                 let down = event.state == ElementState::Pressed;
                 let PhysicalKey::Code(code) = event.physical_key else { return };
+                if down && self.type_key(code, event.text.as_deref()) {
+                    return;
+                }
+                let Some(map) = self.map.as_mut() else { return };
                 match code {
                     KeyCode::ArrowLeft | KeyCode::KeyA => self.keys.left = down,
                     KeyCode::ArrowRight | KeyCode::KeyD => self.keys.right = down,
@@ -388,6 +530,11 @@ impl ApplicationHandler for App {
                         }
                     }
                     KeyCode::ShiftLeft | KeyCode::ShiftRight => self.shift = down,
+                    KeyCode::KeyH if down && !event.repeat => self.help = !self.help,
+                    KeyCode::Enter | KeyCode::NumpadEnter if down && !event.repeat => {
+                        self.typing = Some(Typing::Seed(String::new()))
+                    }
+                    KeyCode::KeyN if down && !event.repeat => self.typing = Some(Typing::Note(String::new())),
                     KeyCode::Escape if down => {
                         self.map = None;
                         el.exit();
@@ -415,6 +562,9 @@ impl ApplicationHandler for App {
                         rad,
                     );
                 }
+                let lines = Self::hud_lines(self.help, &self.typing, &self.toast, map);
+                let scale = if ext.width >= 1800 { 2 } else { 1 };
+                map.gpu.set_hud(&lines, scale);
                 match step_frame(map, &self.link, &mut self.waiting) {
                     Ok(true) => {
                         self.map = None;

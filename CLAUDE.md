@@ -19,7 +19,9 @@ Digging and stone lifting are shelved (no player shaping of the world beyond foo
 cargo build --profile fast -p linger   # quick iteration build (target/fast); --release for timings and merges
 scripts/check.sh                       # gate: fmt, clippy -D warnings, unit tests; before every commit
 scripts/playtest.sh [REV]              # Jeremy plays a frozen copy of REV (default: newest playtest-N tag)
+linger                                 # in a window: the planet map (M1); --walk for the walking game
 linger --headless                      # an agent's game: ephemeral port, written to sessions/agent.addr
+linger --map --headless                # an agent's map, driven by `map.*` (lingerctl help)
 lingerctl help                         # drive the agent's game; --player reaches Jeremy's (127.0.0.1:47800)
 lingerctl probe.run name=shimmer       # in-game measurement kernels (shaders/probes/*.comp)
 scripts/verify.py                      # F2 suites: only as the gate for a merge to main
