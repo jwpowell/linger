@@ -10,7 +10,7 @@ rev=$(git tag --list 'playtest-*' --sort=-v:refname | head -1)
 rev=${rev:-main}
 if [[ $# -gt 0 && $1 != -- ]]; then rev=$1; shift; fi
 [[ ${1:-} == -- ]] && shift
-sha=$(git rev-parse --short "$rev")
+sha=$(git rev-parse --short "$rev^{commit}")
 play="$HOME/linger-play"
 dest="$play/$sha"
 if [[ ! -x $dest/linger ]]; then
