@@ -14,7 +14,7 @@ Under Xwayland one wheel notch arrives as two.
   xdrive.py move X Y               pointer to (X, Y) on the root window
   xdrive.py drag X0 Y0 X1 Y1 [steps]
   xdrive.py wheel N [X Y]          N notches (positive zooms in: button 4)
-  xdrive.py shift-key NAME
+  xdrive.py shift-key NAME [hold_s]  the key with Shift held (e.g. w 30: fly at full speed)
 """
 import ctypes, os, sys, time
 
@@ -85,7 +85,7 @@ x11.XFlush(d)
 if cmd == "key":
     key(a[0], float(a[1]) if len(a) > 1 else 0.05)
 elif cmd == "shift-key":
-    key(a[0], shift=True)
+    key(a[0], float(a[1]) if len(a) > 1 else 0.05, shift=True)
 elif cmd == "type":
     for ch in a[0]:
         key(NAMES.get(ch, ch.lower()), shift=ch.isupper())

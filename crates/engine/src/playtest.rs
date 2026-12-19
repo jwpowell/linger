@@ -193,8 +193,9 @@ pub const FLY_HELP: &[&str] = &[
     "W / S  fly the way you look, and back     A / D  sideways     Space / Ctrl  up, down",
     "Shift  full speed: your height above the ground every second (without it, four tenths)",
     "On the ground you walk (Shift: brisk). Space takes off again.",
-    "[ / ]  time -/+ 30 min (Shift: 5 min)     T  next time of day     O  back to orbit over this place",
-    "M  the map, centred here     N  write a note     H  hide this help",
+    "[ / ]  time -/+ 30 min (Shift: 5 min)     T  next time of day",
+    "O  back to orbit over this place     M  the map, centred here",
+    "N  write a note     H  hide this help",
 ];
 
 fn metres(x: f64) -> String {
