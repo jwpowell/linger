@@ -118,6 +118,9 @@ them. They walk for an hour and it holds together at every distance.
 - A blind judge comparing clay renders of our ground with clay-shaded scans of real ground cannot pick the real
   one more than 60% of the time.
 - Jeremy plays it and says it feels like a place.
+- Dry regions keep some closed basins that drain nowhere, with dry lake beds at their low points, as in Death
+  Valley and the Great Basin. Until M3 the generator drains every hollow, and M1's "almost no hollows" target
+  stands (Jeremy, 3f349b67#q1, 2026-12-19).
 
 ### Later, in no fixed order
 
