@@ -25,6 +25,7 @@ linger --map --headless                # an agent's map, driven by `map.*` (ling
 lingerctl help                         # drive the agent's game; --player reaches Jeremy's (127.0.0.1:47800)
 lingerctl probe.run name=shimmer       # in-game measurement kernels (shaders/probes/*.comp)
 scripts/verify.py                      # F2 suites: only as the gate for a merge to main
+scripts/xdrive.py                      # real input to a windowed game on a nested Xwayland (see its header)
 ```
 
 Crates: `link` (IF11 transport), `engine` (the `linger` binary; `gfx/` renderer and shader hot reload, `devlink.rs`
