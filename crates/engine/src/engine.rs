@@ -253,6 +253,8 @@ pub struct PlanetView {
     pub cut: bool,
     /// The tiles of the last frame drawn.
     pub draws: Vec<crate::globe::Draw>,
+    /// The one-pixel check, while the live link has it running (flycheck.rs).
+    pub check: Option<crate::flycheck::Checker>,
 }
 
 pub struct CaptureTask {
@@ -665,8 +667,14 @@ impl Engine {
             ReplayDriver { replay: rep, expected, matched: 0, states_matched: 0, mismatched: Vec::new() }
         });
         r.extent = extent;
-        let planet =
-            flight.map(|flight| PlanetView { flight, probe, globe: Globe::new(global), cut: true, draws: Vec::new() });
+        let planet = flight.map(|flight| PlanetView {
+            flight,
+            probe,
+            globe: Globe::new(global),
+            cut: true,
+            draws: Vec::new(),
+            check: None,
+        });
         let mut hud = crate::playtest::Hud::new(false);
         hud.planet = planet.is_some();
         let mut e = Self {
@@ -1595,6 +1603,19 @@ impl Engine {
                 cut: pv.cut,
             };
             pv.draws = pv.globe.update(&v);
+            if let Some(c) = &mut pv.check
+                && c.idle()
+            {
+                // The one-pixel check (dev): the next shot goes out when the last is done.
+                let tiles = pv.draws.iter().filter(|d| !d.hidden).map(|d| (d.id, d.kind)).collect();
+                c.send(crate::flycheck::Shot {
+                    cam: v.cam,
+                    px_angle: v.px_angle,
+                    frame: f,
+                    alt_m: pv.flight.alt,
+                    tiles,
+                });
+            }
             for (slot, kind, verts) in pv.globe.uploads.drain(..) {
                 self.r.planet_write(slot, kind, &verts)?;
             }

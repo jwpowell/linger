@@ -46,6 +46,10 @@ pub const METHODS: &[(&str, &str)] = &[
     ("camera.get", ""),
     ("fly.goto", "{lat, lon, alt_m?, heading_deg?, pitch_deg?} Planet game: put the player over a place (a jump)"),
     (
+        "fly.check",
+        "{start?, stop?} Planet game: how far the drawn tiles lie from the finest level, in pixels (M2). start begins a tally, stop ends it (a shot still being measured is left out); either way replies with the tally so far",
+    ),
+    (
         "fly.ground",
         "{points: [[lat, lon],...], level?: 10} Planet game: ground elevation (m, negative under the sea) at places",
     ),
@@ -800,6 +804,26 @@ impl Engine {
             }
             "overlay.list" => json!(self.scene.overlay),
             "camera.get" => json!(self.camera),
+            "fly.check" => {
+                let flag = |k: &str| p.get(k).and_then(|v| v.as_bool()).unwrap_or(false);
+                let g = self.global();
+                let Some(pv) = &mut self.planet else { bail!("this is the walking game; start with --fly") };
+                if flag("start") {
+                    pv.check = Some(crate::flycheck::Checker::new(g));
+                }
+                let Some(c) = &mut pv.check else { bail!("no tally is running: fly.check start=true") };
+                c.idle();
+                let t = c.total.clone();
+                if flag("stop") {
+                    pv.check = None;
+                }
+                json!({
+                    "shots": t.shots, "samples": t.samples, "over_one_px": t.over_one,
+                    "p50_px": t.quantile(0.5), "p95_px": t.quantile(0.95), "p99_px": t.quantile(0.99),
+                    "max_px": t.worst.as_ref().map_or(0.0, |w| round2(w.px)),
+                    "worst": t.worst,
+                })
+            }
             "fly.ground" => {
                 let level =
                     p.get("level").and_then(|v| v.as_u64()).unwrap_or(10).min(crate::globe::MAX_LEVEL as u64) as u8;

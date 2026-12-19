@@ -6,6 +6,7 @@ mod devlink;
 mod engine;
 mod env;
 mod flight;
+mod flycheck;
 mod gfx;
 mod globe;
 mod ground;

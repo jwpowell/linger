@@ -286,6 +286,10 @@ pub struct Draw {
     pub mask: u8,
     /// Instance flags of a fading child (common.glsl tile_fade), else 0.
     pub fade: u32,
+    /// Which of STEPS its mesh has.
+    pub kind: u8,
+    /// All of it is over the horizon (so it is not refined).
+    pub hidden: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -485,9 +489,9 @@ impl Globe {
         let (px, ahead, hidden, whole) = {
             let t = self.tiles.get_mut(&id).expect("a visited tile is resident");
             (t.seen, t.used) = (v.frame, v.frame);
-            let whole = Draw { id, slot: t.slot, centre: t.centre, mask: 0xff, fade: 0 };
+            let whole = Draw { id, slot: t.slot, centre: t.centre, mask: 0xff, fade: 0, kind: t.kind, hidden: false };
             let (px, ahead, hidden) = self.measure(&self.tiles[&id], v);
-            (px, ahead, hidden, whole)
+            (px, ahead, hidden, Draw { hidden, ..whole })
         };
         let can = id.level < MAX_LEVEL && !hidden;
         let s = self.split.get(&id).copied().unwrap_or(0);
@@ -545,7 +549,7 @@ impl Globe {
                 let t = self.tiles.get_mut(&c).expect("a fading child is resident");
                 (t.seen, t.used) = (v.frame, v.frame);
                 let (mask, fade) = if s2 == FADE_FRAMES { (0xff, 0) } else { (0x01, 4 | 8 | ramp << 8) };
-                out.push(Draw { id: c, slot: t.slot, centre: t.centre, mask, fade });
+                out.push(Draw { id: c, slot: t.slot, centre: t.centre, mask, fade, kind: t.kind, hidden: false });
             }
             if s2 < FADE_FRAMES {
                 out.push(Draw { mask: 0x02, ..whole });
