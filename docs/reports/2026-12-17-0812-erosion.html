@@ -1,0 +1,266 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="report-id" content="ca55e2a1">
+<title>Linger report, 2026-12-17 08:12 CST: mountains from uplift and erosion (M1)</title>
+<style>
+  :root {
+    --surface: #ffffff; --panel: #f6f6f4; --text: #191919; --text-2: #666666; --rule: #e2e2df;
+    --s1: #257de0; --accent: #f47230; --band: #e9e9e6; --good: #0aac23; --bad: #dc3c3d; --open: #b07a00;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --surface: #191919; --panel: #222220; --text: #efefef; --text-2: #9c9c9c; --rule: #383836;
+      --s1: #338ced; --accent: #e76624; --band: #333331; --good: #0aac23; --bad: #eb6263; --open: #d9a52a;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--surface); color: var(--text);
+         font: 16px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 980px; margin: 0 auto; padding: 32px 24px 64px; }
+  h1 { font-size: 28px; line-height: 1.2; margin: 0 0 4px; }
+  h2 { font-size: 20px; margin: 40px 0 10px; padding-top: 16px; border-top: 1px solid var(--rule); }
+  h3 { font-size: 16px; margin: 20px 0 6px; }
+  p, li { max-width: 72ch; }
+  .meta { color: var(--text-2); font-size: 14px; margin-bottom: 20px; }
+  .tldr { background: var(--panel); border-radius: 10px; padding: 16px 22px; }
+  .tldr ul { margin: 6px 0 0; padding-left: 20px; }
+  .tldr li { margin: 4px 0; }
+  .status { display: grid; grid-template-columns: 26px 1fr; gap: 6px 10px; margin: 12px 0; }
+  .dot { width: 14px; height: 14px; border-radius: 50%; margin-top: 5px; }
+  .dot.met { background: var(--good); } .dot.not { background: var(--bad); } .dot.open { background: var(--open); }
+  .status .why { color: var(--text-2); font-size: 14px; }
+  figure { margin: 18px 0; }
+  figcaption { color: var(--text-2); font-size: 14px; margin-top: 6px; max-width: 80ch; }
+  .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  .pair img, .single img { width: 100%; height: auto; border-radius: 6px; display: block; }
+  .single { max-width: 460px; }
+  .chain { display: flex; flex-wrap: wrap; align-items: stretch; gap: 0; margin: 14px 0; }
+  .chain div { background: var(--panel); border-radius: 8px; padding: 10px 12px; flex: 1 1 150px; font-size: 14px; }
+  .chain div b { display: block; font-size: 13px; color: var(--text-2); font-weight: 600; margin-bottom: 2px; }
+  .chain .arrow { flex: 0 0 22px; background: none; padding: 0; display: flex; align-items: center;
+                  justify-content: center; color: var(--text-2); font-size: 18px; }
+  .chain .hot { outline: 2px solid var(--accent); }
+  .chart { width: 100%; height: auto; font: 13px system-ui, sans-serif; }
+  .chart .label { fill: var(--text); } .chart .tick, .chart .note { fill: var(--text-2); font-size: 12px; }
+  .chart .grid { stroke: var(--rule); stroke-width: 1; }
+  .chart .band { fill: var(--band); }
+  .chart .m-real { fill: var(--text-2); } .chart .m-now { fill: var(--text); }
+  .chart .m-try { fill: var(--s1); } .chart .m-diag { fill: var(--accent); }
+  .chart .hit:hover rect + rect { stroke: var(--text); stroke-width: 1.5; }
+  .legend { display: flex; gap: 18px; flex-wrap: wrap; font-size: 13px; color: var(--text-2); margin: 4px 0 0; }
+  .legend span::before { content: ""; display: inline-block; width: 12px; height: 12px; border-radius: 3px;
+                         margin-right: 6px; vertical-align: -1px; background: var(--c); }
+  table { border-collapse: collapse; font-size: 14px; margin: 10px 0; }
+  th, td { text-align: left; padding: 6px 12px 6px 0; border-bottom: 1px solid var(--rule); vertical-align: top; }
+  th { color: var(--text-2); font-weight: 600; }
+  ol li, ul li { margin: 6px 0; }
+  .q { background: var(--panel); border-radius: 8px; padding: 12px 16px; margin: 10px 0; }
+  .q b { display: block; }
+  .small { font-size: 14px; color: var(--text-2); }
+  details { margin: 8px 0; } summary { cursor: pointer; color: var(--text-2); font-size: 14px; }
+  .ref { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--text-2); background: var(--band);
+         border: 0; border-radius: 4px; padding: 2px 7px; cursor: pointer; vertical-align: 1px; }
+  .ref:hover { color: var(--text); } .ref.copied::after { content: " copied"; color: var(--good); }
+  .q .ref { margin-right: 8px; } .q b { display: inline; } .q .qt { display: block; margin-bottom: 4px; }
+  @media (max-width: 700px) { .pair { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<main>
+<h1>Mountains from uplift and erosion</h1>
+<div class="meta"><button class="ref" data-copy="ca55e2a1" title="Click to copy; paste it in chat to refer to this report">ca55e2a1</button>
+  Report of 2026-12-17, 08:12 CST · Milestone M1 (the map) · Work on branch
+  <code>claude/relief</code>, not merged · Written by Claude for Jeremy</div>
+
+<div class="tldr">
+<b>In short</b>
+<ul>
+  <li><b>The new approach works on one patch of ground.</b> Mountains are now made the way real ones are: the ground
+    is pushed up and rivers cut it down until the two balance. On a 250 km patch the closed hollows are gone (20%
+    of the land before, 0% now), and the typical slope is like the Himalaya's at the same scale (0.20, against
+    0.15 for Annapurna and 0.02 before).</li>
+  <li><b>The problem now is speed, and the fix for speed broke something.</b> Doing that for every map tile would
+    take about 28 s, and a jump has to be sharp within 1 s. So it was split into two cheap stages (10 km, then
+    1.2 km pieces) and the overlapping pieces were blended. That brings it to about 1 s, but blending puts the
+    hollows back.</li>
+  <li><b>Why blending fails:</b> two neighbouring pieces put their valleys in different places, and averaging a
+    valley with a ridge gives a valley with a dam across it. Two tries, no gain, so I stopped to write this.</li>
+  <li><b>Next:</b> let the fine pieces only cut down, never build up, and combine them by taking the lower of the
+    two instead of the average. Ground made that way always drains. The first result to look for: the orange in the
+    left picture below gone, with the valleys kept.</li>
+</ul>
+</div>
+
+<h2>Where M1 stands</h2>
+<p>Its done-when goals, from <code>docs/Linger.md</code>. No goal changed state today. The work moved one goal
+forward.</p>
+<div class="status">
+  <div class="dot met"></div><div>Every level averages exactly to the level above <span class="why">(the promise, as a test)</span></div>
+  <div class="dot met"></div><div>A river at planet scale is the same river at 10 m, never uphill</div>
+  <div class="dot met"></div><div>Same seed, same planet, bit for bit, whatever order tiles are asked for</div>
+  <div class="dot met"></div><div>Tiles work everywhere, across cube-face edges too</div>
+  <div class="dot open"></div><div>Tiles within 100 ms while panning and zooming; jumps sharp within 1 s; regenerate under 5 s
+    <span class="why">The line was rewritten yesterday (your answer to 3f349b67#q2) and not yet measured against.
+    The new mountain work adds cost, so it is measured once that work is in the map.</span></div>
+  <div class="dot not"></div><div>Mountains as steep as real ones, with slope and drainage statistics in the real range
+    <span class="why">This report's subject. Right on one patch at 1.2 km; not yet in the map.</span></div>
+  <div class="dot open"></div><div>Jeremy pans for ten minutes and finds no place that looks like noise
+    <span class="why">Judged at a playtest, once the mountains are in the map.</span></div>
+</div>
+
+<h2>The problem, from the top</h2>
+<div class="chain">
+  <div><b>Promise</b>The ground you land on is the ground you saw from orbit.</div><div class="arrow">→</div>
+  <div><b>Rule</b>Every tile is worked out the same way, whichever tile you ask for first.</div><div class="arrow">→</div>
+  <div><b>Mechanism</b>Erosion is solved on small overlapping pieces, each from planet data only.</div><div class="arrow">→</div>
+  <div class="hot"><b>Side effect</b>Neighbouring pieces disagree about where valleys go, so blending them dams valleys.</div><div class="arrow">→</div>
+  <div><b>Why it matters</b>Dammed valleys are closed hollows: water with nowhere to go, the thing that reads as noise.</div>
+</div>
+<figure>
+  <div class="pair">
+    <img src="2026-12-17-0812-erosion/cascade-today.jpg" alt="Generated range today: smooth, with many orange hollows">
+    <img src="2026-12-17-0812-erosion/one-window.jpg" alt="Generated range, one eroded window: branching valleys, no hollows">
+  </div>
+  <figcaption>The same 270 km of a generated young range, shaded relief, sun from the upper left, closed hollows in
+    orange. <b>Left:</b> the generator today, a smooth surface pocked with hollows. <b>Right:</b> step 1, uplift
+    against erosion in one window: branching valleys everywhere, no hollows. The straight diagonal line is a
+    leftover: the push behind the mountains jumps from one 78 km planet cell to the next, and the fix is known.</figcaption>
+</figure>
+<figure>
+  <div class="pair">
+    <img src="2026-12-17-0812-erosion/two-stage.jpg" alt="Generated range, two blended stages: real-looking valleys with orange along valley floors">
+    <img src="2026-12-17-0812-erosion/real-annapurna.jpg" alt="Real Annapurna region at the same spacing">
+  </div>
+  <figcaption><b>Left:</b> the fast two-stage version. Its valley pattern is the closest to real yet, but orange runs
+    along the valley floors where neighbouring pieces disagreed. <b>Right:</b> the real Annapurna region, at the
+    same scale. Its orange is mostly narrow valley floors falling between the 1.4 km sample points (a measuring
+    effect), and its lowland is the Ganges plain.</figcaption>
+</figure>
+
+<h2>What was tried, and the result</h2>
+<figure>
+<svg viewBox="0 0 730 206" role="img" aria-label="Typical slope at 1.4 km spacing" class="chart">
+<rect x="497.2" y="22" width="3.0" height="150" class="band"><title>Real Annapurna at the same spacing: 0.15</title></rect>
+<text x="501.2" y="18" class="note">real range</text>
+<line x1="290.0" x2="290.0" y1="22" y2="172" class="grid"/><text x="290.0" y="188" class="tick" text-anchor="middle">0</text>
+<line x1="430.0" x2="430.0" y1="22" y2="172" class="grid"/><text x="430.0" y="188" class="tick" text-anchor="middle">0.10</text>
+<line x1="570.0" x2="570.0" y1="22" y2="172" class="grid"/><text x="570.0" y="188" class="tick" text-anchor="middle">0.20</text>
+<line x1="710.0" x2="710.0" y1="22" y2="172" class="grid"/><text x="710.0" y="188" class="tick" text-anchor="middle">0.30</text>
+<text x="500" y="204" class="tick" text-anchor="middle">typical slope between cells 1.4 km apart</text>
+<text x="280" y="47" class="label" text-anchor="end">Real Annapurna</text>
+<g class="hit"><rect x="290" y="28" width="420" height="30" fill="transparent"/><rect x="497.2" y="37" width="8.0" height="12" rx="4" class="m-real"/><title>Real Annapurna: 0.15</title></g>
+<text x="280" y="77" class="label" text-anchor="end">Generator today (4 ranges)</text>
+<g class="hit"><rect x="290" y="58" width="420" height="30" fill="transparent"/><rect x="320.8" y="67" width="8.0" height="12" rx="4" class="m-now"/><title>Generator today (4 ranges): 0.02 to 0.02</title></g>
+<text x="280" y="107" class="label" text-anchor="end">Step 1: one big window (4 ranges)</text>
+<g class="hit"><rect x="290" y="88" width="420" height="30" fill="transparent"/><rect x="346.0" y="97" width="226.8" height="12" rx="4" class="m-try"/><title>Step 1: one big window (4 ranges): 0.04 to 0.20</title></g>
+<text x="280" y="137" class="label" text-anchor="end">Two stages, blended</text>
+<g class="hit"><rect x="290" y="118" width="420" height="30" fill="transparent"/><rect x="542.0" y="127" width="8.0" height="12" rx="4" class="m-try"/><title>Two stages, blended: 0.18</title></g>
+<text x="280" y="167" class="label" text-anchor="end">Two stages, hollows filled</text>
+<g class="hit"><rect x="290" y="148" width="420" height="30" fill="transparent"/><rect x="529.4" y="157" width="8.0" height="12" rx="4" class="m-try"/><title>Two stages, hollows filled: 0.17</title></g>
+</svg>
+  <div class="legend">
+    <span style="--c: var(--text-2)">real data</span><span style="--c: var(--text)">generator today</span>
+    <span style="--c: var(--s1)">a try</span><span style="--c: var(--accent)">variant</span>
+  </div>
+  <figcaption>Typical slope at 1.4 km spacing. All the erosion versions bring it from far too flat to about real. The
+    steep 50 to 70% slopes of the done-when line are measured at 30 m, where the finer levels add gullies on top
+    (a later step). Hover a bar for its numbers.</figcaption>
+</figure>
+<figure>
+<svg viewBox="0 0 730 206" role="img" aria-label="Share of land in closed hollows at 1.4 km spacing" class="chart">
+<rect x="370.6" y="22" width="48.7" height="150" class="band"><title>Annapurna, Southern Alps, Taiwan: 4.8% to 7.7%</title></rect>
+<text x="423.4" y="18" class="note">real range</text>
+<line x1="290.0" x2="290.0" y1="22" y2="172" class="grid"/><text x="290.0" y="188" class="tick" text-anchor="middle">0%</text>
+<line x1="458.0" x2="458.0" y1="22" y2="172" class="grid"/><text x="458.0" y="188" class="tick" text-anchor="middle">10%</text>
+<line x1="626.0" x2="626.0" y1="22" y2="172" class="grid"/><text x="626.0" y="188" class="tick" text-anchor="middle">20%</text>
+<text x="500" y="204" class="tick" text-anchor="middle">share of land in closed hollows (lower is better)</text>
+<text x="280" y="47" class="label" text-anchor="end">Real young mountains (3 regions)</text>
+<g class="hit"><rect x="290" y="28" width="420" height="30" fill="transparent"/><rect x="370.6" y="37" width="48.7" height="12" rx="4" class="m-real"/><title>Real young mountains (3 regions): 4.8% to 7.7%</title></g>
+<text x="280" y="77" class="label" text-anchor="end">Generator today (4 ranges)</text>
+<g class="hit"><rect x="290" y="58" width="420" height="30" fill="transparent"/><rect x="585.7" y="67" width="65.5" height="12" rx="4" class="m-now"/><title>Generator today (4 ranges): 17.6% to 21.5%</title></g>
+<text x="280" y="107" class="label" text-anchor="end">Step 1: one big window (4 ranges)</text>
+<g class="hit"><rect x="290" y="88" width="420" height="30" fill="transparent"/><rect x="290.0" y="97" width="8.0" height="12" rx="4" class="m-try"/><title>Step 1: one big window (4 ranges): 0.0%</title></g>
+<text x="280" y="137" class="label" text-anchor="end">Two stages, blended</text>
+<g class="hit"><rect x="290" y="118" width="420" height="30" fill="transparent"/><rect x="422.7" y="127" width="8.0" height="12" rx="4" class="m-try"/><title>Two stages, blended: 7.9%</title></g>
+<text x="280" y="167" class="label" text-anchor="end">Two stages, hollows filled</text>
+<g class="hit"><rect x="290" y="148" width="420" height="30" fill="transparent"/><rect x="332.0" y="157" width="8.0" height="12" rx="4" class="m-diag"/><title>Two stages, hollows filled: 2.5%</title></g>
+</svg>
+  <div class="legend">
+    <span style="--c: var(--text-2)">real data</span><span style="--c: var(--text)">generator today</span>
+    <span style="--c: var(--s1)">a try</span><span style="--c: var(--accent)">variant</span>
+  </div>
+  <figcaption>Closed hollows at the same spacing. At this coarse spacing real ground shows some too (narrow valleys
+    between sample points), so the gray band is wider than the under-2% real figure at 30 m. The blended version
+    sits near the band, but its hollows are deep: 4.2% of the land in hollows over 100 m deep, against 0.5 to 1.4%
+    real. Filling them leaves flat lake beds that break the river-profile law (concavity 2.1, real 0.1 to 0.3 here,
+    0.3 to 0.7 in channels).</figcaption>
+</figure>
+
+<h2>What we found</h2>
+<p><b>Erosion is the right generator.</b> One rule (rock rises, rivers cut, slopes fail past a limit) gave the
+right slopes, river branching (Hack's exponent 0.57 to 0.60; real 0.52 to 0.57) and no hollows, with nothing
+tuned per place. This confirms the direction you suggested yesterday.</p>
+<p><b>It can't run as one big piece per tile.</b> The map reads a wide ring of neighbours at the coarse levels,
+so a tile would need about 100 big solves (28 s). Two small stages cost 70 ms plus about 1 ms a piece, which fits.</p>
+<p><b>Blending independent pieces can't work.</b> In one sentence: if one piece has a valley where its neighbour
+has a ridge, every mix of the two is a dammed valley. The pieces have to agree on every valley wider than the
+overlap. The next design gets that agreement by construction: the coarse stage fixes the big valleys both pieces
+share, the fine stage may only cut down, and overlaps take the lower surface, which always drains.</p>
+
+<h2>Open questions for you</h2>
+<p>None new. <b>3f349b67#q1</b> (should deserts keep some real closed basins, like Death Valley?) is still open. It
+does not block this work. It matters for M3's basin and range, because this method drains every basin unless we
+add a rule for dry ones.</p>
+
+<h2>Planned next steps</h2>
+<ol>
+  <li id="n1"><b>Pieces that agree:</b> the fine stage only cuts down from the coarse one, and overlaps take the
+    lower surface. <i>Visible:</i> the left picture above without orange, valleys kept; hollows over 100 m under
+    1.4%.</li>
+  <li id="n2"><b>Smooth push:</b> refine the uplift between 78 km cells before it drives erosion. <i>Visible:</i>
+    the straight diagonal line gone.</li>
+  <li id="n3"><b>Into the map:</b> the coarse levels (40 km to 1.2 km) take their shape from the erosion result,
+    and every level still averages exactly to the one above. <i>Visible:</i> the map itself shows valley networks
+    at every zoom; tile timing measured against the 100 ms and 1 s lines.</li>
+  <li id="n4"><b>Fine levels and the test:</b> the existing river curves and gullies on top, then the done-when
+    test at 30 m (steep fronts 50 to 70%) and a playtest for the "looks like noise" goal.</li>
+</ol>
+
+<details>
+<summary>Words used here</summary>
+<table>
+  <tr><td><b>Uplift</b></td><td>How fast tectonics pushes rock up, in mm per year. Here it comes from where the
+    generator's plates collide. Fast-rising mountains are steep.</td></tr>
+  <tr><td><b>Erosion (stream power)</b></td><td>Rivers cut down faster where they carry more water and run steeper.
+    Balanced against uplift, it sets the slope of every valley.</td></tr>
+  <tr><td><b>Window, piece</b></td><td>A square of ground solved on its own: one planet cell plus a ring of its
+    neighbours, so the middle doesn't feel the edges.</td></tr>
+  <tr><td><b>Stage</b></td><td>One pass at one resolution: 10 km first, then 1.2 km starting from it.</td></tr>
+  <tr><td><b>Closed hollow</b></td><td>Ground that water would have to fill more than 2 m deep before it could flow
+    out. The statistic is the share of land in them.</td></tr>
+  <tr><td><b>Typical slope</b></td><td>The median steepness between neighbouring cells. 0.2 means a rise of 1 m
+    for every 5 m across, averaged over cells 1.4 km apart.</td></tr>
+  <tr><td><b>Hack's exponent, concavity</b></td><td>Two laws real river networks follow: how stream length grows
+    with basin area, and how fast a river's slope flattens downstream. Ground that breaks them reads as fake.</td></tr>
+</table>
+</details>
+</main>
+<script>
+// Click an id chip to copy it (report id, or report#q1 for a question) for use in chat.
+function copyText(t) {
+  if (navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(t);
+  const a = document.createElement('textarea'); a.value = t; document.body.appendChild(a); a.select();
+  const ok = document.execCommand('copy'); a.remove();
+  return ok ? Promise.resolve() : Promise.reject();
+}
+document.querySelectorAll('.ref[data-copy]').forEach(el => el.addEventListener('click', () => {
+  copyText(el.dataset.copy).then(() => {
+    el.classList.add('copied'); setTimeout(() => el.classList.remove('copied'), 1200);
+  });
+}));
+</script>
+</body>
+</html>

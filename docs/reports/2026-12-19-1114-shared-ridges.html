@@ -1,0 +1,275 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="report-id" content="58457b7c">
+<title>Linger report, 2026-12-19 11:14 CST: the ridges sit on the grid because the streams do (M1)</title>
+<style>
+  :root {
+    --surface: #ffffff; --panel: #f6f6f4; --text: #191919; --text-2: #666666; --rule: #e2e2df;
+    --s1: #257de0; --accent: #f47230; --band: #e9e9e6; --good: #0aac23; --bad: #dc3c3d; --open: #b07a00;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --surface: #191919; --panel: #222220; --text: #efefef; --text-2: #9c9c9c; --rule: #383836;
+      --s1: #338ced; --accent: #e76624; --band: #333331; --good: #0aac23; --bad: #eb6263; --open: #d9a52a;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--surface); color: var(--text);
+         font: 16px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 980px; margin: 0 auto; padding: 32px 24px 64px; }
+  h1 { font-size: 28px; line-height: 1.2; margin: 0 0 4px; }
+  h2 { font-size: 20px; margin: 40px 0 10px; padding-top: 16px; border-top: 1px solid var(--rule); }
+  h3 { font-size: 16px; margin: 20px 0 6px; }
+  p, li { max-width: 72ch; }
+  .meta { color: var(--text-2); font-size: 14px; margin-bottom: 20px; }
+  .tldr { background: var(--panel); border-radius: 10px; padding: 16px 22px; }
+  .tldr ul { margin: 6px 0 0; padding-left: 20px; }
+  .tldr li { margin: 4px 0; }
+  .status { display: grid; grid-template-columns: 26px 1fr; gap: 6px 10px; margin: 12px 0; }
+  .dot { width: 14px; height: 14px; border-radius: 50%; margin-top: 5px; }
+  .dot.met { background: var(--good); } .dot.not { background: var(--bad); } .dot.open { background: var(--open); }
+  .status .why { color: var(--text-2); font-size: 14px; }
+  figure { margin: 18px 0; }
+  figcaption { color: var(--text-2); font-size: 14px; margin-top: 6px; max-width: 80ch; }
+  .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  .pair img, .single img { width: 100%; height: auto; border-radius: 6px; display: block; }
+  .single { max-width: 460px; }
+  .trio { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 12px; }
+  .trio img { width: 100%; height: auto; border-radius: 6px; display: block; }
+  .trio div { font-size: 13px; color: var(--text-2); margin-top: 4px; }
+  .legend.dots span::before { border-radius: 50%; }
+  .chain { display: flex; flex-wrap: wrap; align-items: stretch; gap: 0; margin: 14px 0; }
+  .chain div { background: var(--panel); border-radius: 8px; padding: 10px 12px; flex: 1 1 150px; font-size: 14px; }
+  .chain div b { display: block; font-size: 13px; color: var(--text-2); font-weight: 600; margin-bottom: 2px; }
+  .chain .arrow { flex: 0 0 22px; background: none; padding: 0; display: flex; align-items: center;
+                  justify-content: center; color: var(--text-2); font-size: 18px; }
+  .chain .hot { outline: 2px solid var(--accent); }
+  .chart { width: 100%; height: auto; font: 13px system-ui, sans-serif; }
+  .chart .label { fill: var(--text); } .chart .tick, .chart .note { fill: var(--text-2); font-size: 12px; }
+  .chart .grid { stroke: var(--rule); stroke-width: 1; }
+  .chart .band { fill: var(--band); }
+  .chart .m-real { fill: var(--text-2); } .chart .m-now { fill: var(--text); }
+  .chart .m-try { fill: var(--s1); } .chart .m-diag { fill: var(--accent); }
+  .chart .val { fill: var(--text-2); font-size: 12px; }
+  .chart .d-flow { fill: var(--s1); } .chart .d-div { fill: var(--accent); }
+  .chart .d-flow, .chart .d-div { stroke: var(--surface); stroke-width: 2; }
+  .chart .link { stroke: var(--rule); stroke-width: 2; }
+  .chart .hit:hover circle { stroke: var(--text); stroke-width: 1.5; }
+  .chart .hit:hover rect + rect { stroke: var(--text); stroke-width: 1.5; }
+  .legend { display: flex; gap: 18px; flex-wrap: wrap; font-size: 13px; color: var(--text-2); margin: 4px 0 0; }
+  .legend span::before { content: ""; display: inline-block; width: 12px; height: 12px; border-radius: 3px;
+                         margin-right: 6px; vertical-align: -1px; background: var(--c); }
+  table { border-collapse: collapse; font-size: 14px; margin: 10px 0; }
+  th, td { text-align: left; padding: 6px 12px 6px 0; border-bottom: 1px solid var(--rule); vertical-align: top; }
+  th { color: var(--text-2); font-weight: 600; }
+  ol li, ul li { margin: 6px 0; }
+  .q { background: var(--panel); border-radius: 8px; padding: 12px 16px; margin: 10px 0; }
+  .q b { display: block; }
+  .small { font-size: 14px; color: var(--text-2); }
+  details { margin: 8px 0; } summary { cursor: pointer; color: var(--text-2); font-size: 14px; }
+  .ref { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--text-2); background: var(--band);
+         border: 0; border-radius: 4px; padding: 2px 7px; cursor: pointer; vertical-align: 1px; }
+  .ref:hover { color: var(--text); } .ref.copied::after { content: " copied"; color: var(--good); }
+  .q .ref { margin-right: 8px; } .q b { display: inline; } .q .qt { display: block; margin-bottom: 4px; }
+  @media (max-width: 700px) { .pair, .trio { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<main>
+<h1>The ridges sit on the grid because the streams do</h1>
+<div class="meta"><button class="ref" data-copy="58457b7c" title="Click to copy; paste it in chat to refer to this report">58457b7c</button>
+  Report of 2026-12-19, 11:14 CST · Milestone M1 (the map) · Work on branch
+  <code>claude/relief</code>, not merged · Written by Claude for Jeremy</div>
+
+<div class="tldr">
+<b>In short</b>
+<ul>
+  <li><b>The step you agreed to is built on the test patch, and its first picture still shows grid lines.</b> More
+    clearly than before, in fact. As agreed in cfa42a6a#q1, I stopped there. Nothing new is playable; the map is
+    as it was on 12-15.</li>
+  <li><b>What is actually wrong is not how the ground is drawn.</b> The generator's stream network is built out
+    of square cells, so the boundary between any two river basins is a straight cell edge, and a ridge is nothing
+    but a basin boundary. Any ground that follows those streams has its ridges on the grid. Four ways of drawing
+    the ground have now shown the same lines on the same edges.</li>
+  <li><b>So the mountains goal cannot be met as written on the stream network we have.</b> One question for you
+    below (58457b7c#q1): park it, pay to fix the cause, or hide the cause. I recommend parking it.</li>
+  <li><b>Meanwhile</b> I am measuring map speed, the one open M1 goal that does not depend on your answer.</li>
+</ul>
+</div>
+
+<h2>Where M1 stands</h2>
+<p>Its done-when goals, from <code>docs/Linger.md</code>. No goal changed state since this morning's report
+(cfa42a6a).</p>
+<div class="status">
+  <div class="dot met"></div><div>Every level averages exactly to the level above <span class="why">(the promise, as a test)</span></div>
+  <div class="dot met"></div><div>A river at planet scale is the same river at 10 m, never uphill</div>
+  <div class="dot met"></div><div>Same seed, same planet, bit for bit, whatever order tiles are asked for</div>
+  <div class="dot met"></div><div>Tiles work everywhere, across cube-face edges too</div>
+  <div class="dot open"></div><div>Tiles within 100 ms while panning and zooming; jumps sharp within 1 s; regenerate under 5 s
+    <span class="why">Being measured now on the map as it is. Last known: jumps reached 207 ms on an earlier
+    measure, before the goal was rewritten.</span></div>
+  <div class="dot not"></div><div>Mountains as steep as real ones, with slope and drainage statistics in the real range
+    <span class="why">This report's subject. Not met, and not reachable by the route taken so far.</span></div>
+  <div class="dot open"></div><div>Jeremy pans for ten minutes and finds no place that looks like noise
+    <span class="why">Not judged. On today's map I expect the ranges to fail it: they are soft rolling hills.</span></div>
+</div>
+
+<h2>The problem, from the top</h2>
+<div class="chain">
+  <div><b>Promise</b>The ground you land on is the ground you saw from orbit.</div><div class="arrow">→</div>
+  <div><b>Rule</b>A river is placed once, at the scale that can see it, and finer levels never move it.</div><div class="arrow">→</div>
+  <div><b>Mechanism</b>Water is routed cell by cell. The four small cells inside a big one always drain inside it. That is what keeps every river in place at every zoom.</div><div class="arrow">→</div>
+  <div class="hot"><b>Side effect</b>Where two neighbouring cells send their water different ways, the boundary between the two basins is their shared edge: dead straight, at every size.</div><div class="arrow">→</div>
+  <div><b>Why it matters</b>A ridge is a basin boundary. Ground that follows these streams has straight ridges on cell edges. You called visible grid lines never acceptable.</div>
+</div>
+
+<h2>What was tried</h2>
+<p><b>Shared ridge lines.</b> This morning's build drew each side of a basin boundary from its own river upwards,
+and the two sides arrived at their shared edge at different heights: a cliff, typically 300 m where two 44 km
+cells meet. In this step every cell edge got one height profile that both neighbours hold and build up to, and
+each cell's ground runs between its own river beds and those shared edges. Averages still hold exactly at all
+eleven levels, and the patch now builds in 0.7 s instead of 13.6 s.</p>
+<figure>
+  <div class="trio">
+    <div><img src="2026-12-19-1114-shared-ridges/carried-floors.jpg" alt="This morning's build: rough ground crossed by straight dark lines along cell edges">This morning: the two sides of a boundary do not meet</div>
+    <div><img src="2026-12-19-1114-shared-ridges/shared-ridges.jpg" alt="This step: flat floors ringed by straight walls along cell edges of every size">This step: they meet, as walls on the same edges</div>
+    <div><img src="2026-12-19-1114-shared-ridges/real-annapurna.jpg" alt="Real Annapurna region: sharp wandering ridges and deep branching valleys">Real ground, Annapurna</div>
+  </div>
+  <figcaption>The same 22 km patch of young range (seed 1) at 43 m a pixel, shaded relief, sun from the upper
+    left, closed hollows in orange; real ground at the same scale on the right. The cliffs became walls, and the
+    walls are where the cliffs were. A low cell beside a high one has to climb to the shared edge and has little
+    height to spend on the climb, so it comes out as a flat floor ringed by thin walls: a tray. Trays inside trays,
+    at every size.</figcaption>
+</figure>
+<figure>
+<svg viewBox="0 0 730 206" role="img" aria-label="Grid-line measure of each build against real ground" class="chart">
+<rect x="329.0" y="22" width="6" height="150" class="band"><title>Real young ranges: 1.00 to 1.02</title></rect>
+<text x="340.0" y="18" class="note">real ground</text>
+<line x1="290.0" x2="290.0" y1="22" y2="172" class="grid"/><text x="290.0" y="188" class="tick" text-anchor="middle">0</text>
+<line x1="374.0" x2="374.0" y1="22" y2="172" class="grid"/><text x="374.0" y="188" class="tick" text-anchor="middle">2</text>
+<line x1="458.0" x2="458.0" y1="22" y2="172" class="grid"/><text x="458.0" y="188" class="tick" text-anchor="middle">4</text>
+<line x1="542.0" x2="542.0" y1="22" y2="172" class="grid"/><text x="542.0" y="188" class="tick" text-anchor="middle">6</text>
+<line x1="626.0" x2="626.0" y1="22" y2="172" class="grid"/><text x="626.0" y="188" class="tick" text-anchor="middle">8</text>
+<line x1="710.0" x2="710.0" y1="22" y2="172" class="grid"/><text x="710.0" y="188" class="tick" text-anchor="middle">10</text>
+<text x="500" y="204" class="tick" text-anchor="middle">grid-line measure (1 = no grid to be seen; higher is worse)</text>
+<text x="280" y="41" class="label" text-anchor="end">Real young ranges (4 regions)</text>
+<g class="hit"><rect x="290" y="22" width="420" height="30" fill="transparent"/><rect x="328.0" y="31" width="8.8" height="12" rx="4" class="m-real"/><title>Real young ranges (4 regions): 1.00 to 1.02</title></g>
+<text x="342.8" y="41" class="val">1.00 to 1.02</text>
+<text x="280" y="71" class="label" text-anchor="end">Generator in the map today</text>
+<g class="hit"><rect x="290" y="52" width="420" height="30" fill="transparent"/><rect x="354.5" y="61" width="8.0" height="12" rx="4" class="m-now"/><title>Generator in the map today: 1.6</title></g>
+<text x="368.5" y="71" class="val">1.6</text>
+<text x="280" y="101" class="label" text-anchor="end">Valleys cut into finished ground (12-16)</text>
+<g class="hit"><rect x="290" y="82" width="420" height="30" fill="transparent"/><rect x="428.8" y="91" width="8.0" height="12" rx="4" class="m-try"/><title>Valleys cut into finished ground (12-16): 3.3 to 3.5</title></g>
+<text x="442.8" y="101" class="val">3.3 to 3.5</text>
+<text x="280" y="131" class="label" text-anchor="end">Carried valley floors (12-19, morning)</text>
+<g class="hit"><rect x="290" y="112" width="420" height="30" fill="transparent"/><rect x="539.7" y="121" width="8.0" height="12" rx="4" class="m-try"/><title>Carried valley floors (12-19, morning): 6.0</title></g>
+<text x="553.7" y="131" class="val">6.0</text>
+<text x="280" y="161" class="label" text-anchor="end">Shared ridge lines (this step)</text>
+<g class="hit"><rect x="290" y="142" width="420" height="30" fill="transparent"/><rect x="682.9" y="151" width="8.0" height="12" rx="4" class="m-diag"/><title>Shared ridge lines (this step): 9.5</title></g>
+<text x="696.9" y="161" class="val">9.5</text>
+</svg>
+  <div class="legend">
+    <span style="--c: var(--text-2)">real data</span><span style="--c: var(--text)">in the map today</span>
+    <span style="--c: var(--s1)">earlier builds</span><span style="--c: var(--accent)">this step</span>
+  </div>
+  <figcaption>Each build followed the stream network more faithfully than the one before, and each shows the
+    grid more strongly. Real ground scores 1.0. Today's map is not clean either (1.6), though its lines are
+    faint.</figcaption>
+</figure>
+<table>
+  <tr><th>Same patch</th><th>Closed hollows</th><th>Typical slope</th><th>Typical step across a 44 km cell edge</th></tr>
+  <tr><td>Real young ranges</td><td>0.5 to 1.7%</td><td>0.49 to 0.66</td><td>21 to 28 m, as anywhere</td></tr>
+  <tr><td>In the map today</td><td>11.8%</td><td>0.05</td><td></td></tr>
+  <tr><td>This morning (carried floors)</td><td>0.9%</td><td>0.33</td><td>296 m</td></tr>
+  <tr><td>This step (shared ridge lines)</td><td>0.1%</td><td>0.06</td><td>132 m</td></tr>
+</table>
+<p class="small">I changed one rule after the first run (the shared edges were being raised again at every level,
+which made the walls grow without limit) and tried two wall shapes. The numbers above are the best of those. I
+did not tune further: the picture would have kept its lines whatever the numbers did, for the reason below.</p>
+
+<h2>What we found</h2>
+<p><b>The stream network is built out of squares, so the ridges between streams come out square, however the
+ground is drawn.</b> Take any cell edge that no stream crosses. On each side of it, every stream, down to the
+smallest, flows away from the edge, because each cell's water stays inside the cell until it leaves by the cell's
+one exit. Ground that drains along those streams must therefore fall away from that edge on both sides, at every
+scale. The edge is the crest. Making the two sides meet there (this step) changes a cliff into a ridge, but
+cannot move the ridge off the edge. Only a change to what the ground has to follow can.</p>
+<p>The evidence is the sequence in the chart: three builds that share nothing in how they draw ground, and all
+three put their lines on the same edges. I should have seen this before proposing the step; the argument does
+not need a prototype. This morning's report said the ridge half of the design was missing. That was too mild.
+The ridge half cannot be added on top of this network.</p>
+<p><b>What still stands.</b> Rivers stay in place at every zoom and never run uphill; carried river beds drain
+the ground with exact averages. Those are the parts a later build would keep.</p>
+
+<h2>Open question for you</h2>
+<div class="q" id="q1">
+  <span class="qt"><button class="ref" data-copy="58457b7c#q1" title="Click to copy">58457b7c#q1</button><b>What do we do with the mountains goal?</b></span>
+  It cannot be met as written on the stream network we have. The ways out differ in what you give up.
+  <br><br><b>(A) Park it.</b> Move the mountains goal, and the ten-minute pan as far as mountain ranges go, out
+  of M1 to M3, where one desert range has to be made believable anyway and the problem is one range front
+  instead of a planet. M1 then closes on the map-speed goal and a playtest of the map as it is. M2 starts on
+  today's terrain. You give up: ranges stay soft rolling hills on the map and through the M2 descent.
+  <br><br><b>(B) Pay for the cause.</b> Rebuild the stream network so that basin boundaries wander: small cells
+  may drain across the edges of big ones. It reopens river work that is finished and tested. My estimate is
+  three to five sessions before mountains are in the map, with a first visible result after the first one
+  (basin outlines on the map that no longer follow squares). You give up: that time, with the risk that a
+  fourth design finds a fourth problem.
+  <br><br><b>(C) Hide the cause.</b> Draw the planet through a fixed wobble, so that no cell edge is straight on
+  the ground, and finish the shared-ridge build on top. One to two sessions to a picture. Ridges would wander,
+  but they would still enclose four-sided cells of one size at each scale, and I expect that to read as a
+  pattern. You give up: less time than B, for a result I do not trust.
+  <br><br><b>Recommendation: A.</b> This goal has had four designs and five days, and the map you can open has
+  not changed. Nothing in M2's done-when lines needs believable mountains, and seeing the terrain in 3D will say
+  more about what it needs than more patches will. I am not starting B or C unless you say so. If you choose A,
+  I will ask you to confirm the wording in <code>docs/Linger.md</code> before I change it.
+</div>
+
+<h2>Planned next steps</h2>
+<ol>
+  <li id="n1"><b>Map speed, now.</b> Measure panning, zooming and jumps on the map as it is against the goal
+    (a tile within 100 ms of being asked for; sharp within 1 s after a jump). <i>Visible:</i> the numbers in
+    STATUS.md, and a fix if jumps are still over.</li>
+  <li id="n2"><b>On your answer to 58457b7c#q1.</b> A: the goal moves in <code>docs/Linger.md</code>, then a
+    playtest build of the map. B or C: as described above, first picture early, same stop rule.</li>
+</ol>
+
+<details>
+<summary>Words used here</summary>
+<table>
+  <tr><td><b>Cell, level</b></td><td>The planet is a grid of square cells. Each level splits every cell into four.
+    Level 0 cells are about 78 km (44 km to 89 km depending on where on the planet); level 11 cells on this
+    patch are 43 m.</td></tr>
+  <tr><td><b>Stream network</b></td><td>For every cell at every level, which neighbour its water leaves to. Built
+    on 12-15 and 12-16; it is what the map's rivers are drawn from.</td></tr>
+  <tr><td><b>River basin, basin boundary</b></td><td>A basin is all the ground that drains to one river. The
+    boundary between two basins is a ridge in real terrain.</td></tr>
+  <tr><td><b>Closed hollow</b></td><td>Ground that water would have to fill more than 2 m deep before it could flow
+    out. The statistic is the share of land in them.</td></tr>
+  <tr><td><b>Typical slope, typical step</b></td><td>The median steepness between neighbouring cells, and the same
+    thing as a height difference: a slope of 0.5 across 43 m is a step of about 21 m.</td></tr>
+  <tr><td><b>Grid-line measure</b></td><td>How much bigger height steps are across cell edges than elsewhere.
+    1.0 means the grid cannot be seen in the ground.</td></tr>
+  <tr><td><b>Test patch</b></td><td>One 22 km square of a young range (seed 1), built by a development command
+    (<code>relief valley</code>), not by the map.</td></tr>
+</table>
+</details>
+</main>
+<script>
+// Click an id chip to copy it (report id, or report#q1 for a question) for use in chat.
+function copyText(t) {
+  if (navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(t);
+  const a = document.createElement('textarea'); a.value = t; document.body.appendChild(a); a.select();
+  const ok = document.execCommand('copy'); a.remove();
+  return ok ? Promise.resolve() : Promise.reject();
+}
+document.querySelectorAll('.ref[data-copy]').forEach(el => el.addEventListener('click', () => {
+  copyText(el.dataset.copy).then(() => {
+    el.classList.add('copied'); setTimeout(() => el.classList.remove('copied'), 1200);
+  });
+}));
+</script>
+</body>
+</html>
