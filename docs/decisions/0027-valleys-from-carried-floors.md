@@ -1,7 +1,8 @@
 # 0027 Valleys from carried floors
 
 Date: 2026-12-19. Status: prototype built (`crates/planet/src/valley.rs`, `relief valley`), not adopted. The
-drainage half works; the ridges between catchments do not. This record says what was built, what it showed and
+drainage half works; the ridges between catchments do not, and "Shared heights tried" at the end says why they
+cannot on the drainage tree of 0025. This record says what was built, what it showed and
 what the next design has to add. It replaces the "one global coarse solve" named as next in 0026.
 
 Serves the M1 done-when line: "Mountain fronts are as steep as real ones (50 to 70% slopes where ranges are young),
@@ -96,3 +97,55 @@ Kept from this prototype: beds carried and never corrected, level-0 floors, mean
 One window inside one face, built top down with a ten-cell margin per level: not window independent, no face
 edges, no coast (blocks touching sea or coast keep the cascade's value), no river bands. Cost about 50 µs a cell
 at level 11 with nothing cached; the tile budget needs about 2 µs.
+
+## Shared heights tried (2026-12-19, same day): the lines are the tree's, not the ground's
+
+Built as proposed above and now what `valley.rs` holds (the first prototype is commit 6970a37). Every lattice
+point carries a height shared by the cells around it, fixed once set. An edge's height is the line between its two
+points, notched to the bed where a channel crosses, so both cells agree on it exactly. Inside a cell the ground is
+the inverse-distance mean of the nearest points of its own channel curves (at their beds) and its four edges (at
+their heights). One weight per block, edges against channels, is solved for the parent's mean; it changes nothing
+on the block's boundary. Level-0 points stand at mean + fill of the highest cell around; a block's centre point
+takes the parent's ground raised by a share of its height above the parent's channels.
+
+Same patch (seed 1, cell 20415, level 11, 512 x 512, now 0.7 s):
+
+| | slope p50 | hollows | axis | seam | step across the level-1 line, p50 |
+|---|---|---|---|---|---|
+| carried floors (above) | 0.331 | 0.009 | 1.26 | 6.04 | 296 m |
+| shared heights, weights 1/d | 0.060 | 0.001 | 1.40 | 9.45 | 132 m |
+| same, 1/d² | 0.016 | 0.007 | 1.72 | 12.4 | 34 m |
+| same, 1/d³ | 0.016 | 0.044 | 1.79 | 24.7 | 363 m |
+| real young ranges | 0.49 to 0.66 | 0.005 to 0.017 | 0.95 to 1.04 | 1.00 to 1.02 | |
+
+The picture is flat floors ringed by straight walls on cell lines of every size. Fill (mean less own bed) falls
+from 489 m at level 1 to 1 m at level 11, and 10 to 24% of blocks sit at the weight's low bound from level 5 down.
+A first run raised edge midpoints as well as centres at every level, which made the rims grow without limit
+(hollows 0.082); fixed before the numbers above.
+
+Two things are wrong, and only the first is the build's.
+
+- **The mass budget.** A lattice point takes the height of the highest cell around it, so a lower cell has to
+  climb to rims it cannot afford and the solve answers with thin walls over a floor. Once a cell's mean sits near
+  its floor, its children have nothing to build relief from, and the state is absorbing. A rule for point heights
+  that every neighbour can afford does not exist in general: too low and the high cell cannot reach its mean
+  below its own rims.
+- **The tree.** Take a cell line no channel crosses. Every channel on either side, at every finer level, flows
+  away from it, because the children of a cell drain inside the cell. Ground on which those channels fall along
+  their flow therefore falls away from the line on both sides at every scale: the line is a crest, whatever draws
+  the ground. Shared heights turn the cliff into a ridge and cannot move it. The same holds for the blends of the
+  first prototype and for the carve of 0025 step 3, which is why three unlike builds drew the same lines.
+
+So relief that follows the tree of 0025 exactly has straight ridges on cell lines. The ways out change what the
+ground must follow, not how it is drawn:
+
+- **Divides that wander:** let children drain across their parent's lines (captures). Reopens 0025: blocks with
+  more than one exit, beds that depend on a neighbouring block, the discharge budget no longer exact.
+- **A bent lattice:** a fixed warp between lattice and sphere, so lines are curves on the ground. Nothing in the
+  generator changes and parent means stay exact in the lattice. The ridges still enclose four-sided cells of one
+  size per level, and a warp that does not fold is limited to small wiggles at each scale.
+- **Ground that follows only what cuts into it:** channels carve the parent's ground where their beds lie below
+  it and are ignored where they do not. Frees hillsides that cross a line; does not free a line whose two sides
+  are level, where every channel is consistent and the crest stays on the line.
+
+None is started. Jeremy decides what happens to the done-when line first (report 58457b7c).

@@ -943,14 +943,14 @@ fn valley_cmd(args: &[String]) {
     if let Ok(v) = std::env::var("VALLEY") {
         let f: Vec<f64> = v.split_whitespace().map(|x| x.parse().unwrap()).collect();
         pr = valley::Params {
-            share: f[0],
-            max_grad: f[1],
+            raise: f[0],
+            cut: f[1],
             fill0: f[2],
             fill_max: f[3],
             exit0: f[4],
-            min_slope: f[5],
-            floor_k: f[6],
-            passes: f[7] as usize,
+            top0: f[5],
+            min_slope: f[6],
+            power: f[7],
         };
     }
     eprintln!("{pr:?}");
@@ -1001,12 +1001,12 @@ fn valley_cmd(args: &[String]) {
         );
         for r in &reports {
             eprintln!(
-                "  level {:2}: side gradient {:.3}, fill {:6.0} m, control {:.2} (at a bound {:.3}), blocks shifted {:.3} (max {:.0} m), not above receiver {:.3}, flat entries {:.3}, mean error {:.1e} m",
+                "  level {:2}: edge weight {:8.3} (at low bound {:.3}, high {:.3}), fill {:6.0} m, blocks shifted {:.3} (max {:.0} m), not above receiver {:.3}, flat entries {:.3}, mean error {:.1e} m",
                 r.level,
-                r.grad_p50,
+                r.lam_p50,
+                r.at_min,
+                r.at_max,
                 r.fill_p50,
-                r.eta_p50,
-                r.clamped,
                 r.lifted,
                 r.lift_max,
                 r.not_above,
