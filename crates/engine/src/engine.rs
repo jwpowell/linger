@@ -67,6 +67,12 @@ impl Reply {
     }
 }
 
+/// The sky's place on the planet: over the point straight below `up` (M2).
+fn orbit_over(o: &mut env::Orbit, up: DVec3) {
+    o.latitude = up.y.clamp(-1.0, 1.0).asin();
+    o.longitude = up.x.atan2(up.z);
+}
+
 pub struct RenderParams {
     pub sky_samples: ParamId,
     pub tile_skip: ParamId,
@@ -615,7 +621,15 @@ impl Engine {
             })
             .collect();
         let shrub_index = shrubs.iter().enumerate().map(|(k, s)| (s.id.clone(), k)).collect();
-        let start_planet_s = replay.as_ref().map(|r| r.header.start_planet_s).unwrap_or_else(|| orbit.default_start());
+        let mut start_planet_s =
+            replay.as_ref().map(|r| r.header.start_planet_s).unwrap_or_else(|| orbit.default_start());
+        if let (Some(f), None) = (&flight, &replay) {
+            // The planet game starts in the middle of the morning where the player is. Decided
+            // before the header is written, so a replay keeps the same clock.
+            let mut o = orbit.clone();
+            orbit_over(&mut o, f.up());
+            start_planet_s = o.time_at_hour(start_planet_s, 9.5);
+        }
         if let Some(rep) = &replay {
             for (k, v) in rep.header.params.as_object().into_iter().flatten() {
                 if let Ok(pv) = params.parse(k, v) {
@@ -777,20 +791,13 @@ impl Engine {
             planet,
         };
         e.sync_orbit();
-        if e.planet.is_some() && e.replay.is_none() {
-            // Start in the middle of the morning where the player is.
-            let t = e.orbit.time_at_hour(e.start_planet_s, 9.5);
-            e.start_planet_s = t;
-        }
         Ok(e)
     }
 
     /// M2: the sky follows the player. The clock and the sun are those of the place they are over.
     fn sync_orbit(&mut self) {
         if let Some(pv) = &self.planet {
-            let up = pv.flight.up();
-            self.orbit.latitude = up.y.clamp(-1.0, 1.0).asin();
-            self.orbit.longitude = up.x.atan2(up.z);
+            orbit_over(&mut self.orbit, pv.flight.up());
         }
     }
 

@@ -4,16 +4,15 @@ Updated 2026-12-19.
 
 ## Now
 
-Updated 2026-12-19, end of session 4 (Fable built the descent; Opus takes it from here). Report b57e6cc0.
-- M2 (descent), branch `claude/descent`, worktree `.claude/worktrees/descent`. Not playable by Jeremy yet.
-- Line in progress: "During a scripted descent from orbit to eye height, no drawn tile is more than one pixel
-  away from its finest version, and the measured image change between detail levels stays under the threshold".
-- Exists and passes its own test: `linger --fly` (decision 0029), `fly.check`, `scripts/luau/descent.luau`. One
-  descent (straight down, 16 N 172 E, 1440p headless): 15.9 s, worst tile 0.80 px, 60 fps, longest frame 16.7 ms,
-  GPU p99 15.8 ms, no wait for tiles. No M2 line is met yet (one path; image change not measured).
-- Next step: the image-change half of the line (ΔE between a level and the next, as `lod_ab.luau` does) on
-  slanted descents at three places; then `WORKLIST.md` in order, ending in the map hand-over and `playtest-9`.
-- Jeremy's answers (2026-12-19, in `docs/Linger.md`): altitude per second stays; the sea may be walked on; 1.2 m.
+Updated 2026-12-19, end of session 5 (Opus, Jeremy away an hour). Report 3c5f03a1.
+- M2 (descent), branch `claude/descent`. Playable: `playtest-9` (orbit start; M map, F on the map flies down).
+- First line passes its own tests: descents at -30 over hills, coast, plain, worst tile 0.19 px in 135k samples;
+  every tile one level coarser at once, mean ΔE at most 0.22 (floor 0.10, line 2.0), 3000 km to standing.
+- Frames: headless 2560x1440 60 fps, none over 50 ms, GPU max 15.4 ms; 1600x900 window, real keys, longest 27 ms.
+  Full-size window not measurable through nested Xwayland. Terrain matches the map: unit test, 0.01 cell.
+- verify.py planet suite (`--suite planet`) found planet sessions did not replay (clock logged before the 09:30
+  start); fixed, they replay exactly.
+- Next: Jeremy plays `playtest-9` (3c5f03a1#q1: close M2 on his eye for the full-size window?); then the merge.
 
 ## Before the replan (history)
 

@@ -84,6 +84,12 @@ impl Telemetry {
             "fps": if wall_s > 0.0 { round3(intervals.len() as f64 / wall_s) } else { 0.0 },
             "frame_interval_ms": if intervals.is_empty() { Value::Null } else { st(intervals.clone()) },
             "frames_over_50ms": intervals.iter().filter(|x| **x > 50.0).count(),
+            // The first ten of them: which frame, and where its time went.
+            "long_frames": recs.iter().skip(1).filter(|r| r.interval_ms > 50.0).take(10).map(|r| json!({
+                "frame": r.frame, "interval_ms": round3(r.interval_ms as f64),
+                "cpu_frame_ms": round3(r.cpu[0] as f64),
+                "gpu_total_ms": r.gpu.map(|g| round3(g.total_ms)),
+            })).collect::<Vec<_>>(),
             "cpu_ms": cpu,
             "gpu_ms": gpu,
         })

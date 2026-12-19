@@ -1,0 +1,251 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="report-id" content="3c5f03a1">
+<title>Linger report, 2026-12-19 14:15 CST: the descent measured at three places (M2)</title>
+<style>
+  :root {
+    --surface: #ffffff; --panel: #f6f6f4; --text: #191919; --text-2: #666666; --rule: #e2e2df;
+    --s1: #257de0; --accent: #f47230; --band: #e9e9e6; --good: #0aac23; --bad: #dc3c3d; --open: #b07a00;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --surface: #191919; --panel: #222220; --text: #efefef; --text-2: #9c9c9c; --rule: #383836;
+      --s1: #338ced; --accent: #e76624; --band: #333331; --good: #0aac23; --bad: #eb6263; --open: #d9a52a;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--surface); color: var(--text);
+         font: 16px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 980px; margin: 0 auto; padding: 32px 24px 64px; }
+  h1 { font-size: 28px; line-height: 1.2; margin: 0 0 4px; }
+  h2 { font-size: 20px; margin: 40px 0 10px; padding-top: 16px; border-top: 1px solid var(--rule); }
+  h3 { font-size: 16px; margin: 20px 0 6px; }
+  p, li { max-width: 72ch; }
+  .meta { color: var(--text-2); font-size: 14px; margin-bottom: 20px; }
+  .tldr { background: var(--panel); border-radius: 10px; padding: 16px 22px; }
+  .tldr ul { margin: 6px 0 0; padding-left: 20px; }
+  .tldr li { margin: 4px 0; }
+  .status { display: grid; grid-template-columns: 26px 1fr; gap: 6px 10px; margin: 12px 0; }
+  .dot { width: 14px; height: 14px; border-radius: 50%; margin-top: 5px; }
+  .dot.met { background: var(--good); } .dot.not { background: var(--bad); } .dot.open { background: var(--open); }
+  .status .why { color: var(--text-2); font-size: 14px; }
+  figure { margin: 18px 0; }
+  figcaption { color: var(--text-2); font-size: 14px; margin-top: 6px; max-width: 80ch; }
+  .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  .pair img, .single img { width: 100%; height: auto; border-radius: 6px; display: block; }
+  .single { max-width: 460px; }
+  .trio { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 12px; }
+  .trio img { width: 100%; height: auto; border-radius: 6px; display: block; }
+  .trio div { font-size: 13px; color: var(--text-2); margin-top: 4px; }
+  .legend.dots span::before { border-radius: 50%; }
+  .chain { display: flex; flex-wrap: wrap; align-items: stretch; gap: 0; margin: 14px 0; }
+  .chain div { background: var(--panel); border-radius: 8px; padding: 10px 12px; flex: 1 1 150px; font-size: 14px; }
+  .chain div b { display: block; font-size: 13px; color: var(--text-2); font-weight: 600; margin-bottom: 2px; }
+  .chain .arrow { flex: 0 0 22px; background: none; padding: 0; display: flex; align-items: center;
+                  justify-content: center; color: var(--text-2); font-size: 18px; }
+  .chain .hot { outline: 2px solid var(--accent); }
+  .chart { width: 100%; height: auto; font: 13px system-ui, sans-serif; }
+  .chart .label { fill: var(--text); } .chart .tick, .chart .note { fill: var(--text-2); font-size: 12px; }
+  .chart .grid { stroke: var(--rule); stroke-width: 1; }
+  .chart .band { fill: var(--band); }
+  .chart .m-real { fill: var(--text-2); } .chart .m-now { fill: var(--text); }
+  .chart .m-try { fill: var(--s1); } .chart .m-diag { fill: var(--accent); }
+  .chart .val { fill: var(--text-2); font-size: 12px; }
+  .chart .d-flow { fill: var(--s1); } .chart .d-div { fill: var(--accent); }
+  .chart .d-flow, .chart .d-div { stroke: var(--surface); stroke-width: 2; }
+  .chart .link { stroke: var(--rule); stroke-width: 2; }
+  .chart .hit:hover circle { stroke: var(--text); stroke-width: 1.5; }
+  .chart .hit:hover rect + rect { stroke: var(--text); stroke-width: 1.5; }
+  .legend { display: flex; gap: 18px; flex-wrap: wrap; font-size: 13px; color: var(--text-2); margin: 4px 0 0; }
+  .legend span::before { content: ""; display: inline-block; width: 12px; height: 12px; border-radius: 3px;
+                         margin-right: 6px; vertical-align: -1px; background: var(--c); }
+  table { border-collapse: collapse; font-size: 14px; margin: 10px 0; }
+  th, td { text-align: left; padding: 6px 12px 6px 0; border-bottom: 1px solid var(--rule); vertical-align: top; }
+  th { color: var(--text-2); font-weight: 600; }
+  ol li, ul li { margin: 6px 0; }
+  .q { background: var(--panel); border-radius: 8px; padding: 12px 16px; margin: 10px 0; }
+  .q b { display: block; }
+  .small { font-size: 14px; color: var(--text-2); }
+  details { margin: 8px 0; } summary { cursor: pointer; color: var(--text-2); font-size: 14px; }
+  .ref { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--text-2); background: var(--band);
+         border: 0; border-radius: 4px; padding: 2px 7px; cursor: pointer; vertical-align: 1px; }
+  .ref:hover { color: var(--text); } .ref.copied::after { content: " copied"; color: var(--good); }
+  .q .ref { margin-right: 8px; } .q b { display: inline; } .q .qt { display: block; margin-bottom: 4px; }
+  @media (max-width: 700px) { .pair, .trio { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<main>
+<h1>The descent is measured at three places, and the map hands over to it</h1>
+<div class="meta"><button class="ref" data-copy="3c5f03a1" title="Click to copy; paste it in chat to refer to this report">3c5f03a1</button>
+  Report of 2026-12-19, 14:15 CST · Milestone M2 (descent) · Work on branch
+  <code>claude/descent</code>, not merged, tagged <code>playtest-9</code> · Written by Claude for Jeremy, after an
+  hour on my own</div>
+
+<div class="tldr"><b>In short</b>
+<ul>
+  <li>The first M2 line now has numbers for both halves on three kinds of ground: no drawn tile was more than
+    0.19 of a pixel from its finest version (limit 1), and the worst a detail level can change the picture is a
+    tenth of the engine's line.</li>
+  <li>New you can play: start in orbit, <b>M</b> opens the map centred where you are, <b>F</b> on the map flies
+    you down to its middle. I drove both with real key presses in a window.</li>
+  <li>Not settled: smoothness in a full-size window. Headless at 2560 x 1440 it holds 60 frames a second; my test
+    window at that size was throttled by the desktop, so your playtest is the measure.</li>
+  <li>Next: you play <code>playtest-9</code>; then the merge gate, which now has a planet suite.</li>
+</ul></div>
+
+<h2>Where the milestone stands</h2>
+<p class="small">The done-when lines of M2 in <code>docs/Linger.md</code>. Green: met by its own test. Amber: not yet
+judged. Red: not met.</p>
+<div class="status">
+  <div class="dot met"></div><div><b>No drawn tile more than one pixel from its finest version; image change between
+    detail levels under the engine's threshold.</b>
+    <div class="why">Descents at 30 degrees below the horizon over hills, a coast and a plain: worst 0.19 px in
+    135,000 points, none over 1 px. Image change: with every tile one level coarser at once, mean colour
+    difference 0.22 at worst, against the engine's line of 2.0.</div></div>
+  <div class="dot open"></div><div><b>60 frames a second with no frame over 50 ms for the whole descent.</b>
+    <div class="why">Met headless at 2560 x 1440 on all three descents (longest frame 19 ms, graphics card at most
+    15.4 ms of each 16.7) and in a 1600 x 900 window with real keys (longest 27 ms). Not measured in a window at
+    your size: see below.</div></div>
+  <div class="dot met"></div><div><b>Flight speed limited by height above ground, and the generator keeps up.</b>
+    <div class="why">On every descent no frame waited for a tile and no tile was refused for lack of room.</div></div>
+  <div class="dot met"></div><div><b>The terrain matches the map.</b>
+    <div class="why">A test compares what the descent sends to the graphics card with what the map does, cell by
+    cell, at three places from the coarsest levels to the finest: within a hundredth of a cell.</div></div>
+  <div class="dot met"></div><div><b>Heightfield down to 1 m; nothing rules out arches and caves.</b>
+    <div class="why">1.2 m cells, as you accepted (b57e6cc0#q3).</div></div>
+</div>
+
+<h2>The problem, from the top</h2>
+<div class="chain">
+  <div><b>Promise</b>The ground you land on is the ground you saw from orbit.</div>
+  <div class="arrow">→</div>
+  <div><b>Rule</b>A coarser picture of the land may not visibly differ from the finer one.</div>
+  <div class="arrow">→</div>
+  <div><b>Mechanism</b>Tiles are swapped for their four finer children as you approach, faded over 16 frames.</div>
+  <div class="arrow">→</div>
+  <div><b>Two ways it could fail</b>A tile still drawn too coarse (shape off), or a swap you can see (the picture
+    jumps).</div>
+  <div class="arrow">→</div>
+  <div class="hot"><b>What was measured</b>Both, on three descents and at fourteen still views.</div>
+</div>
+
+<div class="pair">
+  <figure><img src="2026-12-19-1415-descent-measured/orbit.jpg" alt="The planet from 14,000 km in the game window"><figcaption>The game window at start: orbit, with the keys on screen.</figcaption></figure>
+  <figure><img src="2026-12-19-1415-descent-measured/map1.jpg" alt="The map, 400 km across"><figcaption>The map, 400 km across at 16 N 172 E. F flies down to its middle.</figcaption></figure>
+  <figure><img src="2026-12-19-1415-descent-measured/fly1.jpg" alt="After F: 176 km over the same place"><figcaption>After F: 176 km above the same place, looking down. From this height the soft hills of M1 barely show.</figcaption></figure>
+  <figure><img src="2026-12-19-1415-descent-measured/wland.jpg" alt="Standing after a descent flown with real keys"><figcaption>Standing at 0 N 60 W after holding Shift and W for 22 s, looking straight down.</figcaption></figure>
+</div>
+
+<h2>What was built</h2>
+<ul>
+  <li><b>A switch that draws every tile one level coarser</b>, so a still view can be compared with itself at the
+    next level down. Every tile changing at once is the worst case; in flight a few change at a time, faded.</li>
+  <li><b>A faster tile check.</b> Points are tested in small clusters that share one piece of finest ground, so a
+    descent is sampled at about 150 moments instead of 12.</li>
+  <li><b>Map and flight hand over</b> to each other at the same place, keeping the window's size and settings.</li>
+  <li><b>Test scripts take arguments.</b> They silently did not before, so the earlier descent ran only its
+    default place. Found while setting up the three places.</li>
+  <li><b>A planet suite in the merge gate</b> (<code>scripts/verify.py</code>): the three descents, the
+    level-change views, and a replay of the planet session that must end in the same state. It found one fault
+    on its first run (below).</li>
+</ul>
+
+<h2>What we found</h2>
+<h3>Descents, 30 degrees below the horizon, from 14,000 km to standing (headless, 2560 x 1440)</h3>
+<table>
+<tr><th>Ground</th><th>Points checked</th><th>Worst tile</th><th>Frames a second</th><th>Longest frame</th><th>Graphics card, worst</th></tr>
+<tr><td>Hills, 16 N 172 E</td><td>47,024</td><td>0.13 px</td><td>60</td><td>19.2 ms</td><td>15.4 ms</td></tr>
+<tr><td>Coast, 20 N 30 E</td><td>38,512</td><td>0.16 px</td><td>60</td><td>17.8 ms</td><td>10.6 ms</td></tr>
+<tr><td>Plain, 0 N 60 W</td><td>49,568</td><td>0.19 px</td><td>60</td><td>17.8 ms</td><td>14.8 ms</td></tr>
+</table>
+<p class="small">Limits: 1 px for a tile; 50 ms for a frame. A frame at 60 a second is 16.7 ms. Every descent took
+33 s at full speed. The worst points were tiles seen from thousands of kilometres, a fifth of a pixel off.</p>
+
+<h3>How much the picture changes between detail levels (hills, 16 N 172 E)</h3>
+<p>Colour difference (CIEDE2000, where about 2 is the smallest difference most people notice side by side) between
+the normal view and the same view with every tile one level coarser. The floor is the same measure with nothing
+changed: the image's own noise.</p>
+<table>
+<tr><th>Height</th><th>Looking down: change</th><th>floor</th><th>At 20 degrees down: change</th><th>floor</th></tr>
+<tr><td>3,000 km</td><td>0.12</td><td>0.04</td><td>0.00 (mostly sky)</td><td>0.00</td></tr>
+<tr><td>300 km</td><td>0.03</td><td>0.02</td><td>0.03</td><td>0.01</td></tr>
+<tr><td>30 km</td><td>0.11</td><td>0.04</td><td>0.06</td><td>0.03</td></tr>
+<tr><td>3 km</td><td>0.22</td><td>0.10</td><td>0.13</td><td>0.07</td></tr>
+<tr><td>300 m</td><td>0.07</td><td>0.07</td><td>0.11</td><td>0.09</td></tr>
+<tr><td>30 m</td><td>0.07</td><td>0.07</td><td>0.08</td><td>0.08</td></tr>
+<tr><td>Standing</td><td>0.09</td><td>0.09</td><td>0.08</td><td>0.08</td></tr>
+</table>
+<p class="small">The engine's line is 2.0 (mean). The worst single view changes 0.1 % of its ground pixels by more
+than 2. One caveat: these are the soft hills of M1. Sharper ranges (M2.5) will make levels differ more, and this
+measure will say by how much.</p>
+
+<h3>The window at your size</h3>
+<p>In a 1600 x 900 window, a descent flown with real Shift and W held: 60 frames a second, longest frame 27 ms,
+graphics card at most 9.8 ms. At 2560 x 1440 I could not get a fair number: my test window sits inside your
+desktop, and the desktop slowed it to one frame a second when it was out of sight (the first try showed three
+frames over 50 ms, which may be the same cause). Headless at that size the descents held 60. Your playtest is the
+real measure.</p>
+
+<h3>A fault the new gate found: the planet game did not replay</h3>
+<p>Every session is logged so it can be replayed exactly; that is how determinism is proved. The first run of the
+new planet suite replayed the flight and the tiles exactly, but the clock differed from the first frame: the log
+recorded the hour before the planet game moved it to mid-morning at the player's place. One line moved, and a
+recorded planet session now replays to the same state at every checkpoint (4 of 4, and the end). The full suite
+runs at the merge.</p>
+
+<h2>Open questions</h2>
+<div class="q" id="q1">
+  <span class="qt"><button class="ref" data-copy="3c5f03a1#q1" title="Click to copy">3c5f03a1#q1</button><b>If playtest-9 feels smooth to you at full size, may M2 close on that?</b></span>
+  Every M2 line has its test and passes it, except the frame rate in a full-size window, which I cannot measure
+  fairly from inside your desktop. Your eye on the real window is the better test of "no visible hitch".
+  <br><br><b>Recommendation:</b> yes. If you see a hitch, write a note (N) where it happens and I will chase it
+  before the merge.
+</div>
+
+<h2>Planned next steps</h2>
+<ol>
+  <li id="n1"><button class="ref" data-copy="3c5f03a1#n1" title="Click to copy">3c5f03a1#n1</button> You play
+    <code>playtest-9</code>. <i>Shows as:</i> your notes, and an answer to 3c5f03a1#q1.</li>
+  <li id="n2"><button class="ref" data-copy="3c5f03a1#n2" title="Click to copy">3c5f03a1#n2</button> On your OK,
+    the full verify, with the new planet suite, then the merge to main. <i>Shows as:</i> M2 on main.</li>
+  <li id="n3"><button class="ref" data-copy="3c5f03a1#n3" title="Click to copy">3c5f03a1#n3</button> M2.5's
+    first rung, no grid: the straight coast edges you can see from orbit in the first picture above.
+    <i>Shows as:</i> coasts and land edges without straight runs, on the map and from orbit.</li>
+</ol>
+<p class="small">Carried over from M1's merge, not started: the walking game's frame-rate suite fails (30 to 50
+frames a second), and the dusk shimmer views need re-aiming at the new site.</p>
+
+<h2>Words used here</h2>
+<details><summary>Glossary</summary>
+<ul>
+  <li><b>Tile:</b> a square patch of the planet, 128 x 128 cells, at one level of detail. The same tiles the map draws.</li>
+  <li><b>Level:</b> each level halves the cell size. Level 0 cells are 78 km; level 16, the finest drawn, 1.2 m.</li>
+  <li><b>Finest version:</b> the ground at level 16, the most detailed the descent draws.</li>
+  <li><b>Colour difference (ΔE, CIEDE2000):</b> a standard measure of how different two colours look; about 2 is
+    just noticeable side by side.</li>
+  <li><b>Floor:</b> the measure taken with nothing changed, so the image's own frame-to-frame noise.</li>
+  <li><b>Headless:</b> the game running without a window, drawing to memory, as the tests do.</li>
+  <li><b>Replay:</b> the game re-run from its session log; it must reach exactly the same state.</li>
+</ul>
+</details>
+</main>
+<script>
+// Click an id chip to copy it (report id, or report#q1 for a question) for use in chat.
+function copyText(t) {
+  if (navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(t);
+  const a = document.createElement('textarea'); a.value = t; document.body.appendChild(a); a.select();
+  const ok = document.execCommand('copy'); a.remove();
+  return ok ? Promise.resolve() : Promise.reject();
+}
+document.querySelectorAll('.ref[data-copy]').forEach(el => el.addEventListener('click', () => {
+  copyText(el.dataset.copy).then(() => {
+    el.classList.add('copied'); setTimeout(() => el.classList.remove('copied'), 1200);
+  });
+}));
+</script>
+</body>
+</html>
