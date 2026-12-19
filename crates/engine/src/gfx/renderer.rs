@@ -1554,6 +1554,16 @@ impl Renderer {
             d.cmd_write_timestamp2(cmd, vk::PipelineStageFlags2::TOP_OF_PIPE, s.queries, 0);
         }
 
+        // The previous frame's commands may still run on the queue: its planet builds share the
+        // scratch buffer with this frame's, and its probe copy reads the eye buffer this frame
+        // clears. Without this, sync validation reports both, and a planet structure built over a
+        // half-written scratch hung the GPU in playtest-9 (ring timeout, 2026-12-19).
+        {
+            use vk::AccessFlags2 as A;
+            use vk::PipelineStageFlags2 as P;
+            let all = A::MEMORY_READ | A::MEMORY_WRITE;
+            barrier(&d, cmd, P::ALL_COMMANDS, all, P::ALL_COMMANDS, all);
+        }
         // Planet tiles that arrived this frame (M2): their structures, before the top level.
         let planet_built = self.planet_builds(cmd);
         let s = &mut self.slots[si];
