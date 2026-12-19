@@ -4,18 +4,17 @@ Updated 2026-12-19.
 
 ## Now
 
-Updated 2026-12-19, session 4 (handed from Fable to Opus here; report b57e6cc0, `docs/reports/2026-12-19-1346-descent.html`).
-- M1 (map) is done and merged (`playtest-8`). M2 (descent) is on `claude/descent`, not playable by Jeremy yet.
-- M2 line in progress: "During a scripted descent from orbit to eye height, no drawn tile is more than one pixel
+Updated 2026-12-19, end of session 4 (Fable built the descent; Opus takes it from here). Report b57e6cc0.
+- M2 (descent), branch `claude/descent`, worktree `.claude/worktrees/descent`. Not playable by Jeremy yet.
+- Line in progress: "During a scripted descent from orbit to eye height, no drawn tile is more than one pixel
   away from its finest version, and the measured image change between detail levels stays under the threshold".
-- Exists and passes its own test: `linger --fly` (orbit to standing, decision 0029), `fly.check`,
-  `scripts/luau/descent.luau`. One descent, straight down at 16 N 172 E, 2560x1440 headless: 15.9 s, worst
-  tile 0.80 px, none over 1 px (4194 samples), 60 fps, no frame over 50 ms, GPU p99 15.8 ms, no wait for tiles.
-- Next (in order): 1. image change between levels on the descent (the `pop` kernel) and slanted descents at
-  three places; 2. make `fly.check` take more shots (12 a descent now) and the mesh-kind caps stop biting (20
-  tiles coarsened; worst error came from one); 3. GPU margin at 1440p (max 16.8 ms); 4. terrain-matches-map
-  check; 5. map <-> flight hand-over (`--at`, a key each way), real-input drive, `playtest-9`.
-- Open from M1's merge: verify's budget suite fails on the walking game; dusk shimmer views need re-aiming.
+- Exists and passes its own test: `linger --fly` (decision 0029), `fly.check`, `scripts/luau/descent.luau`. One
+  descent (straight down, 16 N 172 E, 2560x1440 headless): 15.9 s, worst tile 0.80 px, 60 fps, longest frame
+  16.7 ms, GPU p99 15.8 ms, no wait for tiles. No M2 line is met yet (one path; image change not measured).
+- Next step: the image-change half of the line (ΔE between a level and the next, as `lod_ab.luau` does; the
+  `pop` kernel did not separate pops from content) on slanted descents at three places. Then the list in
+  `WORKLIST.md`, in order, ending in the map hand-over and `playtest-9`.
+- Jeremy's answers (2026-12-19, in `docs/Linger.md`): altitude per second stays; the sea may be walked on; 1.2 m.
 
 ## Before the replan (history)
 

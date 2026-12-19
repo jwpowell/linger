@@ -115,11 +115,14 @@ look is clay with sun, sky and shadows. Nothing they saw on the way down changes
 - During a scripted descent from orbit to eye height, no drawn tile is more than one pixel away from its finest
   version, and the measured image change between detail levels stays under the threshold the engine already uses.
 - 60 frames a second with no frame over 50 ms for the whole descent.
-- Flight speed is limited by height above ground (proposed: no faster than your own altitude per second), and
-  that limit is enough for the generator to keep up.
+- Flight speed is limited by height above ground: no faster than your own altitude per second (Jeremy,
+  2026-12-19, report b57e6cc0#q1: orbit to the ground in about 16 s), and that limit is enough for the generator
+  to keep up.
 - The terrain matches the map: the same point shows the same relief and rivers in both.
-- Terrain is a heightfield down to 1 m. Arches, overhangs and caves are not in this milestone, and nothing in it
-  may rule them out.
+- Terrain is a heightfield down to 1.2 m cells, the detail level nearest 1 m (Jeremy, 2026-12-19, b57e6cc0#q3).
+  Arches, overhangs and caves are not in this milestone, and nothing in it may rule them out.
+- The sea is a level surface the player can land and walk on; water is not in this milestone (Jeremy,
+  2026-12-19, b57e6cc0#q2).
 
 ### M2.5: Ranges
 
