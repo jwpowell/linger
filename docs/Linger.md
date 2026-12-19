@@ -81,6 +81,10 @@ new seed or change generation parameters and regenerate. At every zoom the map l
 - Tiles work everywhere, including across the edges of the cube faces.
 - Mountain fronts are as steep as real ones (50 to 70% slopes where ranges are young), and slope and drainage
   statistics of a generated region sit within the range of real elevation data for the same kind of terrain.
+  Jeremy, cfa42a6a#q1, 2026-12-19: one more design step for this line (ridge lines shared by both sides of a
+  divide, decision 0027). If its first picture still shows grid lines, stop and bring him a choice about relaxing
+  the line. He agreed reluctantly: he feels this requirement is getting too far into the weeds and may be
+  over-optimised. Visible grid lines are never acceptable; they fail the most basic look.
 - Jeremy pans around for ten minutes and does not find a place that looks like noise.
 
 ### M2: Descent

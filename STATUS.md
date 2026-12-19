@@ -13,8 +13,9 @@ ones (50 to 70% slopes where ranges are young), and slope and drainage statistic
 - Fails: the picture has dark lines on cell lines (seam 6.0, real 1.0). Cause measured: divides lie on cell lines
   and their two sides do not meet (step p50 296 m across a level-1 line; 2 to 9 m where cells are joined by flow).
   Four tries inside the blocks, no gain; stopped. Report docs/reports/2026-12-19-0818-valley-floors.html (cfa42a6a).
-- Next: a height on every cell line shared by both sides (0027 "What the next design adds"), in the prototype
-  first. Visible result: the hillshade without lines, hollows still under 2%. 0026's global solve is dropped.
+- Next (Jeremy's OK, cfa42a6a#q1, reluctant): a height on every cell line shared by both sides (0027), prototype
+  first. Visible result: the hillshade without lines, hollows under 2%. If lines remain in the first picture:
+  stop, bring him a choice about relaxing the line (he feels it is over-optimised; grid lines are never OK).
 - Not playable: nothing new is in the map; the last playtest tag is unchanged.
 
 ## Before the replan (history)
