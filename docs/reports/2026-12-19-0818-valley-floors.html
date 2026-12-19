@@ -1,0 +1,379 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="report-id" content="cfa42a6a">
+<title>Linger report, 2026-12-19 08:18 CST: valleys that drain, ridges that don't meet (M1)</title>
+<style>
+  :root {
+    --surface: #ffffff; --panel: #f6f6f4; --text: #191919; --text-2: #666666; --rule: #e2e2df;
+    --s1: #257de0; --accent: #f47230; --band: #e9e9e6; --good: #0aac23; --bad: #dc3c3d; --open: #b07a00;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --surface: #191919; --panel: #222220; --text: #efefef; --text-2: #9c9c9c; --rule: #383836;
+      --s1: #338ced; --accent: #e76624; --band: #333331; --good: #0aac23; --bad: #eb6263; --open: #d9a52a;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--surface); color: var(--text);
+         font: 16px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 980px; margin: 0 auto; padding: 32px 24px 64px; }
+  h1 { font-size: 28px; line-height: 1.2; margin: 0 0 4px; }
+  h2 { font-size: 20px; margin: 40px 0 10px; padding-top: 16px; border-top: 1px solid var(--rule); }
+  h3 { font-size: 16px; margin: 20px 0 6px; }
+  p, li { max-width: 72ch; }
+  .meta { color: var(--text-2); font-size: 14px; margin-bottom: 20px; }
+  .tldr { background: var(--panel); border-radius: 10px; padding: 16px 22px; }
+  .tldr ul { margin: 6px 0 0; padding-left: 20px; }
+  .tldr li { margin: 4px 0; }
+  .status { display: grid; grid-template-columns: 26px 1fr; gap: 6px 10px; margin: 12px 0; }
+  .dot { width: 14px; height: 14px; border-radius: 50%; margin-top: 5px; }
+  .dot.met { background: var(--good); } .dot.not { background: var(--bad); } .dot.open { background: var(--open); }
+  .status .why { color: var(--text-2); font-size: 14px; }
+  figure { margin: 18px 0; }
+  figcaption { color: var(--text-2); font-size: 14px; margin-top: 6px; max-width: 80ch; }
+  .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  .pair img, .single img { width: 100%; height: auto; border-radius: 6px; display: block; }
+  .single { max-width: 460px; }
+  .legend.dots span::before { border-radius: 50%; }
+  .chain { display: flex; flex-wrap: wrap; align-items: stretch; gap: 0; margin: 14px 0; }
+  .chain div { background: var(--panel); border-radius: 8px; padding: 10px 12px; flex: 1 1 150px; font-size: 14px; }
+  .chain div b { display: block; font-size: 13px; color: var(--text-2); font-weight: 600; margin-bottom: 2px; }
+  .chain .arrow { flex: 0 0 22px; background: none; padding: 0; display: flex; align-items: center;
+                  justify-content: center; color: var(--text-2); font-size: 18px; }
+  .chain .hot { outline: 2px solid var(--accent); }
+  .chart { width: 100%; height: auto; font: 13px system-ui, sans-serif; }
+  .chart .label { fill: var(--text); } .chart .tick, .chart .note { fill: var(--text-2); font-size: 12px; }
+  .chart .grid { stroke: var(--rule); stroke-width: 1; }
+  .chart .band { fill: var(--band); }
+  .chart .m-real { fill: var(--text-2); } .chart .m-now { fill: var(--text); }
+  .chart .m-try { fill: var(--s1); } .chart .m-diag { fill: var(--accent); }
+  .chart .val { fill: var(--text-2); font-size: 12px; }
+  .chart .d-flow { fill: var(--s1); } .chart .d-div { fill: var(--accent); }
+  .chart .d-flow, .chart .d-div { stroke: var(--surface); stroke-width: 2; }
+  .chart .link { stroke: var(--rule); stroke-width: 2; }
+  .chart .hit:hover circle { stroke: var(--text); stroke-width: 1.5; }
+  .chart .hit:hover rect + rect { stroke: var(--text); stroke-width: 1.5; }
+  .legend { display: flex; gap: 18px; flex-wrap: wrap; font-size: 13px; color: var(--text-2); margin: 4px 0 0; }
+  .legend span::before { content: ""; display: inline-block; width: 12px; height: 12px; border-radius: 3px;
+                         margin-right: 6px; vertical-align: -1px; background: var(--c); }
+  table { border-collapse: collapse; font-size: 14px; margin: 10px 0; }
+  th, td { text-align: left; padding: 6px 12px 6px 0; border-bottom: 1px solid var(--rule); vertical-align: top; }
+  th { color: var(--text-2); font-weight: 600; }
+  ol li, ul li { margin: 6px 0; }
+  .q { background: var(--panel); border-radius: 8px; padding: 12px 16px; margin: 10px 0; }
+  .q b { display: block; }
+  .small { font-size: 14px; color: var(--text-2); }
+  details { margin: 8px 0; } summary { cursor: pointer; color: var(--text-2); font-size: 14px; }
+  .ref { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--text-2); background: var(--band);
+         border: 0; border-radius: 4px; padding: 2px 7px; cursor: pointer; vertical-align: 1px; }
+  .ref:hover { color: var(--text); } .ref.copied::after { content: " copied"; color: var(--good); }
+  .q .ref { margin-right: 8px; } .q b { display: inline; } .q .qt { display: block; margin-bottom: 4px; }
+  @media (max-width: 700px) { .pair { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<main>
+<h1>Valleys that drain, ridges that don't meet</h1>
+<div class="meta"><button class="ref" data-copy="cfa42a6a" title="Click to copy; paste it in chat to refer to this report">cfa42a6a</button>
+  Report of 2026-12-19, 08:18 CST · Milestone M1 (the map) · Work on branch
+  <code>claude/relief</code>, not merged · Written by Claude for Jeremy</div>
+
+<div class="tldr">
+<b>In short</b>
+<ul>
+  <li><b>The hollows are solved on a test patch. The mountains are still not in the map.</b> A new way of building
+    the ground cuts closed hollows from 12% of the land to 0.9% on a 22 km patch of young range (real ranges: 0.5
+    to 1.7%), and every level still averages exactly to the one above. Slopes are six times steeper than today's
+    but still about half of real (0.33; real 0.49 to 0.66). Nothing new is playable.</li>
+  <li><b>The problem now: the picture shows grid lines.</b> Straight dark lines along cell boundaries at every
+    scale. The numbers that passed did not see them; the picture did.</li>
+  <li><b>What was learned: the lines are the ridges.</b> The boundary between two river basins always falls on a
+    cell edge, and each side is built from its own river up without looking at the other. The two sides arrive at
+    the edge at different heights: typically 300 m apart where two 44 km cells meet. Four tries at smoothing
+    inside the cells changed nothing, because the fault is not inside the cells. So I stopped.</li>
+  <li><b>Next:</b> build each ridge line once, shared by the two sides. The first result to look for: the left
+    picture in "What was tried" without its dark lines, with hollows still under 2%.</li>
+</ul>
+</div>
+
+<h2>Where M1 stands</h2>
+<p>Its done-when goals, from <code>docs/Linger.md</code>. No goal changed state since the last report
+(ca55e2a1, 12-17).</p>
+<div class="status">
+  <div class="dot met"></div><div>Every level averages exactly to the level above <span class="why">(the promise, as a test)</span></div>
+  <div class="dot met"></div><div>A river at planet scale is the same river at 10 m, never uphill</div>
+  <div class="dot met"></div><div>Same seed, same planet, bit for bit, whatever order tiles are asked for</div>
+  <div class="dot met"></div><div>Tiles work everywhere, across cube-face edges too</div>
+  <div class="dot open"></div><div>Tiles within 100 ms while panning and zooming; jumps sharp within 1 s; regenerate under 5 s
+    <span class="why">Not measured against the rewritten line yet. The mountain work will change the cost of a
+    tile, so it is measured once that work is in the map.</span></div>
+  <div class="dot not"></div><div>Mountains as steep as real ones, with slope and drainage statistics in the real range
+    <span class="why">This report's subject. Drainage is right on a test patch; slopes are half of real; grid
+    lines show; none of it is in the map.</span></div>
+  <div class="dot open"></div><div>Jeremy pans for ten minutes and finds no place that looks like noise
+    <span class="why">Judged at a playtest, once the mountains are in the map.</span></div>
+</div>
+
+<h2>The problem, from the top</h2>
+<div class="chain">
+  <div><b>Promise</b>The ground you land on is the ground you saw from orbit.</div><div class="arrow">→</div>
+  <div><b>Rule</b>Each finer level only adds detail: four small cells always average to the big cell they sit in.</div><div class="arrow">→</div>
+  <div><b>Mechanism</b>A valley lies far below the average of the cell it runs through. After cutting one, the ground was pushed back up to restore the average.</div><div class="arrow">→</div>
+  <div class="hot"><b>Side effect</b>Pushing ground back up dams the valley. Water pools behind the dam: a closed hollow.</div><div class="arrow">→</div>
+  <div><b>Why it matters</b>Real mountains have almost no closed hollows. Ground full of bowls reads as noise, and it stays gentle.</div>
+</div>
+<figure>
+  <div class="pair">
+    <img src="2026-12-19-0818-valley-floors/cascade-today.jpg" alt="Generated range today: smooth rolling ground with many orange hollows">
+    <img src="2026-12-19-0818-valley-floors/real-annapurna.jpg" alt="Real Annapurna region at the same spacing: sharp ridges and deep branching valleys">
+  </div>
+  <figcaption>22 km of ground at 43 m a pixel, shaded relief, sun from the upper left, closed hollows in orange.
+    <b>Left:</b> a young range in the generator today: rolling, 12% of it in hollows. <b>Right:</b> the real
+    Annapurna region at the same scale. This is the gap the done-when line names. Every design before this one (cutting
+    valleys into finished ground, then solving erosion in pieces) ran into the dam in the orange box above.</figcaption>
+</figure>
+
+<h2>What was tried</h2>
+<p><b>Carry the valley floor down the levels, next to the average.</b> Until now each cell handed one number to its
+four children: its average height. Now it hands down two: the average, and the height of its river bed where the
+river leaves the cell. River beds only ever fall along the flow and are never moved afterwards. The ground is drawn
+upwards from the river beds, as valley sides. The average is then met by choosing how deeply each level's new small
+valleys cut in and how steep the sides are. No river bed is ever pushed up, so no valley can be dammed.</p>
+<figure>
+<svg viewBox="0 0 730 146" role="img" aria-label="Share of land in closed hollows, 43 m cells" class="chart">
+<rect x="305.0" y="22" width="36.0" height="90" class="band"><title>Real young ranges: 0.5% to 1.7%</title></rect>
+<text x="345.0" y="18" class="note">real range</text>
+<line x1="290.0" x2="290.0" y1="22" y2="112" class="grid"/><text x="290.0" y="128" class="tick" text-anchor="middle">0%</text>
+<line x1="440.0" x2="440.0" y1="22" y2="112" class="grid"/><text x="440.0" y="128" class="tick" text-anchor="middle">5%</text>
+<line x1="590.0" x2="590.0" y1="22" y2="112" class="grid"/><text x="590.0" y="128" class="tick" text-anchor="middle">10%</text>
+<text x="500.0" y="144" class="tick" text-anchor="middle">share of land in closed hollows (lower is better)</text>
+<text x="280" y="41" class="label" text-anchor="end">Real young ranges (4 regions)</text>
+<g class="hit"><rect x="290" y="22" width="420" height="30" fill="transparent"/><rect x="305.0" y="31" width="36.0" height="12" rx="4" class="m-real"/><title>Real young ranges (4 regions): 0.5% to 1.7%</title></g>
+<text x="347.0" y="41" class="val">0.5% to 1.7%</text>
+<text x="280" y="71" class="label" text-anchor="end">Generator today</text>
+<g class="hit"><rect x="290" y="52" width="420" height="30" fill="transparent"/><rect x="644.0" y="61" width="8.0" height="12" rx="4" class="m-now"/><title>Generator today: 11.8%</title></g>
+<text x="658.0" y="71" class="val">11.8%</text>
+<text x="280" y="101" class="label" text-anchor="end">Carried floors (this try)</text>
+<g class="hit"><rect x="290" y="82" width="420" height="30" fill="transparent"/><rect x="317.0" y="91" width="8.0" height="12" rx="4" class="m-try"/><title>Carried floors (this try): 0.9%</title></g>
+<text x="331.0" y="101" class="val">0.9%</text>
+</svg>
+  <div class="legend">
+    <span style="--c: var(--text-2)">real data</span><span style="--c: var(--text)">generator today</span>
+    <span style="--c: var(--s1)">this try</span>
+  </div>
+  <figcaption>Closed hollows on the same patch (seed 1, a young range, 43 m cells). The new build sits inside the
+    real range. Across other young ranges today's generator has 11 to 20%.</figcaption>
+</figure>
+<figure>
+<svg viewBox="0 0 730 146" role="img" aria-label="Typical slope, 43 m cells" class="chart">
+<rect x="564.4" y="22" width="95.2" height="90" class="band"><title>Real young ranges: 0.49 to 0.66</title></rect>
+<text x="663.6" y="18" class="note">real range</text>
+<line x1="290.0" x2="290.0" y1="22" y2="112" class="grid"/><text x="290.0" y="128" class="tick" text-anchor="middle">0</text>
+<line x1="402.0" x2="402.0" y1="22" y2="112" class="grid"/><text x="402.0" y="128" class="tick" text-anchor="middle">0.2</text>
+<line x1="514.0" x2="514.0" y1="22" y2="112" class="grid"/><text x="514.0" y="128" class="tick" text-anchor="middle">0.4</text>
+<line x1="626.0" x2="626.0" y1="22" y2="112" class="grid"/><text x="626.0" y="128" class="tick" text-anchor="middle">0.6</text>
+<text x="500.0" y="144" class="tick" text-anchor="middle">typical slope between neighbouring cells</text>
+<text x="280" y="41" class="label" text-anchor="end">Real young ranges (4 regions)</text>
+<g class="hit"><rect x="290" y="22" width="420" height="30" fill="transparent"/><rect x="564.4" y="31" width="95.2" height="12" rx="4" class="m-real"/><title>Real young ranges (4 regions): 0.49 to 0.66</title></g>
+<text x="665.6" y="41" class="val">0.49 to 0.66</text>
+<text x="280" y="71" class="label" text-anchor="end">Generator today</text>
+<g class="hit"><rect x="290" y="52" width="420" height="30" fill="transparent"/><rect x="318.0" y="61" width="8.0" height="12" rx="4" class="m-now"/><title>Generator today: 0.05</title></g>
+<text x="332.0" y="71" class="val">0.05</text>
+<text x="280" y="101" class="label" text-anchor="end">Carried floors (this try)</text>
+<g class="hit"><rect x="290" y="82" width="420" height="30" fill="transparent"/><rect x="474.8" y="91" width="8.0" height="12" rx="4" class="m-try"/><title>Carried floors (this try): 0.33</title></g>
+<text x="488.8" y="101" class="val">0.33</text>
+</svg>
+  <div class="legend">
+    <span style="--c: var(--text-2)">real data</span><span style="--c: var(--text)">generator today</span>
+    <span style="--c: var(--s1)">this try</span>
+  </div>
+  <figcaption>Typical slope on the same patch: 0.33 means 1 m up for every 3 m across. Six times today's, still
+    about half of real. Two river laws that real networks follow also came out inside the real range without
+    tuning (how fast rivers flatten downstream: 0.30, real 0.20 to 0.44; how stream length grows with basin size:
+    0.51, real 0.41 to 0.50). Averages hold exactly at all eleven levels.</figcaption>
+</figure>
+<figure>
+  <div class="pair">
+    <img src="2026-12-19-0818-valley-floors/carried-floors.jpg" alt="The new build: rough ground with almost no orange, crossed by straight dark lines">
+    <img src="2026-12-19-0818-valley-floors/carried-floors-close.jpg" alt="Close-up of the new build: dark lines follow square cell outlines of several sizes">
+  </div>
+  <figcaption><b>Left:</b> the same 22 km built the new way. The orange is nearly gone, but the ground is crossed
+    by straight dark lines. <b>Right:</b> the middle 11 km enlarged. The lines follow square outlines of several
+    sizes: cell boundaries. The tall line down the middle is where two 44 km cells meet.</figcaption>
+</figure>
+<p>I then tried four changes to remove the lines, each making something inside the cells smoother. The grid-line
+measure is how much bigger the height steps are across cell boundaries than elsewhere; real ground scores 1.0.</p>
+<table>
+  <tr><th>Try</th><th>Grid-line measure (real 1.0)</th><th>Hollows</th></tr>
+  <tr><td>Before the four tries</td><td>7.3</td><td>0.7%</td></tr>
+  <tr><td>1. Valley-side height and cutting depth vary smoothly from cell to cell</td><td>7.8</td><td>1.2%</td></tr>
+  <tr><td>2. New river beds start from a smooth floor, not from one cell's own river</td><td>6.5</td><td>0.8%</td></tr>
+  <tr><td>3. Where the average can't be met, lower the river beds instead of shifting the whole cell</td><td>6.0</td><td>0.9%</td></tr>
+  <tr><td>4. Blend river-bed heights more gently between rivers</td><td>6.0</td><td>0.8%</td></tr>
+</table>
+<p class="small">The picture did not change through any of them. After the fourth I stopped tuning and traced one
+of the lines down through the levels instead.</p>
+
+<h2>What we found</h2>
+<p><b>The lines are the boundaries between river basins, and their two sides were never made to meet.</b> The
+generator decides where water goes cell by cell: the four small cells inside a bigger one always drain inside it.
+So when two neighbouring cells send their water different ways, the boundary between the two basins runs exactly
+along the edge they share, and stays there, dead straight, at every finer level. Each side is then built from its
+own river upwards and stops at the edge at whatever height its own average allows. Nobody tells the two sides how
+high the ridge between them is.</p>
+<figure>
+<svg viewBox="0 0 730 314" role="img" aria-label="Height step between neighbouring 43 m cells, by the size of the cells that meet at the line between them" class="chart">
+<rect x="379.2" y="26" width="21.7" height="252" class="band"><title>Typical step in real young ranges at 43 m: 21 to 28 m</title></rect>
+<text x="404.8" y="20" class="note">real ground, typical step</text>
+<line x1="150.0" x2="150.0" y1="26" y2="278" class="grid"/><text x="150.0" y="294" class="tick" text-anchor="middle">1 m</text>
+<line x1="232.7" x2="232.7" y1="26" y2="278" class="grid"/><text x="232.7" y="294" class="tick" text-anchor="middle">3 m</text>
+<line x1="323.3" x2="323.3" y1="26" y2="278" class="grid"/><text x="323.3" y="294" class="tick" text-anchor="middle">10 m</text>
+<line x1="406.0" x2="406.0" y1="26" y2="278" class="grid"/><text x="406.0" y="294" class="tick" text-anchor="middle">30 m</text>
+<line x1="496.7" x2="496.7" y1="26" y2="278" class="grid"/><text x="496.7" y="294" class="tick" text-anchor="middle">100 m</text>
+<line x1="579.4" x2="579.4" y1="26" y2="278" class="grid"/><text x="579.4" y="294" class="tick" text-anchor="middle">300 m</text>
+<line x1="670.0" x2="670.0" y1="26" y2="278" class="grid"/><text x="670.0" y="294" class="tick" text-anchor="middle">1000 m</text>
+<text x="410.0" y="311" class="tick" text-anchor="middle">typical height step between two neighbouring 43 m cells (each gridline is about three times the last)</text>
+<text x="138" y="20" class="note" text-anchor="end">cells that meet there</text>
+<text x="138" y="44.0" class="label" text-anchor="end">44 km</text>
+<g class="hit"><rect x="566.4" y="26" width="24" height="28" fill="transparent"/><circle cx="578.4" cy="40.0" r="6" class="d-div"/><title>44 km cells, a basin boundary runs between them: typical step 296 m, one in ten over 799 m</title></g>
+<text x="589.4" y="44.0" class="val">296 m</text>
+<text x="138" y="72.0" class="label" text-anchor="end">5.5 km</text>
+<line x1="202.2" x2="444.5" y1="68.0" y2="68.0" class="link"/>
+<g class="hit"><rect x="190.2" y="54" width="24" height="28" fill="transparent"/><circle cx="202.2" cy="68.0" r="6" class="d-flow"/><title>5.5 km cells, water flows from one to the other: typical step 2 m, one in ten over 5 m</title></g>
+<text x="191.2" y="72.0" class="val" text-anchor="end">2 m</text>
+<g class="hit"><rect x="432.5" y="54" width="24" height="28" fill="transparent"/><circle cx="444.5" cy="68.0" r="6" class="d-div"/><title>5.5 km cells, a basin boundary runs between them: typical step 50 m, one in ten over 180 m</title></g>
+<text x="455.5" y="72.0" class="val">50 m</text>
+<text x="138" y="100.0" class="label" text-anchor="end">2.8 km</text>
+<line x1="254.4" x2="419.8" y1="96.0" y2="96.0" class="link"/>
+<g class="hit"><rect x="242.4" y="82" width="24" height="28" fill="transparent"/><circle cx="254.4" cy="96.0" r="6" class="d-flow"/><title>2.8 km cells, water flows from one to the other: typical step 4 m, one in ten over 6 m</title></g>
+<text x="243.4" y="100.0" class="val" text-anchor="end">4 m</text>
+<g class="hit"><rect x="407.8" y="82" width="24" height="28" fill="transparent"/><circle cx="419.8" cy="96.0" r="6" class="d-div"/><title>2.8 km cells, a basin boundary runs between them: typical step 36 m, one in ten over 122 m</title></g>
+<text x="430.8" y="100.0" class="val">36 m</text>
+<text x="138" y="128.0" class="label" text-anchor="end">1.4 km</text>
+<line x1="232.7" x2="395.3" y1="124.0" y2="124.0" class="link"/>
+<g class="hit"><rect x="220.7" y="110" width="24" height="28" fill="transparent"/><circle cx="232.7" cy="124.0" r="6" class="d-flow"/><title>1.4 km cells, water flows from one to the other: typical step 3 m, one in ten over 8 m</title></g>
+<text x="221.7" y="128.0" class="val" text-anchor="end">3 m</text>
+<g class="hit"><rect x="383.3" y="110" width="24" height="28" fill="transparent"/><circle cx="395.3" cy="124.0" r="6" class="d-div"/><title>1.4 km cells, a basin boundary runs between them: typical step 26 m, one in ten over 97 m</title></g>
+<text x="406.3" y="128.0" class="val">26 m</text>
+<text x="138" y="156.0" class="label" text-anchor="end">690 m</text>
+<line x1="254.4" x2="375.5" y1="152.0" y2="152.0" class="link"/>
+<g class="hit"><rect x="242.4" y="138" width="24" height="28" fill="transparent"/><circle cx="254.4" cy="152.0" r="6" class="d-flow"/><title>690 m cells, water flows from one to the other: typical step 4 m, one in ten over 11 m</title></g>
+<text x="243.4" y="156.0" class="val" text-anchor="end">4 m</text>
+<g class="hit"><rect x="363.5" y="138" width="24" height="28" fill="transparent"/><circle cx="375.5" cy="152.0" r="6" class="d-div"/><title>690 m cells, a basin boundary runs between them: typical step 20 m, one in ten over 68 m</title></g>
+<text x="386.5" y="156.0" class="val">20 m</text>
+<text x="138" y="184.0" class="label" text-anchor="end">350 m</text>
+<line x1="254.4" x2="353.9" y1="180.0" y2="180.0" class="link"/>
+<g class="hit"><rect x="242.4" y="166" width="24" height="28" fill="transparent"/><circle cx="254.4" cy="180.0" r="6" class="d-flow"/><title>350 m cells, water flows from one to the other: typical step 4 m, one in ten over 13 m</title></g>
+<text x="243.4" y="184.0" class="val" text-anchor="end">4 m</text>
+<g class="hit"><rect x="341.9" y="166" width="24" height="28" fill="transparent"/><circle cx="353.9" cy="180.0" r="6" class="d-div"/><title>350 m cells, a basin boundary runs between them: typical step 15 m, one in ten over 55 m</title></g>
+<text x="364.9" y="184.0" class="val">15 m</text>
+<text x="138" y="212.0" class="label" text-anchor="end">170 m</text>
+<line x1="271.2" x2="337.1" y1="208.0" y2="208.0" class="link"/>
+<g class="hit"><rect x="259.2" y="194" width="24" height="28" fill="transparent"/><circle cx="271.2" cy="208.0" r="6" class="d-flow"/><title>170 m cells, water flows from one to the other: typical step 5 m, one in ten over 16 m</title></g>
+<text x="260.2" y="212.0" class="val" text-anchor="end">5 m</text>
+<g class="hit"><rect x="325.1" y="194" width="24" height="28" fill="transparent"/><circle cx="337.1" cy="208.0" r="6" class="d-div"/><title>170 m cells, a basin boundary runs between them: typical step 12 m, one in ten over 40 m</title></g>
+<text x="348.1" y="212.0" class="val">12 m</text>
+<text x="138" y="240.0" class="label" text-anchor="end">87 m</text>
+<line x1="296.5" x2="323.3" y1="236.0" y2="236.0" class="link"/>
+<g class="hit"><rect x="284.5" y="222" width="24" height="28" fill="transparent"/><circle cx="296.5" cy="236.0" r="6" class="d-flow"/><title>87 m cells, water flows from one to the other: typical step 7 m, one in ten over 20 m</title></g>
+<text x="285.5" y="240.0" class="val" text-anchor="end">7 m</text>
+<g class="hit"><rect x="311.3" y="222" width="24" height="28" fill="transparent"/><circle cx="323.3" cy="236.0" r="6" class="d-div"/><title>87 m cells, a basin boundary runs between them: typical step 10 m, one in ten over 32 m</title></g>
+<text x="334.3" y="240.0" class="val">10 m</text>
+<text x="138" y="268.0" class="label" text-anchor="end">43 m</text>
+<line x1="315.4" x2="306.5" y1="264.0" y2="264.0" class="link"/>
+<g class="hit"><rect x="303.4" y="250" width="24" height="28" fill="transparent"/><circle cx="315.4" cy="264.0" r="6" class="d-flow"/><title>43 m cells, water flows from one to the other: typical step 9 m, one in ten over 23 m</title></g>
+<text x="326.4" y="268.0" class="val">9 m</text>
+<g class="hit"><rect x="294.5" y="250" width="24" height="28" fill="transparent"/><circle cx="306.5" cy="264.0" r="6" class="d-div"/><title>43 m cells, a basin boundary runs between them: typical step 8 m, one in ten over 24 m</title></g>
+<text x="295.5" y="268.0" class="val" text-anchor="end">8 m</text>
+</svg>
+  <div class="legend dots">
+    <span style="--c: var(--s1)">water flows from one cell to the other</span>
+    <span style="--c: var(--accent)">a basin boundary runs between them</span>
+  </div>
+  <figcaption>Every pair of neighbouring 43 m cells in the patch, grouped by the size of the cells that meet at the
+    line between them. Real ground steps a typical 21 to 28 m everywhere (gray band) and knows nothing of any grid,
+    so on real ground all the dots would fall in one column. Here the ground is too smooth wherever water flows
+    from one cell to the next (blue, 2 to 9 m at every size), and the height piles up at the basin boundaries
+    instead (orange), more the bigger the cells that part there: a typical 296 m, a cliff one cell wide, where two
+    44 km cells meet. No 11 km or 22 km boundary crossed this patch. Hover a dot for the one-in-ten value.</figcaption>
+</figure>
+<p><b>Why smoothing can't fix it.</b> A 300 m step can only be smoothed away over kilometres, and that fills the
+valleys on either side: the same dam as before, moved to a new place.</p>
+<p><b>What this settles.</b> The river half of the design is right and stays: beds carried down, never pushed up,
+averages met by solving. The ridge half is missing. It also means the whole-planet erosion solve named as the next
+step in the last report is not needed: this build needs only the planet-scale data that already exists, and the
+steps appear at every level below wherever such a solve would stop.</p>
+
+<h2>Open questions for you</h2>
+<p><b>3f349b67#q1</b> is answered (closed desert basins wait for M3; recorded in <code>docs/Linger.md</code>).
+One new question:</p>
+<div class="q" id="q1">
+  <span class="qt"><button class="ref" data-copy="cfa42a6a#q1" title="Click to copy">cfa42a6a#q1</button><b>How long does the mountains goal get before we change it?</b></span>
+  This is the third design for this one goal since 12-16: cutting valleys into finished ground, erosion solved in
+  pieces, and now carried valley floors. Each one left something that stays (the river network, proof that
+  erosion-shaped ground has the right statistics, ground that drains with exact averages), but the map you can
+  open looks as it did on 12-15. The options: <b>(A)</b> one more step, shared ridge lines, whose first picture
+  comes early; if that picture still shows grid lines, I stop and bring you a choice about relaxing the goal.
+  <b>(B)</b> park the mountains now and playtest M1's other open goals on today's rolling hills.
+  <br><b>Recommendation: A.</b> The cause is now measured and specific, and today's hills would fail the
+  ten-minute pan anyway. I will go on with A unless you say otherwise.
+</div>
+
+<h2>Planned next steps</h2>
+<ol>
+  <li id="n1"><b>Shared ridge lines, on the test patch.</b> Every cell edge gets a height that both neighbours
+    build up to, the same way they already share the point where a river crosses. A low cell beside a high one
+    then gets a steep wall up to the shared line, which is what a mountain front is. <i>Visible:</i> the new-build
+    picture without dark lines; the orange dots in the last chart in one column instead of spreading out with
+    cell size; the grid-line measure from 6.0 down to near 1.0; hollows still under 2%.</li>
+  <li id="n2"><b>Steeper.</b> Slopes and relief up to real (now 0.33 and 800 m of height range within 5 km; real
+    0.49 to 0.66 and 1650 to 2480 m). <i>Visible:</i> next to Annapurna it reads as the same kind of place.</li>
+  <li id="n3"><b>Into the map.</b> Any tile in any order, across cube-face edges, with coasts, inside the tile
+    time budget (the test build takes 13.5 s for the patch with nothing cached; far too slow as written).
+    <i>Visible:</i> the map shows valley networks at every zoom, and a playtest build.</li>
+  <li id="n4"><b>The test and the playtest.</b> The done-when line as an automatic check at 30 m, then your
+    ten-minute pan.</li>
+</ol>
+
+<details>
+<summary>Words used here</summary>
+<table>
+  <tr><td><b>Cell, level</b></td><td>The planet is a grid of square cells. Each level splits every cell into four.
+    Level 0 cells are about 78 km (44 km to 89 km depending on where on the planet); level 11 cells on this patch
+    are 43 m.</td></tr>
+  <tr><td><b>Average rule</b></td><td>Four small cells always average exactly to the cell they sit in. It is what
+    makes the ground you land on the ground you saw from orbit.</td></tr>
+  <tr><td><b>Closed hollow</b></td><td>Ground that water would have to fill more than 2 m deep before it could flow
+    out. The statistic is the share of land in them.</td></tr>
+  <tr><td><b>River bed, valley floor</b></td><td>The height of the river itself. The second number each cell now
+    hands down to its children.</td></tr>
+  <tr><td><b>River basin, basin boundary</b></td><td>A basin is all the ground that drains to one river. The
+    boundary between two basins is a ridge in real terrain; a geologist calls it a divide.</td></tr>
+  <tr><td><b>Typical slope, typical step</b></td><td>The median steepness between neighbouring cells, and the same
+    thing as a height difference: a slope of 0.5 across 43 m is a step of about 21 m.</td></tr>
+  <tr><td><b>Grid-line measure</b></td><td>How much bigger height steps are across cell boundaries than elsewhere.
+    1.0 means the grid cannot be seen in the ground.</td></tr>
+  <tr><td><b>Test patch</b></td><td>One 22 km square of a young range (seed 1), built by a development command
+    (<code>relief valley</code>), not by the map.</td></tr>
+</table>
+</details>
+</main>
+<script>
+// Click an id chip to copy it (report id, or report#q1 for a question) for use in chat.
+function copyText(t) {
+  if (navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(t);
+  const a = document.createElement('textarea'); a.value = t; document.body.appendChild(a); a.select();
+  const ok = document.execCommand('copy'); a.remove();
+  return ok ? Promise.resolve() : Promise.reject();
+}
+document.querySelectorAll('.ref[data-copy]').forEach(el => el.addEventListener('click', () => {
+  copyText(el.dataset.copy).then(() => {
+    el.classList.add('copied'); setTimeout(() => el.classList.remove('copied'), 1200);
+  });
+}));
+</script>
+</body>
+</html>
