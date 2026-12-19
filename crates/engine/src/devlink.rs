@@ -109,7 +109,10 @@ pub const METHODS: &[(&str, &str)] = &[
     ("probe.list", "Measurement kernels that are loaded"),
     ("reference.build", "{frames?: 256} Accumulate a supersampled reference image; replies when done"),
     ("hash", "Stable state hashes"),
-    ("script.run", "{source | path, name?, wait?} Run a Luau script; wait replies when it ends"),
+    (
+        "script.run",
+        "{source | path, name?, wait?, args?} Run a Luau script (args: the global ARGS); wait replies when it ends",
+    ),
     ("script.status", "{id}"),
     ("script.list", ""),
     ("script.stop", "{id}"),
@@ -121,6 +124,25 @@ pub const METHODS: &[(&str, &str)] = &[
     ("note.list", "Notes taken this session"),
     ("quit", "Close the game"),
 ];
+
+/// A JSON value as a Luau expression (arrays become sequences from 1).
+fn lua_literal(v: &Value) -> String {
+    match v {
+        Value::Null => "nil".into(),
+        Value::Bool(b) => b.to_string(),
+        // Numbers keep serde_json's shortest round-trip spelling.
+        Value::Number(n) => n.to_string(),
+        Value::String(s) => serde_json::to_string(s).unwrap_or_default(),
+        Value::Array(a) => format!("{{{}}}", a.iter().map(lua_literal).collect::<Vec<_>>().join(", ")),
+        Value::Object(o) => format!(
+            "{{{}}}",
+            o.iter()
+                .map(|(k, v)| format!("[{}] = {}", serde_json::to_string(k).unwrap_or_default(), lua_literal(v)))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    }
+}
 
 fn f64_at(p: &Value, k: &str) -> Option<f64> {
     p.get(k).and_then(|v| v.as_f64())
@@ -619,6 +641,12 @@ impl Engine {
                 path.rsplit('/').next().unwrap_or(path).to_string(),
             ),
             _ => bail!("give source or path"),
+        };
+        // `args` reaches the script as the global ARGS. It is written into the source, so the
+        // session log's copy of the script replays with the same arguments.
+        let source = match p.get("args") {
+            Some(a) if !a.is_null() => format!("ARGS = {}\n{source}", lua_literal(a)),
+            _ => source,
         };
         let id = self.next_script;
         self.next_script += 1;

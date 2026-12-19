@@ -61,7 +61,8 @@ struct Args {
     map: bool,
     walk: bool,
     fly: bool,
-    /// --at LAT,LON[,ALT_M]: where the planet game starts, or the map is centred.
+    /// --at LAT,LON[,ALT_M]: where the planet game starts, or the map is centred (third number:
+    /// its width across, m).
     at: Option<(f64, f64, Option<f64>)>,
 }
 
@@ -72,6 +73,36 @@ const USAGE: &str =
 In a window it opens the planet game in orbit (--fly), unless --map asks for the planet map or --walk for the
 walking game at the site. Headless it runs the walking game unless --fly or --map is given; a replay runs
 whichever game was logged.";
+
+/// The map's width across, against the planet game's height above the ground, for the same view
+/// (65 degrees of field down, a 16:9 window: 2 tan(32.5) 16/9).
+pub const SPAN_PER_ALT: f64 = 2.27;
+
+/// Hand the window to the other program, the map or the planet game, over the same place (M2:
+/// "The player picks a point on the map ... They fly down."). This run's other options (window
+/// size, link, vsync) go along. Replaces this process; returns only if that fails.
+pub fn switch_program(args: &[String]) -> anyhow::Error {
+    use std::os::unix::process::CommandExt;
+    let mut all: Vec<String> = Vec::new();
+    let mut it = std::env::args().skip(1);
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--map" | "--fly" | "--walk" => {}
+            "--at" | "--seed" | "--script" | "--replay" | "--frames" => {
+                it.next();
+            }
+            _ => all.push(a),
+        }
+    }
+    all.extend(args.iter().cloned());
+    match std::env::current_exe() {
+        Ok(exe) => {
+            log::info!("switching to {} {}", exe.display(), all.join(" "));
+            std::process::Command::new(exe).args(&all).exec().into()
+        }
+        Err(e) => e.into(),
+    }
+}
 
 fn parse_args() -> Result<Args> {
     let mut a = Args {
@@ -200,6 +231,7 @@ fn main() -> Result<()> {
             vsync: args.vsync,
             validation: args.validation,
             link: args.link.clone(),
+            at: args.at,
         };
         return if args.headless { map::app::run_headless(m) } else { map::app::run_windowed(m) };
     }
@@ -429,6 +461,27 @@ impl ApplicationHandler for App {
                 if let Err(err) = e.commit(crate::session::Change::Lamp { on }) {
                     log::error!("lamp: {err:#}");
                 }
+            }
+            WindowEvent::KeyboardInput { event, .. }
+                if event.state == ElementState::Pressed
+                    && !event.repeat
+                    && e.planet.is_some()
+                    && event.physical_key == PhysicalKey::Code(KeyCode::KeyM) =>
+            {
+                // To the map, centred here and as wide as the view (M2: the map and the descent
+                // are one place).
+                let Some(pv) = &e.planet else { return };
+                let (lat, lon, _) = pv.flight.place();
+                let span = (pv.flight.alt.max(1.0) * SPAN_PER_ALT).min(2.2 * e.global().radius_m);
+                let seed = e.seed;
+                if let Err(err) = e.shutdown() {
+                    log::error!("{err:#}");
+                }
+                self.engine = None;
+                let args =
+                    ["--map".into(), "--seed".into(), seed.to_string(), "--at".into(), format!("{lat},{lon},{span}")];
+                let err = switch_program(&args);
+                self.fail(el, err);
             }
             WindowEvent::KeyboardInput { event, .. }
                 if event.state == ElementState::Pressed && event.physical_key == PhysicalKey::Code(KeyCode::Escape) =>

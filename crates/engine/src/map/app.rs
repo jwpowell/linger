@@ -29,6 +29,8 @@ pub struct MapArgs {
     pub vsync: bool,
     pub validation: bool,
     pub link: Option<String>,
+    /// Centre on (lat, lon), this many metres across (`--at`).
+    pub at: Option<(f64, f64, Option<f64>)>,
 }
 
 const METHODS: &[(&str, &str)] = &[
@@ -227,6 +229,7 @@ pub fn run_headless(a: MapArgs) -> Result<()> {
     let ctx = Ctx::new(None, a.validation)?;
     let gpu = MapGpu::new(ctx, vk::Extent2D { width: a.width, height: a.height }, false, &shader_dir())?;
     let mut map = Map::new(gpu, a.seed);
+    start_at(&mut map, a.at);
     let link = start_link(&a.link)?;
     let mut w = Waiting::default();
     let pace = Duration::from_secs_f64(1.0 / 60.0);
@@ -245,6 +248,14 @@ pub fn run_headless(a: MapArgs) -> Result<()> {
     }
     println!("{}", serde_json::to_string_pretty(&map.stats())?);
     Ok(())
+}
+
+fn start_at(map: &mut Map, at: Option<(f64, f64, Option<f64>)>) {
+    if let Some((lat, lon, span)) = at {
+        let r = map.tiles.global.radius_m;
+        let w = map.gpu.extent.width;
+        map.view.goto(lat, lon, span.unwrap_or(2.0e6).min(2.2 * r), w, r);
+    }
 }
 
 fn shader_dir() -> PathBuf {
@@ -315,6 +326,7 @@ const HELP: &[&str] = &[
     "L / Shift+L  next / previous layer: relief, plates, uplift, temperature,",
     "             rainfall, biomes, rivers, channels",
     "PgUp / PgDn  next / previous seed       Enter  type a seed",
+    "F  fly down to the middle of the view (M in flight comes back here)",
     "N  write a note (saved with a picture of this view)      H  hide this help      Esc  quit",
 ];
 
@@ -332,7 +344,9 @@ impl App {
         let sz = window.inner_size();
         let gpu = MapGpu::new(ctx, vk::Extent2D { width: sz.width, height: sz.height }, self.args.vsync, &shader_dir())
             .context("map renderer")?;
-        self.map = Some(Map::new(gpu, self.args.seed));
+        let mut map = Map::new(gpu, self.args.seed);
+        start_at(&mut map, self.args.at);
+        self.map = Some(map);
         self.link = start_link(&self.args.link)?;
         self.window = Some(window);
         Ok(())
@@ -535,6 +549,25 @@ impl ApplicationHandler for App {
                         self.typing = Some(Typing::Seed(String::new()))
                     }
                     KeyCode::KeyN if down && !event.repeat => self.typing = Some(Typing::Note(String::new())),
+                    KeyCode::KeyF if down && !event.repeat => {
+                        // Fly down to the middle of the view, from a height that sees about as
+                        // much as the map shows (M2: pick a point on the map, fly down).
+                        let v = map.view.describe(rad, ext.width);
+                        let (lat, lon) = (v["lat"].as_f64().unwrap_or(0.0), v["lon"].as_f64().unwrap_or(0.0));
+                        let span = v["span_m"].as_f64().unwrap_or(1.0e6);
+                        let alt = (span / crate::SPAN_PER_ALT).clamp(2.0, 14.0e6);
+                        let seed = map.seed;
+                        self.map = None;
+                        let args = [
+                            "--fly".into(),
+                            "--seed".into(),
+                            seed.to_string(),
+                            "--at".into(),
+                            format!("{lat},{lon},{alt}"),
+                        ];
+                        self.error = Some(crate::switch_program(&args));
+                        el.exit();
+                    }
                     KeyCode::Escape if down => {
                         self.map = None;
                         el.exit();
