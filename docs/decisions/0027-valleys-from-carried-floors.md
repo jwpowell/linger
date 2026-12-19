@@ -1,6 +1,7 @@
 # 0027 Valleys from carried floors
 
-Date: 2026-12-19. Status: prototype built (`crates/planet/src/valley.rs`, `relief valley`), not adopted. The
+Date: 2026-12-19. Status: prototype built (`crates/planet/src/valley.rs`, `relief valley`), not adopted; the line
+it served left M1 the same day (decision 0028), and the work waits for M2.5. The
 drainage half works; the ridges between catchments do not, and "Shared heights tried" at the end says why they
 cannot on the drainage tree of 0025. This record says what was built, what it showed and
 what the next design has to add. It replaces the "one global coarse solve" named as next in 0026.
@@ -148,4 +149,5 @@ ground must follow, not how it is drawn:
   it and are ignored where they do not. Frees hillsides that cross a line; does not free a line whose two sides
   are level, where every channel is consistent and the crest stays on the line.
 
-None is started. Jeremy decides what happens to the done-when line first (report 58457b7c).
+None is started. Jeremy decided the done-when line on 2026-12-19 (decision 0028): the rule became a tolerance,
+the line became rungs in M2.5 after M2, and the design choice is made when M2.5 starts.
