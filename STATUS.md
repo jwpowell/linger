@@ -4,15 +4,14 @@ Updated 2026-12-19.
 
 ## Now
 
-Updated 2026-12-19, end of session 5 (Opus, Jeremy away an hour). Report 3c5f03a1.
-- M2 (descent), branch `claude/descent`. Playable: `playtest-9` (orbit start; M map, F on the map flies down).
-- First line passes its own tests: descents at -30 over hills, coast, plain, worst tile 0.19 px in 135k samples;
-  every tile one level coarser at once, mean ΔE at most 0.22 (floor 0.10, line 2.0), 3000 km to standing.
-- Frames: headless 2560x1440 60 fps, none over 50 ms, GPU max 15.4 ms; 1600x900 window, real keys, longest 27 ms.
-  Full-size window not measurable through nested Xwayland. Terrain matches the map: unit test, 0.01 cell.
-- verify.py planet suite (`--suite planet`) found planet sessions did not replay (clock logged before the 09:30
-  start); fixed: 29 of 29 checkpoints. Quick suite passes.
-- Next: Jeremy plays `playtest-9` (3c5f03a1#q1: close M2 on his eye for the full-size window?); then the merge.
+Updated 2026-12-19, session 6. M2 (descent), branch `claude/descent`. Playable: `playtest-10`.
+- Jeremy played `playtest-9`: no hitches, no pop-in, "a pretty real feeling". Two faults, both fixed:
+  a crash (GPU hang: with every tile slot full, a 4K window low over the ground, one slot was refilled in its
+  own frame and its structure built twice; 5b3aa0a, test `a_full_pool_never_reuses_a_slot_in_flight`) and a
+  black arc on the night side (NaN from the history clamp; 3224cab, `nan` probe, descents fail on any NaN).
+- Descents at his window size, 3840x2060: no hang, no NaN, worst tile 0.24 px; coast and plain 60 fps, hills
+  56 fps (GPU p99 20.9 ms). The 60 fps line is not met at full size over hills.
+- Next: Jeremy plays `playtest-10`; then the frame budget at 3840x2060, then the merge (verify).
 
 ## Before the replan (history)
 
