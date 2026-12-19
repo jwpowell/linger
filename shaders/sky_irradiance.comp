@@ -1,0 +1,44 @@
+#version 460
+// Atmosphere pass (M2): the sky's light on level ground at sea level for every height of the sun,
+// per lux of sunlight above the air. The planet view lights distant ground with it (sky.glsl
+// sky_over): a place's sky is as bright as its own sun makes it, whatever the camera's sky is.
+// One row; x runs over the sun's cosine to the vertical from -0.25 (deep twilight) to 1.
+#include "common.glsl"
+layout(local_size_x = 8, local_size_y = 8) in;
+
+void main() {
+    ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+    if (px.x >= SKYIRR_SIZE || px.y >= 8) return;
+    float mu_s = (float(px.x) + 0.5) / float(SKYIRR_SIZE) * 1.25 - 0.25;
+    vec3 sun = vec3(sqrt(max(1.0 - mu_s * mu_s, 0.0)), mu_s, 0.0);
+    float r = R_GROUND + 1e-3;
+    vec3 o = vec3(0.0, r, 0.0);
+    // Cosine-weighted directions over the upper hemisphere: irradiance is pi times their mean.
+    const int K = 8, J = 12, N = 24;
+    vec3 sum = vec3(0.0);
+    for (int k = 0; k < K; k++) {
+        float c = sqrt((float(k) + 0.5) / float(K));
+        float sn = sqrt(1.0 - c * c);
+        for (int j = 0; j < J; j++) {
+            float az = (float(j) + 0.5) / float(J) * 2.0 * PI;
+            vec3 d = vec3(sn * cos(az), c, sn * sin(az));
+            float len = to_sphere_far(r, d.y, R_TOP);
+            vec3 thr = vec3(1.0), L = vec3(0.0);
+            float t0 = 0.0;
+            for (int i = 0; i < N; i++) {
+                float t1 = len * pow((float(i) + 1.0) / float(N), 2.0);
+                float dt = t1 - t0;
+                vec3 p = o + d * (t0 + 0.5 * dt);
+                t0 = t1;
+                float rs = length(p);
+                Medium m = medium(rs);
+                vec3 S = scatter_light(p, rs, m, d, sun, vec3(1.0));
+                vec3 st = exp(-m.ext * dt);
+                L += thr * (S - S * st) / max(m.ext, vec3(1e-9));
+                thr *= st;
+            }
+            sum += L;
+        }
+    }
+    imageStore(img_skyirr, px, vec4(sum * PI / float(K * J), 1.0));
+}

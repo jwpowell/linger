@@ -41,6 +41,8 @@ pub enum MeshKey {
     Far,
     /// A near-field ground tile: level, slot (nearfield.rs).
     Tile(u32, u32),
+    /// A planet tile by slot (globe.rs, M2).
+    Planet(u32),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -141,6 +143,8 @@ pub struct FrameUniforms {
     pub cloud: [f32; 4],
     /// Deck drift (x, z km), rain at the site (mm/h), 0.
     pub cloud2: [f32; 4],
+    /// M2 planet view: x 1 when on, y the longest ray (m), z ray offset per metre of distance.
+    pub planet: [f32; 4],
 }
 
 /// The dev measurements to take on a frame: captures, a light probe, a kernel, and whether to keep
@@ -254,6 +258,30 @@ struct Slot {
     pending: Option<Pending>,
 }
 
+/// Storage for the planet's tiles (globe.rs): every slot has room for one tile's vertices and one
+/// bottom-level structure, rebuilt in place inside the frame's own commands when its tile changes.
+/// A tile's mesh is one of globe::STEPS kinds; structures are made as tiles of a kind first need
+/// them and passed on between slots after.
+struct PlanetPool {
+    /// First vertex of slot 0.
+    v0: u32,
+    /// The index block, triangle count and structure size of each kind of mesh.
+    i0: [u32; 4],
+    ntri: [u32; 4],
+    blas_size: [u64; 4],
+    /// The kind of mesh in each slot, and structures of each kind no slot is using.
+    kind: Vec<u8>,
+    spare: [Vec<Blas>; 4],
+    made: [usize; 4],
+    scratch_each: u64,
+    scratch: Buffer,
+    /// Slots whose vertices were written and whose structure is still to be built.
+    pending: Vec<u32>,
+}
+
+/// Bottom-level builds one frame's commands can hold (the scratch buffer's size).
+pub const PLANET_BUILDS: usize = 16;
+
 struct Blas {
     buf: Buffer,
     accel: vk::AccelerationStructureKHR,
@@ -320,8 +348,9 @@ pub struct Renderer {
     indices: Buffer,
     materials: Buffer,
     eye: Buffer,
-    /// Atmosphere LUTs: transmittance, multiple scattering, sky view (shaders/sky.glsl).
-    luts: [Image; 3],
+    /// Atmosphere LUTs: transmittance, multiple scattering, sky view, sky irradiance (shaders/sky.glsl).
+    luts: [Image; 4],
+    planet: Option<PlanetPool>,
     stars: Buffer,
     star_cells: Buffer,
     pub star_stats: StarStats,
@@ -340,7 +369,7 @@ pub struct Renderer {
 }
 
 impl Renderer {
-    pub fn new(ctx: Ctx, seed: u64, extent: vk::Extent2D, vsync: bool) -> Result<Self> {
+    pub fn new(ctx: Ctx, seed: u64, extent: vk::Extent2D, vsync: bool, planet: bool) -> Result<Self> {
         let d = &ctx.device;
         let stage = vk::ShaderStageFlags::COMPUTE;
         let bn = |i: u32, t: vk::DescriptorType, n: u32| {
@@ -381,6 +410,7 @@ impl Renderer {
             bn(25, T::STORAGE_IMAGE, 2),
             b(26, T::STORAGE_BUFFER),
             b(27, T::STORAGE_BUFFER),
+            b(28, T::STORAGE_IMAGE),
         ];
         let set_layout = unsafe {
             d.create_descriptor_set_layout(&vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings), None)?
@@ -396,7 +426,7 @@ impl Renderer {
         let n = FRAMES_IN_FLIGHT as u32;
         let sizes = [
             vk::DescriptorPoolSize { ty: T::ACCELERATION_STRUCTURE_KHR, descriptor_count: n },
-            vk::DescriptorPoolSize { ty: T::STORAGE_IMAGE, descriptor_count: 15 * n },
+            vk::DescriptorPoolSize { ty: T::STORAGE_IMAGE, descriptor_count: 16 * n },
             vk::DescriptorPoolSize { ty: T::STORAGE_BUFFER, descriptor_count: 16 * n },
             vk::DescriptorPoolSize { ty: T::UNIFORM_BUFFER, descriptor_count: n },
         ];
@@ -419,10 +449,16 @@ impl Renderer {
         // index pattern.
         let levels = crate::nearfield::LEVELS;
         let tile_idx: Vec<Vec<u32>> = levels.iter().map(|l| crate::nearfield::tile_indices(l.n)).collect();
+        // The planet's tiles (M2) come last, and only when the planet is drawn.
+        let planet_idx: [Vec<u32>; 4] =
+            crate::globe::STEPS.map(|step| if planet { crate::globe::indices(step) } else { Vec::new() });
+        let planet_verts = if planet { crate::globe::SLOTS * crate::globe::VERTS } else { 0 };
         let nv: usize = meshes.iter().map(|m| m.1.vertices.len()).sum::<usize>()
-            + levels.iter().map(|l| l.slots * l.verts()).sum::<usize>();
-        let ni: usize =
-            meshes.iter().map(|m| m.1.indices.len()).sum::<usize>() + tile_idx.iter().map(|t| t.len()).sum::<usize>();
+            + levels.iter().map(|l| l.slots * l.verts()).sum::<usize>()
+            + planet_verts;
+        let ni: usize = meshes.iter().map(|m| m.1.indices.len()).sum::<usize>()
+            + tile_idx.iter().map(|t| t.len()).sum::<usize>()
+            + planet_idx.iter().map(|t| t.len()).sum::<usize>();
         let geo_usage = vk::BufferUsageFlags::STORAGE_BUFFER
             | vk::BufferUsageFlags::ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_KHR;
         let mut vertices =
@@ -444,6 +480,13 @@ impl Renderer {
             indices.write(io * 4, idx);
             tiles.push((vo as u32, io as u32, idx.len() as u32 / 3));
             vo += l.slots * l.verts();
+            io += idx.len();
+        }
+        let mut planet_geo = (vo as u32, [0u32; 4], [0u32; 4]);
+        for (k, idx) in planet_idx.iter().enumerate() {
+            indices.write(io * 4, idx);
+            planet_geo.1[k] = io as u32;
+            planet_geo.2[k] = idx.len() as u32 / 3;
             io += idx.len();
         }
 
@@ -481,7 +524,12 @@ impl Renderer {
                 name,
             )
         };
-        let luts = [lut(256, 64, "sky transmittance")?, lut(32, 32, "sky multiscatter")?, lut(256, 256, "sky view")?];
+        let luts = [
+            lut(256, 64, "sky transmittance")?,
+            lut(32, 32, "sky multiscatter")?,
+            lut(256, 256, "sky view")?,
+            lut(64, 8, "sky irradiance")?,
+        ];
         let lut_images: Vec<vk::Image> = luts.iter().map(|i| i.image).collect();
         let dev = ctx.device.clone();
         ctx.one_shot(|cmd| {
@@ -529,6 +577,7 @@ impl Renderer {
             materials,
             eye,
             luts,
+            planet: None,
             stars,
             star_cells,
             star_stats,
@@ -546,12 +595,220 @@ impl Renderer {
             let b = r.build_blas(vo, io, nvtx, ntri)?;
             r.blas.insert(k, b);
         }
+        if planet {
+            let (v0, i0, ntri) = planet_geo;
+            let sizes = [0, 1, 2, 3].map(|k| r.blas_sizes(v0, i0[k], crate::globe::VERTS as u32, ntri[k]));
+            let scratch_each = align(sizes.iter().map(|s| s.build_scratch_size).max().unwrap(), r.ctx.scratch_align);
+            let scratch = r.ctx.create_buffer(
+                scratch_each * PLANET_BUILDS as u64 + r.ctx.scratch_align,
+                vk::BufferUsageFlags::STORAGE_BUFFER,
+                MemoryLocation::GpuOnly,
+                "planet blas scratch",
+            )?;
+            log::info!(
+                "planet tiles: {} slots, {:.0} MB of vertices; meshes of {:?} triangles, structures of {:?} kB",
+                crate::globe::SLOTS,
+                (planet_verts * size_of::<Vertex>()) as f64 / 1e6,
+                ntri,
+                sizes.map(|s| s.acceleration_structure_size / 1000)
+            );
+            r.planet = Some(PlanetPool {
+                v0,
+                i0,
+                ntri,
+                blas_size: sizes.map(|s| s.acceleration_structure_size),
+                kind: vec![0; crate::globe::SLOTS],
+                spare: Default::default(),
+                made: [0; 4],
+                scratch_each,
+                scratch,
+                pending: Vec::new(),
+            });
+        }
         for _ in 0..FRAMES_IN_FLIGHT {
             let s = r.create_slot()?;
             r.slots.push(s);
         }
         r.resize(extent)?;
         Ok(r)
+    }
+
+    /// Triangle geometry over a range of the shared vertex and index buffers.
+    fn triangles(&self, vtx_off: u32, idx_off: u32, nvtx: u32) -> vk::AccelerationStructureGeometryKHR<'static> {
+        let tri = vk::AccelerationStructureGeometryTrianglesDataKHR::default()
+            .vertex_format(vk::Format::R32G32B32_SFLOAT)
+            .vertex_data(vk::DeviceOrHostAddressConstKHR {
+                device_address: self.vertices.address + vtx_off as u64 * size_of::<Vertex>() as u64,
+            })
+            .vertex_stride(size_of::<Vertex>() as u64)
+            .max_vertex(nvtx - 1)
+            .index_type(vk::IndexType::UINT32)
+            .index_data(vk::DeviceOrHostAddressConstKHR { device_address: self.indices.address + idx_off as u64 * 4 });
+        vk::AccelerationStructureGeometryKHR::default()
+            .geometry_type(vk::GeometryTypeKHR::TRIANGLES)
+            .geometry(vk::AccelerationStructureGeometryDataKHR { triangles: tri })
+            .flags(vk::GeometryFlagsKHR::OPAQUE)
+    }
+
+    fn blas_sizes(
+        &self,
+        vtx_off: u32,
+        idx_off: u32,
+        nvtx: u32,
+        ntri: u32,
+    ) -> vk::AccelerationStructureBuildSizesInfoKHR<'static> {
+        let geom = [self.triangles(vtx_off, idx_off, nvtx)];
+        let info = vk::AccelerationStructureBuildGeometryInfoKHR::default()
+            .ty(vk::AccelerationStructureTypeKHR::BOTTOM_LEVEL)
+            .flags(vk::BuildAccelerationStructureFlagsKHR::PREFER_FAST_BUILD)
+            .mode(vk::BuildAccelerationStructureModeKHR::BUILD)
+            .geometries(&geom);
+        let mut sizes = vk::AccelerationStructureBuildSizesInfoKHR::default();
+        unsafe {
+            self.ctx.accel.get_acceleration_structure_build_sizes(
+                vk::AccelerationStructureBuildTypeKHR::DEVICE,
+                &info,
+                &[ntri],
+                &mut sizes,
+            )
+        };
+        sizes
+    }
+
+    /// Put a planet tile's vertices in a slot (M2), with a mesh of the given kind (globe::STEPS).
+    /// Its structure is built with the next frame's commands, or at once by `planet_build_now`.
+    /// The caller keeps a slot out of the drawn set for two frames before reusing it, so no frame
+    /// in flight still reads it or the structure it had (globe.rs).
+    pub fn planet_write(&mut self, slot: u32, kind: u8, verts: &[Vertex]) -> Result<()> {
+        let Some(p) = &mut self.planet else { bail!("the renderer was made without the planet") };
+        debug_assert_eq!(verts.len(), crate::globe::VERTS);
+        let vo = p.v0 as usize + slot as usize * crate::globe::VERTS;
+        self.vertices.write(vo * size_of::<Vertex>(), verts);
+        p.pending.push(slot);
+        let key = MeshKey::Planet(slot);
+        let k = kind as usize;
+        let old = p.kind[slot as usize] as usize;
+        p.kind[slot as usize] = kind;
+        if old != k
+            && let Some(b) = self.blas.remove(&key)
+        {
+            p.spare[old].push(b);
+        }
+        if !self.blas.contains_key(&key) {
+            let (size, i0) = (p.blas_size[k], p.i0[k]);
+            let b = match p.spare[k].pop() {
+                Some(b) => Blas { vtx_off: vo as u32, idx_off: i0, ..b },
+                None => {
+                    p.made[k] += 1;
+                    let buf = self.ctx.create_buffer(
+                        size,
+                        vk::BufferUsageFlags::ACCELERATION_STRUCTURE_STORAGE_KHR,
+                        MemoryLocation::GpuOnly,
+                        "planet blas",
+                    )?;
+                    let accel = unsafe {
+                        self.ctx.accel.create_acceleration_structure(
+                            &vk::AccelerationStructureCreateInfoKHR::default()
+                                .buffer(buf.buffer)
+                                .size(size)
+                                .ty(vk::AccelerationStructureTypeKHR::BOTTOM_LEVEL),
+                            None,
+                        )?
+                    };
+                    let address = unsafe {
+                        self.ctx.accel.get_acceleration_structure_device_address(
+                            &vk::AccelerationStructureDeviceAddressInfoKHR::default().acceleration_structure(accel),
+                        )
+                    };
+                    Blas { buf, accel, address, vtx_off: vo as u32, idx_off: i0 }
+                }
+            };
+            self.blas.insert(key, b);
+        }
+        Ok(())
+    }
+
+    /// Planet structures made so far by kind of mesh, and the memory they take (MB).
+    pub fn planet_structures(&self) -> ([usize; 4], f64) {
+        self.planet.as_ref().map_or(([0; 4], 0.0), |p| {
+            (p.made, p.made.iter().zip(&p.blas_size).map(|(n, s)| *n as f64 * *s as f64).sum::<f64>() / 1e6)
+        })
+    }
+
+    /// Record the builds of up to PLANET_BUILDS pending planet tiles into `cmd`.
+    fn planet_builds(&mut self, cmd: vk::CommandBuffer) -> usize {
+        let Some(p) = &mut self.planet else { return 0 };
+        let n = p.pending.len().min(PLANET_BUILDS);
+        if n == 0 {
+            return 0;
+        }
+        let slots: Vec<u32> = p.pending.drain(..n).collect();
+        let (v0, i0, ntri, each) = (p.v0, p.i0, p.ntri, p.scratch_each);
+        let base = align(p.scratch.address, self.ctx.scratch_align);
+        let kinds: Vec<usize> = slots.iter().map(|&s| p.kind[s as usize] as usize).collect();
+        let geoms: Vec<[vk::AccelerationStructureGeometryKHR; 1]> = slots
+            .iter()
+            .zip(&kinds)
+            .map(|(&s, &k)| [self.triangles(v0 + s * crate::globe::VERTS as u32, i0[k], crate::globe::VERTS as u32)])
+            .collect();
+        let infos: Vec<vk::AccelerationStructureBuildGeometryInfoKHR> = slots
+            .iter()
+            .zip(&geoms)
+            .enumerate()
+            .map(|(k, (s, g))| {
+                vk::AccelerationStructureBuildGeometryInfoKHR::default()
+                    .ty(vk::AccelerationStructureTypeKHR::BOTTOM_LEVEL)
+                    .flags(vk::BuildAccelerationStructureFlagsKHR::PREFER_FAST_BUILD)
+                    .mode(vk::BuildAccelerationStructureModeKHR::BUILD)
+                    .geometries(g)
+                    .dst_acceleration_structure(self.blas[&MeshKey::Planet(*s)].accel)
+                    .scratch_data(vk::DeviceOrHostAddressKHR { device_address: base + k as u64 * each })
+            })
+            .collect();
+        let ranges: Vec<[vk::AccelerationStructureBuildRangeInfoKHR; 1]> = kinds
+            .iter()
+            .map(|&k| [vk::AccelerationStructureBuildRangeInfoKHR::default().primitive_count(ntri[k])])
+            .collect();
+        let range_refs: Vec<&[vk::AccelerationStructureBuildRangeInfoKHR]> = ranges.iter().map(|r| &r[..]).collect();
+        unsafe { self.ctx.accel.cmd_build_acceleration_structures(cmd, &infos, &range_refs) };
+        n
+    }
+
+    /// Planet tiles written and not yet built.
+    pub fn planet_pending(&self) -> usize {
+        self.planet.as_ref().map_or(0, |p| p.pending.len())
+    }
+
+    /// Build every pending planet tile now, waiting for the GPU (a view that jumped: one long frame).
+    pub fn planet_build_now(&mut self) -> Result<()> {
+        if self.planet_pending() == 0 {
+            return Ok(());
+        }
+        unsafe { self.ctx.device.device_wait_idle()? };
+        while self.planet_pending() > 0 {
+            let pool = self.ctx.cmd_pool;
+            let d = self.ctx.device.clone();
+            let cmd = unsafe {
+                d.allocate_command_buffers(
+                    &vk::CommandBufferAllocateInfo::default().command_pool(pool).command_buffer_count(1),
+                )?[0]
+            };
+            unsafe {
+                d.begin_command_buffer(
+                    cmd,
+                    &vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
+                )?;
+            }
+            self.planet_builds(cmd);
+            unsafe {
+                d.end_command_buffer(cmd)?;
+                let cmds = [cmd];
+                d.queue_submit(self.ctx.queue, &[vk::SubmitInfo::default().command_buffers(&cmds)], vk::Fence::null())?;
+                d.queue_wait_idle(self.ctx.queue)?;
+                d.free_command_buffers(pool, &cmds);
+            }
+        }
+        Ok(())
     }
 
     /// Replace a material's albedo (keeps its roughness).
@@ -909,6 +1166,7 @@ impl Renderer {
         let b14 = buf(&s.kout);
         let (i15, i16, i17, i18) = (img(&t.history), img(&t.motion), img(&t.reference), img(&t.kimg));
         let (i19, i20, i21) = (img(&self.luts[0]), img(&self.luts[1]), img(&self.luts[2]));
+        let i28 = img(&self.luts[3]);
         let (b22, b23) = (buf(&self.stars), buf(&self.star_cells));
         let pair = |a: &[Image; 2]| {
             [0, 1].map(|k| {
@@ -949,6 +1207,7 @@ impl Renderer {
             w(25).descriptor_type(T::STORAGE_IMAGE).image_info(&i25),
             w(26).descriptor_type(T::STORAGE_BUFFER).buffer_info(&b26),
             w(27).descriptor_type(T::STORAGE_BUFFER).buffer_info(&b27),
+            w(28).descriptor_type(T::STORAGE_IMAGE).image_info(&i28),
         ];
         unsafe { self.ctx.device.update_descriptor_sets(&writes, &[]) };
     }
@@ -1295,6 +1554,10 @@ impl Renderer {
             d.cmd_write_timestamp2(cmd, vk::PipelineStageFlags2::TOP_OF_PIPE, s.queries, 0);
         }
 
+        // Planet tiles that arrived this frame (M2): their structures, before the top level.
+        let planet_built = self.planet_builds(cmd);
+        let s = &mut self.slots[si];
+
         // Top-level acceleration structure, rebuilt each frame relative to the camera.
         let geom = [Self::tlas_geometry(s.tlas_instances.address)];
         let info = vk::AccelerationStructureBuildGeometryInfoKHR::default()
@@ -1318,6 +1581,17 @@ impl Renderer {
                 P::ACCELERATION_STRUCTURE_BUILD_KHR,
                 A::ACCELERATION_STRUCTURE_WRITE_KHR,
             );
+            if planet_built > 0 {
+                // The tiles' structures were built just above; the top level reads them.
+                barrier(
+                    &d,
+                    cmd,
+                    P::ACCELERATION_STRUCTURE_BUILD_KHR,
+                    A::ACCELERATION_STRUCTURE_WRITE_KHR,
+                    P::ACCELERATION_STRUCTURE_BUILD_KHR,
+                    A::ACCELERATION_STRUCTURE_READ_KHR,
+                );
+            }
             self.ctx.accel.cmd_build_acceleration_structures(cmd, &[info], &[&range]);
             barrier(
                 &d,
@@ -1350,6 +1624,11 @@ impl Renderer {
         barrier(&d, cmd, P::COMPUTE_SHADER, rw, P::COMPUTE_SHADER, rw);
         dispatch("sky_multiscatter", 32, 32, &[0; 8])?;
         barrier(&d, cmd, P::COMPUTE_SHADER, rw, P::COMPUTE_SHADER, rw);
+        if self.pipelines.contains_key("sky_irradiance") {
+            // Absent from sessions logged before M2; their shaders never read it.
+            dispatch("sky_irradiance", 64 / 8, 1, &[0; 8])?;
+            barrier(&d, cmd, P::COMPUTE_SHADER, rw, P::COMPUTE_SHADER, rw);
+        }
         dispatch("sky_view", 256 / 8, 256 / 8, &[0; 8])?;
         barrier(&d, cmd, P::COMPUTE_SHADER, rw, P::COMPUTE_SHADER, rw);
         dispatch("render", w.div_ceil(8), h.div_ceil(8), &[0; 8])?;
@@ -1541,11 +1820,12 @@ impl Renderer {
             let c = m.to_cols_array_2d();
             let matrix =
                 [c[0][0], c[1][0], c[2][0], p.x, c[0][1], c[1][1], c[2][1], p.y, c[0][2], c[1][2], c[2][2], p.z];
-            // Flag 1: the mesh carries a material per vertex (the dressed ground).
             // Bit 0: per-vertex albedo. Bit 1: near-field tile, whose normal w is a clast edge distance.
+            // Bit 4: planet tile, shaded from its whole grid; bits 5 and 6: the kind of its mesh.
             let flags = match inst.mesh {
                 MeshKey::Ground | MeshKey::Far | MeshKey::Shrub(..) => 1,
                 MeshKey::Tile(..) => 3,
+                MeshKey::Planet(s) => 16 | (self.planet.as_ref().map_or(0, |p| p.kind[s as usize] as u32) << 5),
                 _ => 0,
             };
             table.push([b.vtx_off, b.idx_off, inst.material, flags | inst.fade]);
@@ -1612,6 +1892,13 @@ impl Drop for Renderer {
             for (_, mut b) in self.blas.drain() {
                 ctx.accel.destroy_acceleration_structure(b.accel, None);
                 ctx.destroy_buffer(&mut b.buf);
+            }
+            if let Some(mut p) = self.planet.take() {
+                ctx.destroy_buffer(&mut p.scratch);
+                for mut b in p.spare.into_iter().flatten() {
+                    ctx.accel.destroy_acceleration_structure(b.accel, None);
+                    ctx.destroy_buffer(&mut b.buf);
+                }
             }
             if let Some(mut t) = self.targets.take() {
                 for i in t.all() {

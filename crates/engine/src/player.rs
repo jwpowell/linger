@@ -13,6 +13,9 @@ pub mod keys {
     pub const LEFT: u32 = 4;
     pub const RIGHT: u32 = 8;
     pub const BRISK: u32 = 16;
+    /// Flight (M2): rise and sink.
+    pub const UP: u32 = 32;
+    pub const DOWN: u32 = 64;
 }
 
 /// Player input for one frame. Logged whenever it changes, so replays move the same way.

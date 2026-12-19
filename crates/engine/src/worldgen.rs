@@ -230,6 +230,9 @@ pub const MAT_CALICHE: u32 = 9;
 pub const MAT_DEBRIS_FLOW: u32 = 10;
 pub const MAT_VARNISHED: u32 = 11;
 pub const MAT_DRIFT: u32 = 12;
+/// The planet seen whole (M2): one clay for land, a darker one for the level sea, which is the
+/// material after the land (common.glsl trace_surface counts on it).
+pub const MAT_LAND: u32 = 13;
 
 /// Stand-in for S2: name, linear albedo (rgb) and roughness. Values are typical measured
 /// reflectances, to be replaced by scanned material atoms. Sand and silt hue were checked against
@@ -251,6 +254,8 @@ pub const MATERIALS: &[(&str, [f32; 3], f32)] = &[
     // Rock varnish (manganese and iron oxides) on long-exposed stones.
     ("varnished", [0.10, 0.075, 0.06], 0.6),
     ("drift", [0.22, 0.18, 0.13], 0.9),
+    ("land", [0.46, 0.40, 0.34], 0.9),
+    ("sea", [0.07, 0.11, 0.16], 0.6),
 ];
 
 pub fn material_by_name(name: &str) -> Option<u32> {

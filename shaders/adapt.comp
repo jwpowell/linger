@@ -6,6 +6,8 @@
 layout(local_size_x = 256) in;
 shared float sp[256];
 shared float ss[256];
+shared float sl[256];
+shared float sw[256];
 shared vec4 sg[2 * GLARE_SOURCES];
 
 void main() {
@@ -19,13 +21,13 @@ void main() {
             d = F.sun_dir.xyz; c = F.sun_color.rgb;
             vec3 t = transmittance(r, d.y);
             e = F.sun_dir.w * dot(t, LUMA * c);
-            if (e > 0.0 && !visible(vec3(0), d, 1e5)) e = 0.0;
+            if (e > 0.0 && !visible(vec3(0), d, ray_far())) e = 0.0;
             if (e > 0.0 && clouds_on()) e *= exp(-cloud_tau(vec3(0.0), d, 24, 4));  // behind the deck (W5)
         } else if (i == 1u && F.moon_dir.w > 0.0) {
             d = F.moon_dir.xyz; c = F.moon_color.rgb;
             vec3 t = transmittance(r, d.y);
             e = F.moon_dir.w * dot(t, LUMA * c);
-            if (e > 0.0 && !visible(vec3(0), d, 1e5)) e = 0.0;
+            if (e > 0.0 && !visible(vec3(0), d, ray_far())) e = 0.0;
             if (e > 0.0 && clouds_on()) e *= exp(-cloud_tau(vec3(0.0), d, 24, 4));  // behind the deck (W5)
         } else if (i >= 2u && i - 2u < F.ints.z) {
             Light l = lights[i - 2u];
@@ -44,14 +46,37 @@ void main() {
         eye.glare[2u * i] = vec4(d, e);
         eye.glare[2u * i + 1u] = vec4(c, 0.0);
     }
-    float ap = 0.0, as_ = 0.0;
+    // The view's luminance on a 32 x 32 grid. At the site every sample counts alike. In the planet
+    // view (M2) the eye adapts to what it looks at: samples are weighted toward the centre of
+    // view (about the macula), and none counts as darker than a fifth of their mean. Else the
+    // black of space would set the level and wash out the planet.
+    bool pv = planet_view();
+    float yv[4], sv[4], wv[4];
+    float al = 0.0, aw = 0.0;
     for (uint k = 0u; k < 4u; k++) {
-        uint idx = i * 4u + k;            // 32 x 32 grid
+        uint idx = i * 4u + k;
         vec2 g = (vec2(idx % 32u, idx / 32u) + 0.5) / 32.0;
         ivec2 px = ivec2(g * F.res.xy);
         vec3 c = imageLoad(img_radiance, px).rgb;
-        ap += log(max(dot(c, LUMA), 1e-9));
-        as_ += log(max(scotopic(c), 1e-9));
+        vec2 off = (g - 0.5) * vec2(F.cam_up.w, 1.0);
+        yv[k] = dot(c, LUMA);
+        sv[k] = scotopic(c);
+        wv[k] = pv ? exp(-dot(off, off) / (2.0 * 0.12 * 0.12)) : 1.0;
+        al += wv[k] * yv[k];
+        aw += wv[k];
+    }
+    sl[i] = al;
+    sw[i] = aw;
+    barrier();
+    for (uint s = 128u; s > 0u; s >>= 1) {
+        if (i < s) { sl[i] += sl[i + s]; sw[i] += sw[i + s]; }
+        barrier();
+    }
+    float stray = pv ? 0.2 * sl[0] / sw[0] : 0.0;
+    float ap = 0.0, as_ = 0.0;
+    for (uint k = 0u; k < 4u; k++) {
+        ap += wv[k] * log(max(yv[k], max(stray, 1e-9)));
+        as_ += wv[k] * log(max(sv[k], max(stray, 1e-9)));
     }
     sp[i] = ap;
     ss[i] = as_;
@@ -70,8 +95,8 @@ void main() {
             if (s.w > 0.0) veil += sg[2 * k + 1].rgb * s.w * cie_glare(degrees(acos(clamp(dot(F.cam_fwd.xyz, s.xyz), -1.0, 1.0))));
         }
     }
-    float yp = exp(sp[0] / 1024.0) + dot(veil, LUMA);
-    float ys = exp(ss[0] / 1024.0) + scotopic(veil);
+    float yp = exp(sp[0] / sw[0]) + dot(veil, LUMA);
+    float ys = exp(ss[0] / sw[0]) + scotopic(veil);
     eye.scene_avg = yp;
     eye.scene_avg_s = ys;
     eye.veil = dot(veil, LUMA);

@@ -46,6 +46,8 @@ layout(std140, set = 0, binding = 9) uniform Frame {
     vec4 sand;        // grain speed (m/s), saltation scale height (m)
     vec4 cloud;       // W5 front: s at the site (km, 1e4 none), unit vector toward the front x, z, hand-set cover
     vec4 cloud2;      // deck drift x, z (km), rain at the site (mm/h), wind speed at 2 m (m/s)
+    vec4 planet;      // M2 planet view: 1 when on, the longest ray (m), ray offset per metre of distance,
+                      // a level-0 tile's cell size (m)
 } F;
 
 struct Light { vec4 pos_radius; vec4 intensity; }; // intensity in candela per channel
@@ -96,6 +98,8 @@ layout(std430, set = 0, binding = 26) readonly buffer Hud { uvec4 hud_info; uint
 // head[0] = south-west corner relative to the camera (x, z), cell size, cells per side;
 // head[1] = rain (mm/h), time (s).
 layout(std430, set = 0, binding = 27) readonly buffer Water { vec4 water_head[2]; vec4 water_cells[]; };
+// Sky light on level ground for every height of the sun, per lux above the air (shaders/sky_irradiance.comp).
+layout(set = 0, binding = 28, rgba32f) uniform image2D img_skyirr;
 
 layout(push_constant) uniform PC { uvec4 a; uvec4 b; } pc;
 
@@ -108,6 +112,20 @@ uint pcg(inout uint s) {
     return (w >> 22u) ^ w;
 }
 float rnd(inout uint s) { return float(pcg(s) >> 8) * (1.0 / 16777216.0); }
+float max3(vec3 v) { return max(v.x, max(v.y, v.z)); }
+
+// The planet view (M2): the whole planet is in the scene, the camera may be in space, and the
+// frame is the local one at the player (x east, y up, z south). Rays reach across the planet, and
+// a ray leaving a surface starts far enough off it for single precision at that distance.
+bool planet_view() { return F.planet.x > 0.5; }
+float ray_far() { return planet_view() ? F.planet.y : 1e5; }
+// The cell size of the planet tile the last trace_surface hit (m), 0 for anything else. A tile's
+// mesh has nothing smaller than its cells, and where two tiles of different detail overlap they
+// differ by a fraction of a cell: a ray leaving a tile starts half a cell off it, clear of both.
+float g_hit_cell = 0.0;
+// The ground's elevation where the last trace_surface hit a planet tile (m, the tile's own samples).
+float g_hit_elev = 0.0;
+float ray_eps(vec3 p) { return max(max(2e-3, length(p) * F.planet.z), 0.5 * g_hit_cell); }
 
 #include "sky.glsl"
 #include "clouds.glsl"
@@ -126,6 +144,8 @@ uint g_hit_flags = 0u;
 // in 1/16 m, bits 28-31 the band width in metres (renderer.rs).
 float tile_fade(uint f, vec3 p) {
     float ramp = float((f >> 8) & 255u) / 255.0;
+    // Bit 3: a planet tile, which fades over time only (globe.rs).
+    if ((f & 8u) != 0u) return ramp;
     float radius = float((f >> 16) & 4095u) / 16.0;
     float band = float(f >> 28);
     return ramp * clamp((radius - length(p.xz)) / max(band, 1e-3), 0.0, 1.0);
@@ -150,20 +170,20 @@ vec3 cosine_dir(vec3 n, inout uint s) {
 // the world (I5): sun, sky (scattered sun and moon light, airglow, stars), lamps and the moon.
 // No ambient term. The sun and moon are dimmed by the air between them and the camera.
 void illuminance(vec3 p, vec3 n, inout uint s, uint sky_samples, out vec3 e_sun, out vec3 e_sky, out vec3 e_lamp, out vec3 e_moon) {
-    vec3 o = p + n * 2e-3;
+    vec3 o = p + n * ray_eps(p);
     float r = cam_r();
     e_sun = vec3(0);
     float ndl = dot(n, F.sun_dir.xyz);
-    if (ndl > 0.0 && F.sun_dir.w > 0.0 && visible(o, F.sun_dir.xyz, 1e5))
-        e_sun = sun_toa() * transmittance(r, F.sun_dir.y) * ndl * cloud_shadow(p, F.sun_dir.xyz);
+    if (ndl > 0.0 && F.sun_dir.w > 0.0 && visible(o, F.sun_dir.xyz, ray_far()))
+        e_sun = sun_toa() * light_tr(p, F.sun_dir.xyz) * ndl * cloud_shadow(p, F.sun_dir.xyz);
     e_moon = vec3(0);
     float ndm = dot(n, F.moon_dir.xyz);
-    if (ndm > 0.0 && F.moon_dir.w > 0.0 && visible(o, F.moon_dir.xyz, 1e5))
-        e_moon = moon_toa() * transmittance(r, F.moon_dir.y) * ndm * cloud_shadow(p, F.moon_dir.xyz);
+    if (ndm > 0.0 && F.moon_dir.w > 0.0 && visible(o, F.moon_dir.xyz, ray_far()))
+        e_moon = moon_toa() * light_tr(p, F.moon_dir.xyz) * ndm * cloud_shadow(p, F.moon_dir.xyz);
     e_sky = vec3(0);
     for (uint i = 0u; i < sky_samples; i++) {
         vec3 d = cosine_dir(n, s);
-        if (visible(o, d, 1e4)) e_sky += sky_radiance(d);
+        if (visible(o, d, 1e4)) e_sky += sky_over(p, d);
     }
     if (sky_samples > 0u) e_sky *= PI / float(sky_samples);
     // Starlight is too sparse to sample; it arrives like a uniform sky, scaled by how much of the
@@ -192,6 +212,27 @@ vec3 vertex_albedo(Vertex v) {
     return materials[uint(v.nrm.w)].rgb;
 }
 
+// A planet tile (globe.rs) holds a 130 x 130 grid of vertices; rays meet a mesh over every one,
+// or every second, fourth or eighth (bits 5 and 6). Where a ray lands, the grid gives the normal
+// and the elevation, so the light on the ground and the shoreline keep the tile's whole detail.
+const int PLANET_EDGE = 130;
+vec4 planet_shade(uvec4 inst, uint prim, vec2 bc) {
+    int step_ = 1 << int((inst.w >> 5) & 3u);
+    int n = (PLANET_EDGE - 2 + step_) / step_;
+    int quad = int(prim >> 1);
+    ivec2 q = ivec2(quad % n, quad / n);
+    ivec2 c0 = min(q * step_, ivec2(PLANET_EDGE - 1));
+    ivec2 c1 = min((q + 1) * step_, ivec2(PLANET_EDGE - 1));
+    // Corners (a, c, b) and (b, c, d), as globe.rs indices() lays them.
+    vec2 uv = (prim & 1u) == 0u ? vec2(bc.y, bc.x) : vec2(1.0 - bc.x, bc.x + bc.y);
+    vec2 g = vec2(c0) + uv * vec2(c1 - c0);
+    ivec2 i = clamp(ivec2(floor(g)), ivec2(0), ivec2(PLANET_EDGE - 2));
+    vec2 f = clamp(g - vec2(i), 0.0, 1.0);
+    uint b = inst.x + uint(i.y * PLANET_EDGE + i.x);
+    return mix(mix(vertices[b].nrm, vertices[b + 1u].nrm, f.x),
+               mix(vertices[b + uint(PLANET_EDGE)].nrm, vertices[b + uint(PLANET_EDGE) + 1u].nrm, f.x), f.y);
+}
+
 bool trace_surface(vec3 o, vec3 d, float tmin, float tmax, out float t, out vec3 n, out vec3 albedo) {
     rayQueryEXT q;
     rayQueryInitializeEXT(q, tlas, gl_RayFlagsOpaqueEXT, g_mask, o, tmin, d, tmax);
@@ -203,11 +244,29 @@ bool trace_surface(vec3 o, vec3 d, float tmin, float tmax, out float t, out vec3
     t = rayQueryGetIntersectionTEXT(q, true);
     uvec4 inst = instances[rayQueryGetIntersectionInstanceCustomIndexEXT(q, true)];
     g_hit_flags = inst.w;
+    // Bits 16 to 20 of a planet tile's flags: its level.
+    g_hit_cell = (inst.w & 16u) != 0u ? F.planet.w * exp2(-float((inst.w >> 16) & 31u)) : 0.0;
     uint prim = uint(rayQueryGetIntersectionPrimitiveIndexEXT(q, true));
     vec2 bc = rayQueryGetIntersectionBarycentricsEXT(q, true);
     mat4x3 o2w = rayQueryGetIntersectionObjectToWorldEXT(q, true);
     uint i0 = indices[inst.y + prim * 3u], i1 = indices[inst.y + prim * 3u + 1u], i2 = indices[inst.y + prim * 3u + 2u];
     vec3 w = vec3(1.0 - bc.x - bc.y, bc.x, bc.y);
+    if ((inst.w & 16u) != 0u) {
+        // Land where the ground is above the sea, the level sea (the next material) where not.
+        // A tile's skirt (the triangles after its grid's) is lit as the edge it hangs under.
+        int pn = (PLANET_EDGE - 2 + (1 << int((inst.w >> 5) & 3u))) >> int((inst.w >> 5) & 3u);
+        vec4 g = prim < uint(2 * pn * pn)
+            ? planet_shade(inst, prim, bc)
+            : vertices[inst.x + i0].nrm * w.x + vertices[inst.x + i1].nrm * w.y + vertices[inst.x + i2].nrm * w.z;
+        n = normalize(mat3(o2w) * g.xyz);
+        // The ground has one side. Where the grid's normal faces away from a ray that still met
+        // the mesh (a crest, seen edge on), it is turned just far enough to face the ray.
+        g_hit_elev = g.w;
+        float away = dot(n, d);
+        if (away > 0.0) n = normalize(n - d * (away + 1e-3));
+        albedo = materials[inst.z + (g.w < 0.0 ? 1u : 0u)].rgb;
+        return true;
+    }
     vec3 no = vertices[inst.x + i0].nrm.xyz * w.x + vertices[inst.x + i1].nrm.xyz * w.y + vertices[inst.x + i2].nrm.xyz * w.z;
     n = normalize(mat3(o2w) * no);
     if (dot(n, d) > 0.0) n = -n;
@@ -235,15 +294,15 @@ bool trace_surface(vec3 o, vec3 d, float tmin, float tmax, out float t, out vec3
 // Direct illuminance from the sun, moon, lamps and stars only (no sky dome): what lights a surface
 // that a bounce ray finds.
 vec3 direct_illuminance(vec3 p, vec3 n) {
-    vec3 o = p + n * 2e-3;
+    vec3 o = p + n * ray_eps(p);
     float r = cam_r();
     vec3 e = vec3(F.stars_info.x * 0.5 * (1.0 + n.y)) * transmittance(r, 0.5);
     float ndl = dot(n, F.sun_dir.xyz);
-    if (ndl > 0.0 && F.sun_dir.w > 0.0 && visible(o, F.sun_dir.xyz, 1e5))
-        e += sun_toa() * transmittance(r, F.sun_dir.y) * ndl * cloud_shadow(p, F.sun_dir.xyz);
+    if (ndl > 0.0 && F.sun_dir.w > 0.0 && visible(o, F.sun_dir.xyz, ray_far()))
+        e += sun_toa() * light_tr(p, F.sun_dir.xyz) * ndl * cloud_shadow(p, F.sun_dir.xyz);
     float ndm = dot(n, F.moon_dir.xyz);
-    if (ndm > 0.0 && F.moon_dir.w > 0.0 && visible(o, F.moon_dir.xyz, 1e5))
-        e += moon_toa() * transmittance(r, F.moon_dir.y) * ndm * cloud_shadow(p, F.moon_dir.xyz);
+    if (ndm > 0.0 && F.moon_dir.w > 0.0 && visible(o, F.moon_dir.xyz, ray_far()))
+        e += moon_toa() * light_tr(p, F.moon_dir.xyz) * ndm * cloud_shadow(p, F.moon_dir.xyz);
     for (uint i = 0u; i < F.ints.z; i++) {
         vec3 to = lights[i].pos_radius.xyz - p;
         float d2 = dot(to, to);
@@ -259,7 +318,7 @@ vec3 direct_illuminance(vec3 p, vec3 n) {
 // surface, the light that surface reflects (one bounce of sun, moon, lamps and stars; R2). Light
 // still comes only from registered sources (I5): this is their light arriving a second way.
 vec3 indirect_illuminance(vec3 p, vec3 n, inout uint s, uint samples) {
-    vec3 o = p + n * 2e-3;
+    vec3 o = p + n * ray_eps(p);
     vec3 e = vec3(0);
     for (uint i = 0u; i < samples; i++) {
         vec3 d = cosine_dir(n, s);
@@ -268,7 +327,7 @@ vec3 indirect_illuminance(vec3 p, vec3 n, inout uint s, uint samples) {
         if (trace_surface(o, d, 1e-3, 1e4, t, n2, a2)) {
             e += a2 / PI * direct_illuminance(o + d * t, n2);
         } else {
-            e += sky_radiance(d);
+            e += sky_over(p, d);
         }
     }
     return samples > 0u ? e * (PI / float(samples)) : e;
@@ -309,7 +368,6 @@ vec2 previous_pixel(vec3 p, bool dir_only) {
     return (uv * 0.5 + 0.5) * F.res.xy;
 }
 
-float max3(vec3 v) { return max(v.x, max(v.y, v.z)); }
 
 // Filmic display curve (linear display light out) and sRGB encoding, used by the eye model.
 vec3 aces(vec3 x) { return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0); }

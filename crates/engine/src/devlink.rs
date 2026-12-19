@@ -44,6 +44,15 @@ pub const METHODS: &[(&str, &str)] = &[
     ("overlay.remove", "{seq} Remove one overlay entry"),
     ("overlay.clear", "Remove the whole overlay"),
     ("camera.get", ""),
+    ("fly.goto", "{lat, lon, alt_m?, heading_deg?, pitch_deg?} Planet game: put the player over a place (a jump)"),
+    (
+        "fly.ground",
+        "{points: [[lat, lon],...], level?: 10} Planet game: ground elevation (m, negative under the sea) at places",
+    ),
+    (
+        "fly.state",
+        "{reset?} Planet game: where the player is, how high, and the tiles drawn; reset clears the worst-case counters",
+    ),
     ("camera.set", "{pos?, yaw_deg?, pitch_deg?} A dev view; walking returns to the ground"),
     ("view.save", "{name}"),
     ("view.goto", "{name}"),
@@ -246,10 +255,12 @@ impl Engine {
             // Methods that answer later.
             "param.set" | "param.reset" | "scene.place" | "scene.move" | "scene.remove" | "scene.light"
             | "env.time" | "env.weather" | "overlay.remove" | "overlay.clear" | "camera.set" | "view.goto"
-            | "player.lamp" | "eye.settle" | "player.input" | "hud.show" => match self.handle_change(method, &p) {
-                Ok(v) => self.deferred.push((reply, v, received)),
-                Err(e) => reply.err(format!("{e:#}")),
-            },
+            | "player.lamp" | "eye.settle" | "player.input" | "hud.show" | "fly.goto" => {
+                match self.handle_change(method, &p) {
+                    Ok(v) => self.deferred.push((reply, v, received)),
+                    Err(e) => reply.err(format!("{e:#}")),
+                }
+            }
             "audio.clip" => {
                 if self.audio_clip.is_some() {
                     reply.err("a sound clip is already recording");
@@ -308,7 +319,12 @@ impl Engine {
             "hud.key" => {
                 let key = p.get("key").and_then(|v| v.as_str()).unwrap_or_default();
                 let shift = p.get("shift").and_then(|v| v.as_bool()).unwrap_or(false);
-                match crate::playtest::Control::from_key(key, shift) {
+                let c = if self.planet.is_some() {
+                    crate::playtest::Control::from_fly_key(key, shift)
+                } else {
+                    crate::playtest::Control::from_key(key, shift)
+                };
+                match c {
                     Some(c) => match self.control(c) {
                         Ok(()) => reply.ok(json!({"control": format!("{c:?}"), "hour": self.hour_now()})),
                         Err(e) => reply.err(format!("{e:#}")),
@@ -343,10 +359,23 @@ impl Engine {
                         "left" => keys::LEFT,
                         "right" => keys::RIGHT,
                         "brisk" => keys::BRISK,
+                        "up" => keys::UP,
+                        "down" => keys::DOWN,
                         o => bail!("unknown key {o}"),
                     };
                 }
                 Change::Input { input: crate::player::Input { keys: k, look: [0.0, 0.0] } }
+            }
+            "fly.goto" => {
+                let g = self.global();
+                let Some(pv) = &mut self.planet else { bail!("this is the walking game; start with --fly") };
+                let (lat0, lon0, heading0) = pv.flight.place();
+                let lat = f64_at(p, "lat").unwrap_or(lat0);
+                let lon = f64_at(p, "lon").unwrap_or(lon0);
+                let alt = f64_at(p, "alt_m").unwrap_or(pv.flight.alt);
+                let heading = f64_at(p, "heading_deg").unwrap_or(heading0);
+                let pitch = f64_at(p, "pitch_deg").unwrap_or(pv.flight.pitch.to_degrees());
+                Change::Fly { flight: crate::flight::Flight::at(g, &mut pv.probe, lat, lon, alt, heading, pitch) }
             }
             "scene.place" => {
                 let kind: Kind = serde_json::from_value(p.get("kind").cloned().unwrap_or(json!("rock")))?;
@@ -771,6 +800,41 @@ impl Engine {
             }
             "overlay.list" => json!(self.scene.overlay),
             "camera.get" => json!(self.camera),
+            "fly.ground" => {
+                let level =
+                    p.get("level").and_then(|v| v.as_u64()).unwrap_or(10).min(crate::globe::MAX_LEVEL as u64) as u8;
+                let pts: Vec<[f64; 2]> =
+                    serde_json::from_value(p.get("points").cloned().context("points is required")?)?;
+                let g = self.global();
+                let Some(pv) = &mut self.planet else { bail!("this is the walking game; start with --fly") };
+                let e: Vec<f64> =
+                    pts.iter().map(|q| round2(pv.probe.elev(g, crate::flight::dir_of(q[0], q[1]), level))).collect();
+                json!({"level": level, "elev_m": e})
+            }
+            "fly.state" => {
+                let reset = p.get("reset").and_then(|v| v.as_bool()).unwrap_or(false);
+                let radius = self.global().radius_m;
+                let structures = self.r.planet_structures();
+                let Some(pv) = &mut self.planet else { bail!("this is the walking game; start with --fly") };
+                let (lat, lon, heading) = pv.flight.place();
+                let st = pv.globe.stats;
+                if reset {
+                    pv.globe.reset_stats();
+                }
+                json!({
+                    "lat": lat, "lon": lon, "heading_deg": round2(heading),
+                    "pitch_deg": round2(pv.flight.pitch.to_degrees()),
+                    "alt_m": pv.flight.alt, "walking": pv.flight.walking,
+                    "ground_m": round2(glam::DVec3::from(pv.flight.pos).length() - pv.flight.alt - radius),
+                    "speed_limit_m_s": pv.flight.speed(true),
+                    "hour": self.hour_now(),
+                    "tiles": {"resident": st.resident, "drawn": st.drawn, "fading": st.fading, "queued": st.queued,
+                              "finest_level": st.finest, "starved": st.starved,
+                              "wait_max_ms": round2(st.wait_max_ms), "build_max_ms": round2(st.build_ms_max),
+                              "built": st.tiles_built, "meshes": st.kinds, "coarsened": st.coarsened,
+                              "structures": structures.0, "structures_mb": round2(structures.1)},
+                })
+            }
             "view.save" => {
                 let name = s("name").context("name is required")?;
                 self.views.insert(name.clone(), self.camera.clone());
