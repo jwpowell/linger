@@ -17,6 +17,9 @@ use crate::river;
 
 /// The level the cascade roots at.
 pub const ROOT: u8 = erode::LEVEL;
+/// A channel carrying this much (m³/yr, about 24 m³/s: 16 level-3 cells under 500 mm/yr) is a
+/// river at every level. A discharge, not a count of cells, so it only grows downstream.
+pub const RIVER_Q: f64 = 7.5e8;
 
 /// A smooth layer: f32 at level 3, where it is large; f64 above it, where each value is the
 /// exact mean of its four children (the sum of four f32 values in f64 is exact).
@@ -121,7 +124,10 @@ pub fn build(g: &Global, e: &Eroded, threads: usize) -> Coarse {
         if same { p0 } else { plates.at(c.dir()) }
     });
     let drains = |c: usize| e.land[c];
-    let is_river = |c: usize| e.land[c] && e.q[c] >= river::RIVER_MIN_DISCHARGE;
+    // Valley channels are carried as rivers, so every level below keeps their beds falling by the
+    // river rule (0023) and the valleys stay open (decision 0034, step 3: hollows at levels 5 to 9
+    // from 1 to 3 % of land to under 1 %).
+    let is_river = |c: usize| e.land[c] && e.q[c] >= RIVER_Q;
     let mut drain = vec![0u8; n];
     let mut rflags = vec![0u8; n];
     for c in 0..n {
@@ -210,6 +216,7 @@ fn summarise(l: u8, e: &Eroded, flat: &mut Flat) {
     // Per coarse cell: the largest outgoing link (q, edge or 4 for a mouth inside, position along
     // the edge in the cell's local frame).
     let mut best: Vec<(f64, u8, f64)> = vec![(-1.0, 0, 0.0); nl];
+    let sea = |k: usize| flat.elev[k] < 0.0;
     let n3 = e.land.len();
     for c in 0..n3 {
         if !e.land[c] {
@@ -220,7 +227,10 @@ fn summarise(l: u8, e: &Eroded, flat: &mut Flat) {
         let a = anc(cc);
         let b = anc(cube::cell_at(ROOT, r));
         let d = e.dir[c] as usize;
-        let link = if a != b {
+        // An exit carries the stream on into the next coarse cell, or into a coarse sea cell. A
+        // stream ending in the sea inside a cell, its own or a neighbour that is land on the
+        // whole, is a mouth: there it stops, so it is no way out.
+        let link = if a != b && (e.land[r] || sea(b)) {
             let along = if d < 2 { cc.j } else { cc.i };
             let off = (along - ((along >> sh) << sh)) as f64;
             (d as u8, (off + 0.5) / (1u64 << sh) as f64)
@@ -233,7 +243,6 @@ fn summarise(l: u8, e: &Eroded, flat: &mut Flat) {
             best[a] = (e.q[c], link.0, link.1);
         }
     }
-    let sea = |k: usize| flat.elev[k] < 0.0;
     let nbr = |k: usize| cube::neighbours4(cube::cell_at(l, k)).map(cube::index);
     // The way out of each land cell: its largest link's edge, or a sea neighbour for an outlet.
     let mut out: Vec<Option<(usize, f64)>> = vec![None; nl];
@@ -246,7 +255,7 @@ fn summarise(l: u8, e: &Eroded, flat: &mut Flat) {
     }
     let drains = |k: usize| out[k].is_some();
     let q = |k: usize| if drains(k) { best[k].0 } else { 0.0 };
-    let is_river = |k: usize| drains(k) && best[k].0 >= river::RIVER_MIN_DISCHARGE;
+    let is_river = |k: usize| drains(k) && best[k].0 >= RIVER_Q;
     flat.drain = vec![0; nl];
     flat.river = vec![0; nl];
     flat.q = (0..nl).map(q).collect();

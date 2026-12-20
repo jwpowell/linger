@@ -33,7 +33,7 @@ pub struct Global {
     pub plate_continental: Vec<bool>,
     /// Convergence-driven uplift, spread from the boundaries (m).
     pub uplift: Vec<f64>,
-    /// Elevation above sea level after erosion (m).
+    /// Elevation above sea level (m): at level 0 the mean of the eroded level 3 (decision 0034).
     pub elevation: Vec<f64>,
     /// Mean annual temperature reduced to sea level (°C): what the cascade refines.
     pub temperature_sl: Vec<f64>,
@@ -41,7 +41,8 @@ pub struct Global {
     pub temperature: Vec<f64>,
     /// Mean annual precipitation (mm/yr).
     pub precipitation: Vec<f64>,
-    /// Downstream neighbour (u32::MAX for ocean or outlet).
+    /// Downstream neighbour (u32::MAX for ocean or outlet). This and the drainage fields below are
+    /// the level-0 summary of the level-3 network (`coarse`).
     pub flow_to: Vec<u32>,
     /// Upstream catchment discharge proxy: sum of precipitation x area (m³/yr).
     pub discharge: Vec<f64>,
@@ -53,16 +54,11 @@ pub struct Global {
     /// Local relief proxy for the refinement cascade (m): how rough terrain under this cell is.
     pub roughness: Vec<f64>,
     pub biome: Vec<Biome>,
-    /// Height of each land cell's channel where it leaves the cell (m), 0 at sea: the level-0
-    /// beds the cascade cuts its valleys from (decision 0033). Derived from elevation, flow and
-    /// roughness, so the digest does not repeat it.
-    pub bed: Vec<f64>,
     /// Crust and convergence uplift before relief noise and erosion (m): with `relief_noise`, the
     /// base the level-3 erosion solve lifts (decision 0034), with no level-0 routing in it.
     pub base_smooth: Vec<f64>,
-    /// Levels 0 to 3 from the level-3 erosion solve, when the cascade roots there (decision
-    /// 0034, `cascade::ERODED`).
-    pub coarse: Option<crate::coarse::Coarse>,
+    /// Levels 0 to 3 from the level-3 erosion solve, the cascade's root (decision 0034).
+    pub coarse: crate::coarse::Coarse,
 }
 
 /// Amplitude of the broad relief noise on the base (m).
@@ -83,11 +79,9 @@ const T_CONT: u64 = 3;
 const T_POLE: u64 = 4;
 const T_ELEV: u64 = 5;
 const T_RAIN: u64 = 6;
-const T_FLAT: u64 = 7;
-const T_ROUTE: u64 = 8;
 /// Below sea level and connected to at least this many level-0 cells (about 1 million km²) is
 /// ocean; smaller bodies are land (`Global::ocean`).
-const MIN_OCEAN_CELLS: usize = 200;
+pub const MIN_OCEAN_CELLS: usize = 200;
 
 /// Mean annual temperature at sea level for a direction (°C): warm tropics, cold poles.
 pub fn sea_level_temperature(d: [f64; 3]) -> f64 {
@@ -224,7 +218,6 @@ impl Global {
         let cells: Vec<Cell> = (0..n).map(|k| cube::cell_at(0, k)).collect();
         let dir: Vec<[f64; 3]> = cells.iter().map(|c| c.dir()).collect();
         let nbr: Vec<[u32; 4]> = cells.iter().map(|&c| cube::neighbours4(c).map(|x| cube::index(x) as u32)).collect();
-        let cell_area = 4.0 * std::f64::consts::PI * radius_m * radius_m / n as f64;
 
         // --- Plates: nearest of P seed points, with a noisy boundary ---
         let plates = plate_count(seed);
@@ -278,7 +271,7 @@ impl Global {
         let relief = relief_noise(seed);
         // Ocean floor -4200 m, continents +500 m, plus convergence uplift.
         let base_smooth: Vec<f64> = (0..n).map(|c| -4200.0 + crust[c] * 4700.0 + uplift[c]).collect();
-        let mut elevation: Vec<f64> = (0..n).map(|c| base_smooth[c] + RELIEF_NOISE_M * relief.at(dir[c])).collect();
+        let elevation: Vec<f64> = (0..n).map(|c| base_smooth[c] + RELIEF_NOISE_M * relief.at(dir[c])).collect();
 
         // --- Climate ---
         // Prevailing wind by latitude band (sin latitude = y): trades, westerlies, polar easterlies.
@@ -348,87 +341,7 @@ impl Global {
             })
             .collect();
 
-        // --- Drainage: priority flood from the ocean, then flow to the lowest neighbour ---
-        // The ocean is the open water: below sea level and part of a large connected body. A
-        // smaller hollow below sea level inland is land that fills to its spill like any other
-        // (M2.5 rung 1: inland cells taken as sea showed as speckled water along valley floors).
-        let ocean = Self::ocean(&elevation, &nbr);
-        let (mut flow_to, mut order) = Self::drain(seed, &elevation, &ocean, &nbr);
-        // --- Broad erosion: stream power on the drainage network, then re-drain ---
-        let mut discharge = Self::accumulate(&flow_to, &order, &precipitation, cell_area);
-        let cell_len = (cell_area).sqrt();
-        for _ in 0..8 {
-            for &c in order.iter().rev() {
-                // downstream first, so each cell erodes toward an already-lowered outlet
-                let c = c as usize;
-                let t = flow_to[c];
-                if t == u32::MAX || elevation[c] <= 0.0 {
-                    continue;
-                }
-                let down = elevation[t as usize].max(0.0);
-                let slope = (elevation[c] - down).max(0.0) / cell_len;
-                let cut = 2.0e-3 * (discharge[c] / 1e6).sqrt() * slope * cell_len;
-                elevation[c] = (elevation[c] - cut).max(down + 0.5);
-            }
-            (flow_to, order) = Self::drain(seed, &elevation, &ocean, &nbr);
-            discharge = Self::accumulate(&flow_to, &order, &precipitation, cell_area);
-        }
-        // Water runs downhill: every land cell stands above the one it drains to (the priority
-        // flood routed over filled pits; raise them to their spill). Outlets first, so each cell
-        // is set against an already-final downstream cell. Rivers refine this strict fall (0023).
-        for &c in &order {
-            let c = c as usize;
-            let t = flow_to[c];
-            if t != u32::MAX && !ocean[c] {
-                elevation[c] = elevation[c].max(elevation[t as usize].max(0.0) + 0.5);
-            }
-        }
-        let is_river =
-            |c: usize| elevation[c] >= 0.0 && flow_to[c] != u32::MAX && discharge[c] >= river::RIVER_MIN_DISCHARGE;
-        let river: Vec<u8> = (0..n)
-            .map(|c| {
-                if !is_river(c) {
-                    return 0;
-                }
-                let out = nbr[c].iter().position(|&k| k == flow_to[c]).expect("drains to a neighbour");
-                let mut in_mask = 0u8;
-                for (d, &k) in nbr[c].iter().enumerate() {
-                    if flow_to[k as usize] == c as u32 && is_river(k as usize) {
-                        in_mask |= 1 << d;
-                    }
-                }
-                river::flags(out, in_mask)
-            })
-            .collect();
-        let drains = |c: usize| elevation[c] >= 0.0 && flow_to[c] != u32::MAX;
-        let drain: Vec<u8> = (0..n)
-            .map(|c| {
-                if !drains(c) {
-                    return 0;
-                }
-                let out = nbr[c].iter().position(|&k| k == flow_to[c]).expect("drains to a neighbour");
-                let mut in_mask = 0u8;
-                for (d, &k) in nbr[c].iter().enumerate() {
-                    if flow_to[k as usize] == c as u32 && drains(k as usize) {
-                        in_mask |= 1 << d;
-                    }
-                }
-                river::drain_flags(out, in_mask)
-            })
-            .collect();
-
         let temperature_sl: Vec<f64> = (0..n).map(|c| sea_level_temperature(dir[c])).collect();
-        let temperature: Vec<f64> = (0..n).map(|c| temperature_at(temperature_sl[c], elevation[c])).collect();
-        let roughness: Vec<f64> = (0..n)
-            .map(|c| {
-                let relief: f64 =
-                    nbr[c].iter().map(|&k| (elevation[k as usize] - elevation[c]).abs()).fold(0.0, f64::max);
-                40.0 + 0.5 * relief + 0.15 * uplift[c].abs()
-            })
-            .collect();
-        let biome: Vec<Biome> = (0..n).map(|c| biome_of(temperature[c], precipitation[c], elevation[c])).collect();
-        let bed = Self::beds(&elevation, &flow_to, &drain, &roughness);
-
         let mut g = Global {
             seed,
             radius_m,
@@ -440,126 +353,35 @@ impl Global {
             uplift,
             elevation,
             temperature_sl,
-            temperature,
+            temperature: Vec::new(),
             precipitation,
-            flow_to,
-            discharge,
-            river,
-            drain,
-            roughness,
-            biome,
-            bed,
+            flow_to: Vec::new(),
+            discharge: Vec::new(),
+            river: Vec::new(),
+            drain: Vec::new(),
+            roughness: Vec::new(),
+            biome: Vec::new(),
             base_smooth,
-            coarse: None,
+            coarse: crate::coarse::Coarse { levels: Vec::new() },
         };
-        if crate::cascade::ERODED {
-            // Threads only split per-cell maps (P4); the erosion test checks 1 and 8 agree.
-            let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
-            let e = crate::erode::solve(&g, threads);
-            g.coarse = Some(crate::coarse::build(&g, &e, threads));
-        }
+        // --- The ground: one erosion solve at level 3, and level 0 as its summary (0034) ---
+        // Threads only split per-cell maps (P4); the erosion test checks 1 and 8 agree.
+        let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
+        let e = crate::erode::solve(&g, threads);
+        g.coarse = crate::coarse::build(&g, &e, threads);
+        drop(e);
+        let l0 = &g.coarse.levels[0];
+        g.elevation = l0.elev.clone();
+        g.drain = l0.drain.clone();
+        g.river = l0.river.clone();
+        g.discharge = l0.q.clone();
+        g.roughness = (0..n).map(|c| l0.rough.get(c)).collect();
+        g.flow_to = (0..n)
+            .map(|c| if river::drains(g.drain[c]) { g.nbr[c][river::out_dir(g.drain[c])] } else { u32::MAX })
+            .collect();
+        g.temperature = (0..n).map(|c| temperature_at(g.temperature_sl[c], g.elevation[c])).collect();
+        g.biome = (0..n).map(|c| biome_of(g.temperature[c], g.precipitation[c], g.elevation[c])).collect();
         g
-    }
-
-    /// Level-0 beds (decision 0033): a land cell's valley cut below it by the cascade's valley
-    /// depth at level 0, never closer than BED0_FALL above the bed it drains to, nor above the
-    /// cell; at the sea, sea level. Elevation falls along the flow (the strict fall above), so
-    /// rising order settles each receiver first.
-    fn beds(elevation: &[f64], flow_to: &[u32], drain: &[u8], roughness: &[f64]) -> Vec<f64> {
-        const BED0_FALL: f64 = 0.25;
-        let n = elevation.len();
-        let mut order: Vec<usize> = (0..n).filter(|&c| river::drains(drain[c])).collect();
-        order.sort_by(|&a, &b| elevation[a].total_cmp(&elevation[b]).then(a.cmp(&b)));
-        let mut bed = vec![0.0; n];
-        for c in order {
-            let r = flow_to[c] as usize;
-            let down = if river::drains(drain[r]) { bed[r] } else { 0.0 };
-            let want = elevation[c] - crate::cascade::valley_cut(0, roughness[c]);
-            bed[c] = want.max(down + BED0_FALL).min(elevation[c]);
-        }
-        bed
-    }
-
-    /// Cells of the ocean: below sea level and in a connected body of at least MIN_OCEAN_CELLS.
-    fn ocean(elev: &[f64], nbr: &[[u32; 4]]) -> Vec<bool> {
-        ocean_bodies(elev, nbr, MIN_OCEAN_CELLS)
-    }
-
-    /// Priority flood (Barnes et al. 2014) from every ocean cell, then each land cell's
-    /// downstream neighbour, and the order cells were reached (outlets first).
-    ///
-    /// The downstream neighbour is drawn among the neighbours lower on the filled surface with
-    /// odds in proportion to the drop to each (M2.5 rung 1). Steepest descent over four
-    /// neighbours snaps every path to a lattice axis, so valleys ran in straight lines with right
-    /// angles; drawn by the drop, a path's mean step points down the true slope. Across a filled
-    /// hollow each step up is a little random, so paths through it wander instead of running
-    /// straight out from the spill. Draws are hashes of the seed and the cell, so the result is
-    /// deterministic (I1).
-    fn drain(seed: u64, elev: &[f64], ocean: &[bool], nbr: &[[u32; 4]]) -> (Vec<u32>, Vec<u32>) {
-        use std::cmp::Reverse;
-        use std::collections::BinaryHeap;
-        #[derive(PartialEq, Eq, PartialOrd, Ord)]
-        struct Key(u64, u32);
-        // Order-preserving map of f64 to u64 (total order, no NaN here).
-        let key = |e: f64| {
-            let b = e.to_bits();
-            if b >> 63 == 1 { !b } else { b | (1 << 63) }
-        };
-        let n = elev.len();
-        let mut flow = vec![u32::MAX; n];
-        let mut filled = elev.to_vec();
-        let mut done = vec![false; n];
-        let mut order = Vec::with_capacity(n);
-        let mut heap = BinaryHeap::new();
-        for c in 0..n {
-            if ocean[c] {
-                done[c] = true;
-                heap.push(Reverse(Key(key(elev[c]), c as u32)));
-            }
-        }
-        while let Some(Reverse(Key(_, c))) = heap.pop() {
-            order.push(c);
-            for &k in &nbr[c as usize] {
-                let k = k as usize;
-                if done[k] {
-                    continue;
-                }
-                done[k] = true;
-                // Raise pits just above their spill point so water can leave.
-                let up = 1e-3 * (0.5 + det::unit(det::hash(seed, T_FLAT, k as i64, 0, 0, 0)));
-                filled[k] = filled[k].max(filled[c as usize] + up);
-                heap.push(Reverse(Key(key(filled[k]), k as u32)));
-            }
-        }
-        for c in 0..n {
-            if ocean[c] {
-                continue;
-            }
-            let lower: Vec<(u32, f64)> =
-                nbr[c].iter().map(|&k| (k, filled[c] - filled[k as usize])).filter(|&(_, d)| d > 0.0).collect();
-            let total: f64 = lower.iter().map(|x| x.1).sum();
-            let mut r = det::unit(det::hash(seed, T_ROUTE, c as i64, 0, 0, 0)) * total;
-            flow[c] = lower[lower.len() - 1].0;
-            for &(k, d) in &lower {
-                if r < d {
-                    flow[c] = k;
-                    break;
-                }
-                r -= d;
-            }
-        }
-        (flow, order)
-    }
-
-    fn accumulate(flow: &[u32], order: &[u32], precip: &[f64], area: f64) -> Vec<f64> {
-        let mut q: Vec<f64> = precip.iter().map(|p| p * 1e-3 * area).collect();
-        for &c in order.iter().rev() {
-            let t = flow[c as usize];
-            if t != u32::MAX {
-                q[t as usize] += q[c as usize];
-            }
-        }
-        q
     }
 
     pub fn index_of(&self, d: [f64; 3]) -> usize {
@@ -581,6 +403,13 @@ impl Global {
             h.u64(self.river[c] as u64);
             h.f64(self.roughness[c]);
             h.u64(self.biome[c] as u64);
+        }
+        // The root the cascade refines (decision 0034): the solved level 3.
+        let r = &self.coarse.levels[crate::coarse::ROOT as usize];
+        h.f64s(&r.elev);
+        h.f64s(&r.q);
+        for (&d, &f) in r.drain.iter().zip(&r.river) {
+            h.u64(((d as u64) << 8) | f as u64);
         }
         h.hex()
     }

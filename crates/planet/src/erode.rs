@@ -38,9 +38,8 @@ const F1: f64 = 3.0;
 /// The rise a step gives a cell, as a share of its base: with F1, the one constant that sets
 /// heights (land mean about 800 m on seeds 1, 7 and 77).
 const GAIN: f64 = 0.55;
-/// Below sea level and connected to at least this many level-3 cells is ocean (the level-0 rule,
-/// 200 cells of 78 km).
-const OCEAN_CELLS: usize = 200 << (2 * LEVEL);
+/// Below sea level and connected to at least this many level-3 cells is ocean (the level-0 rule).
+const OCEAN_CELLS: usize = global::MIN_OCEAN_CELLS << (2 * LEVEL);
 const T_FLOOD: u64 = 701;
 const T_ROUTE: u64 = 702;
 

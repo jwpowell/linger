@@ -197,3 +197,36 @@ The face picture shows the network rung 2 asks for: valleys branch, join and rea
 400 km sheet by plain subdivision is crumpled ridge and valley without lattice streaks once the hand-off was
 narrowed; subdivision leaves small hollows on one-cell valley floors, as measured in the prototype (section 3,
 change 1 is for them). The 90 km sheet is two broad swells, as predicted.
+
+## Steps 2 to 4 done (2026-12-20)
+
+**Step 2.** `coarse.rs` holds levels 0 to 3: level 3 from the solve (f32), levels 0 to 2 exact means (f64, so
+the averaging test holds to 1e-12), plate by plurality. Drainage above level 3 is a summary: a cell's way out
+is the largest stream leaving it (an exit across an edge, or a mouth into the sea), so discharge only grows
+along a coarse chain and the tree has no loops. The cascade roots at level 3; `Global`'s level-0 fields are
+level 0 of `coarse`, and the level-0 drainage, erosion rounds and beds are gone.
+
+**Step 3, chosen after five runs** (seed 7, `relief drain`, median hollow share of land at levels 4, 5, 6, 7,
+9, 11, and the map at 400 and 90 km):
+
+| setting | hollows | 400 km |
+| --- | --- | --- |
+| as designed (noise 1.0, slope limit 0.25, gullies from 5 at 0.4) | 0.2 / 0.9 / 1.9 / 3.1 / 1.7 / 0.1 % | even crumple, network hidden |
+| noise 0.5, limit 0.1 | at most 0.6 % | network visible |
+| noise 0.3, limit 0.05, gullies 0.8 | at most 0.6 % | network visible, furry |
+| **valley channels as rivers, noise 0.6, limit 0.15, gullies 0.8** | 0.0 / 0.0 / 0.0 / 0.1 / 0.0 / 0.0 % (worst 0.8 %) | **network clear** |
+| same, noise 1.0, limit 0.25 | 0.2 to 2.0 % | crumplier |
+
+So: detail noise below the root at 0.6 of the fractal amplitude (`DETAIL_GAIN`), slope limit 0.15, gullies from
+level 5 at 0.8, and every level-3 channel carrying 7.5e8 m³/yr or more (about 24 m³/s, 16 cells of rain) is a
+river at every level (`coarse::RIVER_Q`), so the river rule (0023) keeps its bed falling all the way down.
+Measured again with that threshold (the runs above counted cells): 0.0 / 0.0 / 0.1 / 0.1 / 0.0 / 0.0 %, worst
+0.7 %.
+Closed hollows are now under the real share (1 to 2 %), not at it; M3's desert basins are where real closed
+ground comes back. The 90 km view did not gain in two tries (still two broad swells): that is the solve's
+spacing, a product trade for Jeremy (level 4, about 5 s; level 5, 20 to 30 s and a disk cache).
+
+**Step 4.** The switch and the 0033 code are gone (`VALLEYS`, `Lines`, un-nesting, carried beds, `UN_RING`,
+`Global::bed`). River tests anchor at level 3: a root river is the same river with the same fall down to level
+13; at levels 0 to 2 every cell of a root river lies in a river cell or the sea; discharge is checked to carry
+its inflow only from the root down. `Global::hash` covers the solved level 3. Generator version 19.

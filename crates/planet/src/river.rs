@@ -493,30 +493,55 @@ pub fn crossing_at(
 }
 
 /// M1 done-when: "A river traced at planet scale is the same river at 10 m: same course, same
-/// direction, never uphill."
+/// direction, never uphill." Since decision 0034 the planet-scale river is the root's (level 3,
+/// the erosion solve): from it down to 10 m the course and the fall are as before; at levels 0 to 2
+/// a river is a summary (the largest stream leaving each cell), and every cell of a root river
+/// lies in a river cell there or in the sea (a changed requirement under decision 0028: block
+/// means may rise along a gorge, so never-uphill is not asserted on them).
 #[cfg(test)]
 pub mod tests {
     use super::*;
-    use crate::cascade::{self, Grid};
+    use crate::cascade::{self, Grid, ROOT};
+    use crate::coarse::Flat;
     use crate::cube::Cell;
     use crate::global::Global;
 
-    /// The level-0 river from `head` to its mouth (the last river cell before the sea).
+    fn root(g: &Global) -> &Flat {
+        &g.coarse.levels[ROOT as usize]
+    }
+
+    fn nbr_root(c: usize) -> [usize; 4] {
+        cube::neighbours4(cube::cell_at(ROOT, c)).map(cube::index)
+    }
+
+    /// The root river from `head` to its mouth (the last river cell before the sea).
     pub fn trace0(g: &Global, head: usize) -> Vec<usize> {
+        let f = root(g);
         let mut v = vec![head];
         loop {
             let c = *v.last().unwrap();
-            let k = g.nbr[c][out_dir(g.river[c])] as usize;
-            if !is_river(g.river[k]) {
+            let k = nbr_root(c)[out_dir(f.river[c])];
+            if !is_river(f.river[k]) {
                 return v;
             }
             v.push(k);
-            assert!(v.len() < g.n, "river loops");
+            assert!(v.len() < f.river.len(), "river loops");
         }
     }
 
     pub fn heads(g: &Global) -> Vec<usize> {
-        (0..g.n).filter(|&c| is_river(g.river[c]) && g.river[c] >> IN_SHIFT & 0xf == 0).collect()
+        let f = root(g);
+        (0..f.river.len()).filter(|&c| is_river(f.river[c]) && f.river[c] >> IN_SHIFT & 0xf == 0).collect()
+    }
+
+    /// Lattice coordinates at `level` of the centre of root cell `a`.
+    fn centre_at(a: Cell, level: u8) -> (i64, i64) {
+        if level >= ROOT {
+            let s = 1i64 << (level - ROOT);
+            (a.i as i64 * s + s / 2, a.j as i64 * s + s / 2)
+        } else {
+            ((a.i >> (ROOT - level)) as i64, (a.j >> (ROOT - level)) as i64)
+        }
     }
 
     /// The direction from `c` that reaches `to`, in c's frame.
@@ -560,7 +585,7 @@ pub mod tests {
     }
 
     pub struct Trace {
-        /// Level-0 ancestors visited, in order, each once.
+        /// Root ancestors visited, in order, each once.
         pub course: Vec<usize>,
         pub steps: usize,
         /// Smallest fall from one river cell to the next (m); positive means never uphill.
@@ -568,13 +593,13 @@ pub mod tests {
         pub windows: usize,
     }
 
-    /// Follow the river from the head of level-0 cell `head` at `level`, until it has crossed
-    /// `cells0` level-0 cells or reached the sea. Checks every step's links on the way.
+    /// Follow the river from the head of root cell `head` at `level` (the root or finer), until it
+    /// has crossed `cells0` root cells or reached the sea. Checks every step's links on the way.
     pub fn trace(g: &Global, head: usize, level: u8, cells0: usize) -> Trace {
-        let h0 = cube::cell_at(0, head);
+        let h0 = cube::cell_at(ROOT, head);
         // The head's source at `level`: the river child with nothing flowing in, level by level.
         let mut s = h0;
-        for l in 1..=level {
+        for l in ROOT + 1..=level {
             let w = cascade::window(g, s.face, l, 2 * s.i as i64, 2 * s.j as i64, 2, 2);
             let src: Vec<Cell> = (0..4)
                 .map(|k| Cell { face: s.face, level: l, i: 2 * s.i + (k & 1), j: 2 * s.j + (k >> 1) })
@@ -587,7 +612,8 @@ pub mod tests {
             s = src[0];
         }
         let mut r = Reader { g, level, side: 64, w: None, windows: 0 };
-        let anc = |c: Cell| cube::index(Cell { face: c.face, level: 0, i: c.i >> level, j: c.j >> level });
+        let sh = level - ROOT;
+        let anc = |c: Cell| cube::index(Cell { face: c.face, level: ROOT, i: c.i >> sh, j: c.j >> sh });
         let mut t = Trace { course: vec![anc(s)], steps: 0, min_fall: f64::INFINITY, windows: 0 };
         let (mut c, (mut f, mut e)) = (s, r.get(s));
         loop {
@@ -595,7 +621,7 @@ pub mod tests {
             let d = out_dir(f);
             let n = cube::wrap(c.face, level, c.i as i64 + STEP[d].0, c.j as i64 + STEP[d].1);
             let a = anc(n);
-            if !is_river(g.river[a]) {
+            if !is_river(root(g).river[a]) {
                 break; // into the sea
             }
             let (nf, ne) = r.get(n);
@@ -616,18 +642,30 @@ pub mod tests {
     }
 
     #[test]
-    fn level_0_rivers_fall_to_the_sea() {
+    fn root_rivers_fall_to_the_sea_and_coarse_levels_hold_them() {
         let g = Global::generate(2);
-        let rivers: Vec<usize> = (0..g.n).filter(|&c| is_river(g.river[c])).collect();
-        assert!(rivers.len() > 200, "{} river cells", rivers.len());
+        let f = root(&g);
+        let rivers: Vec<usize> = (0..f.river.len()).filter(|&c| is_river(f.river[c])).collect();
+        assert!(rivers.len() > 200 << (2 * ROOT), "{} river cells", rivers.len());
         for &c in &rivers {
-            let k = g.nbr[c][out_dir(g.river[c])] as usize;
-            assert!(g.elevation[k] < g.elevation[c], "river at {c} runs uphill");
-            if is_river(g.river[k]) {
-                let back = (0..4).find(|&d| g.nbr[k][d] as usize == c).unwrap();
-                assert!(enters_from(g.river[k], back));
+            let k = nbr_root(c)[out_dir(f.river[c])];
+            assert!(f.elev[k] < f.elev[c], "river at {c} runs uphill");
+            if is_river(f.river[k]) {
+                let back = (0..4).find(|&d| nbr_root(k)[d] == c).unwrap();
+                assert!(enters_from(f.river[k], back));
             } else {
-                assert!(g.elevation[k] < 0.0, "a river ends only at the sea");
+                assert!(f.elev[k] < 0.0, "a river ends only at the sea");
+            }
+            // Coarser levels: the cell holding it is a river cell, or the sea.
+            let cc = cube::cell_at(ROOT, c);
+            for l in 0..ROOT {
+                let sh = ROOT - l;
+                let a = cube::index(Cell { face: cc.face, level: l, i: cc.i >> sh, j: cc.j >> sh });
+                let fl = &g.coarse.levels[l as usize];
+                assert!(
+                    is_river(fl.river[a]) || !drains(fl.drain[a]),
+                    "level {l}: root river cell {c} lies in a cell that is neither river nor sea"
+                );
             }
         }
     }
@@ -636,7 +674,7 @@ pub mod tests {
     fn test_rivers(g: &Global) -> Vec<Vec<usize>> {
         let all: Vec<Vec<usize>> = heads(g).into_iter().map(|h| trace0(g, h)).collect();
         let longest = all.iter().max_by_key(|v| v.len()).unwrap().clone();
-        let face = |c: usize| cube::cell_at(0, c).face;
+        let face = |c: usize| cube::cell_at(ROOT, c).face;
         let crossing = all
             .iter()
             .filter(|v| v.windows(2).any(|w| face(w[0]) != face(w[1])))
@@ -650,9 +688,7 @@ pub mod tests {
     fn a_river_is_the_same_river_at_every_level() {
         let g = Global::generate(2);
         for course in test_rivers(&g) {
-            for (level, cells0) in
-                [(1u8, usize::MAX), (2, usize::MAX), (3, usize::MAX), (4, usize::MAX), (7, 12), (10, 4), (13, 2)]
-            {
+            for (level, cells0) in [(3u8, usize::MAX), (4, usize::MAX), (7, 96), (10, 32), (13, 16)] {
                 let t = trace(&g, course[0], level, cells0);
                 let n = t.course.len();
                 assert_eq!(t.course[..], course[..n], "level {level}: same course");
@@ -665,6 +701,8 @@ pub mod tests {
     /// Decision 0025, step 1: in a window at `level`, every draining cell's link agrees with its
     /// neighbour's (across face edges too), discharge never falls downstream and a cell carries at
     /// least what enters it, and every river cell drains the way its river flows.
+    /// Above the root a cell carries only its largest stream (a summary), so it may carry less
+    /// than enters it.
     fn check_drainage(g: &Global, face: u8, level: u8, i0: i64, j0: i64, side: usize) -> (usize, usize) {
         let w = cascade::window(g, face, level, i0, j0, side, side);
         let cell = |i: i64, j: i64| cube::wrap(face, level, i0 + i, j0 + j);
@@ -717,7 +755,9 @@ pub mod tests {
                         assert!(out_dir(fd) != back, "{n:?} drains into {c:?} unannounced");
                     }
                 }
-                assert!(w.q[k] >= inflow * (1.0 - 1e-12), "{c:?} carries what enters it");
+                if level >= ROOT {
+                    assert!(w.q[k] >= inflow * (1.0 - 1e-12), "{c:?} carries what enters it");
+                }
             }
         }
         (cells, heads)
@@ -778,10 +818,10 @@ pub mod tests {
     fn curve_heading_axis_bias() {
         let g = Global::generate(1);
         let course = &test_rivers(&g)[0];
-        let a = cube::cell_at(0, course[course.len() / 2]);
+        let a = cube::cell_at(ROOT, course[course.len() / 2]);
         for level in [5u8, 8, 11, 14] {
-            let s = 1i64 << level;
-            let (i0, j0, side) = (a.i as i64 * s + s / 2 - 60, a.j as i64 * s + s / 2 - 60, 120i64);
+            let (ci, cj) = centre_at(a, level);
+            let (i0, j0, side) = (ci - 60, cj - 60, 120i64);
             let w = cascade::window(&g, a.face, level, i0 - 1, j0 - 1, side as usize + 2, side as usize + 2);
             let (mut total, mut on, mut heads_total, mut heads_on) = (0.0, 0.0, 0.0, 0.0);
             let tan10 = 10f64.to_radians().tan();
@@ -819,11 +859,10 @@ pub mod tests {
     fn no_channel_runs_on_a_grid_line() {
         let g = Global::generate(2);
         let course = &test_rivers(&g)[0];
-        let a = cube::cell_at(0, course[course.len() / 2]);
+        let a = cube::cell_at(ROOT, course[course.len() / 2]);
         let mut worst: f64 = 0.0;
         for level in [0u8, 2, 5, 8, 11, 14] {
-            let s = 1i64 << level;
-            let (ci, cj) = (a.i as i64 * s + s / 2, a.j as i64 * s + s / 2);
+            let (ci, cj) = centre_at(a, level);
             let (n, share) = along_grid(&g, a.face, level, ci - 20, cj - 20, 40);
             println!("level {level:2}: {n} curves, {:.1}% of length along a grid line", share * 100.0);
             worst = worst.max(share);
@@ -838,14 +877,13 @@ pub mod tests {
     fn every_land_cell_drains_and_links_agree() {
         let g = Global::generate(2);
         let course = &test_rivers(&g)[1]; // crosses a face edge
-        let face = |c: usize| cube::cell_at(0, c).face;
+        let face = |c: usize| cube::cell_at(ROOT, c).face;
         let w = course.windows(2).find(|w| face(w[0]) != face(w[1])).unwrap();
         let mut total = 0;
-        for level in [1u8, 2, 4, 7, 10, 13] {
+        for level in [1u8, 2, 3, 4, 7, 10, 13] {
             // Around the river where it crosses the face edge, and on a cube corner.
-            let a = cube::cell_at(0, w[0]);
-            let s = 1i64 << level;
-            let (ci, cj) = (a.i as i64 * s + s / 2, a.j as i64 * s + s / 2);
+            let a = cube::cell_at(ROOT, w[0]);
+            let (ci, cj) = centre_at(a, level);
             let (cells, heads) = check_drainage(&g, a.face, level, ci - 24, cj - 24, 48);
             assert!(cells > 0 && heads > 0, "level {level}: {cells} cells, {heads} heads");
             let n = (cube::BASE as i64) << level;
@@ -861,12 +899,12 @@ pub mod tests {
     fn river_report() {
         for seed in [1u64, 2] {
             let g = Global::generate(seed);
-            let n = g.river.iter().filter(|&&f| is_river(f)).count();
+            let n = root(&g).river.iter().filter(|&&f| is_river(f)).count();
             println!("seed {seed}: {n} river cells, {} heads", heads(&g).len());
             for course in test_rivers(&g) {
                 println!("  river of {} cells from {}", course.len(), course[0]);
-                for level in [1u8, 4, 7, 10, 13, 16] {
-                    let cells0 = if level <= 10 { usize::MAX } else { 3 };
+                for level in [3u8, 4, 7, 10, 13, 16] {
+                    let cells0 = if level <= 10 { usize::MAX } else { 24 };
                     let t0 = std::time::Instant::now();
                     let t = trace(&g, course[0], level, cells0);
                     println!(
