@@ -94,12 +94,24 @@ pub fn grad3(seed: u64, tag: u64, p: [f64; 3]) -> f64 {
         [0.0, 1.0, -1.0],
         [0.0, -1.0, -1.0],
     ];
-    let f = [p[0].floor(), p[1].floor(), p[2].floor()];
-    let i = [f[0] as i64, f[1] as i64, f[2] as i64];
-    let r = [p[0] - f[0], p[1] - f[1], p[2] - f[2]];
+    // floor without a library call (the baseline x86-64 target has no rounding instruction).
+    let fl = |x: f64| {
+        let t = x as i64;
+        if (t as f64) > x { t - 1 } else { t }
+    };
+    let i = [fl(p[0]), fl(p[1]), fl(p[2])];
+    let r = [p[0] - i[0] as f64, p[1] - i[1] as f64, p[2] - i[2] as f64];
     let t = [smooth(r[0]), smooth(r[1]), smooth(r[2])];
+    // One mix per corner: the lattice coordinates folded in with odd multipliers first. The
+    // gradient index by multiply-shift, uniform over the twelve without a division.
+    let h0 = mix(seed ^ tag.wrapping_mul(0xD6E8_FEB8_6659_FD93));
+    let k = |a: i64, m: u64| (a as u64).wrapping_mul(m);
     let v = |dx: i64, dy: i64, dz: i64| {
-        let g = G[(hash(seed, tag, i[0] + dx, i[1] + dy, i[2] + dz, 0) % 12) as usize];
+        let h = mix(h0
+            ^ k(i[0] + dx, 0x9E37_79B9_7F4A_7C15)
+            ^ k(i[1] + dy, 0xC2B2_AE3D_27D4_EB4F)
+            ^ k(i[2] + dz, 0x1656_67B1_9E37_79F9));
+        let g = G[(((h >> 32) * 12) >> 32) as usize];
         g[0] * (r[0] - dx as f64) + g[1] * (r[1] - dy as f64) + g[2] * (r[2] - dz as f64)
     };
     let x00 = lerp(v(0, 0, 0), v(1, 0, 0), t[0]);
@@ -163,19 +175,40 @@ pub fn random_dir(seed: u64, tag: u64, i: i64) -> [f64; 3] {
 /// Value noise's lattice is axis-aligned, and at planet scale its cells read as straight valleys
 /// and rectangles in the relief (M2.5 rung 1).
 pub fn fbm_sphere(seed: u64, tag: u64, d: [f64; 3], freq: f64, octaves: u32) -> f64 {
-    let (mut sum, mut amp, mut f, mut nrm) = (0.0, 1.0, freq, 0.0);
-    for o in 0..octaves {
-        let t = tag.wrapping_add(o as u64 * 7919);
-        let a = random_dir(seed, t, 0);
-        let b = norm(cross(a, random_dir(seed, t, 1)));
-        let c = cross(a, b);
-        let p = [dot(d, a) * f, dot(d, b) * f, dot(d, c) * f];
-        sum += amp * grad3(seed, t, p);
-        nrm += amp;
-        amp *= 0.5;
-        f *= 2.0;
+    FbmSphere::new(seed, tag, freq, octaves).at(d)
+}
+
+/// `fbm_sphere` with its octaves' rotations worked out once, for a field sampled many times.
+pub struct FbmSphere {
+    seed: u64,
+    octaves: Vec<(u64, [[f64; 3]; 3], f64, f64)>,
+    nrm: f64,
+}
+
+impl FbmSphere {
+    pub fn new(seed: u64, tag: u64, freq: f64, octaves: u32) -> Self {
+        let (mut amp, mut f, mut nrm) = (1.0, freq, 0.0);
+        let mut out = Vec::with_capacity(octaves as usize);
+        for o in 0..octaves {
+            let t = tag.wrapping_add(o as u64 * 7919);
+            let a = random_dir(seed, t, 0);
+            let b = norm(cross(a, random_dir(seed, t, 1)));
+            let c = cross(a, b);
+            out.push((t, [a, b, c], f, amp));
+            nrm += amp;
+            amp *= 0.5;
+            f *= 2.0;
+        }
+        Self { seed, octaves: out, nrm }
     }
-    sum / nrm * FBM_SPHERE_GAIN
+
+    pub fn at(&self, d: [f64; 3]) -> f64 {
+        let mut sum = 0.0;
+        for &(t, [a, b, c], f, amp) in &self.octaves {
+            sum += amp * grad3(self.seed, t, [dot(d, a) * f, dot(d, b) * f, dot(d, c) * f]);
+        }
+        sum / self.nrm * FBM_SPHERE_GAIN
+    }
 }
 
 /// `fbm_sphere`'s gain: fbm3's spread over grad3's (tests below).

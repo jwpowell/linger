@@ -38,17 +38,35 @@ The generator, as the seam at each block size showed (real ground 0.99 to 1.00 a
 5. The probe's lines are real ground's own readings on its window size (`relief grid real`):
    seam median under real p90 (1.064), worst under real p99 (1.136), axis 1.141 and 1.489, and the
    seam at each real block size, averaged over places, under 1.05.
-6. The promise measure (`within_a_pixel`) reads the sea floor as the map draws it: shaded over a
+6. Two detail octaves are evaluated where each child lies (the cell's level and the one before),
+   not three: under the quartic mask the seam stays 1.00 to 1.03 by block size (one octave: up to
+   1.06), and each octave is a third of the noise cost.
+7. Speed, bit for bit where marked: gully phasors per parent (centre and offsets, multiplied per
+   child) instead of a sine and cosine per child and parent; `FbmSphere` keeps its octave
+   rotations; the subdivision runs separably. Not bit for bit: `grad3` hashes each corner with one
+   mix of the three coordinates and picks its gradient by multiply-shift, and floors without a
+   library call.
+8. The promise measure (`within_a_pixel`) reads the sea floor as the map draws it: shaded over a
    fifth of the range instead of 0.65, so a pixel's height is 3.25 times larger there. The test
    holds the share of cells over the rule's 1.0 line (0.2%) and the worst cell (2.0), at face
    edges and corners as everywhere.
 
 ## Numbers
 
-Seed 7, 16 places a level. Seam by block size, worst level: 1.10 before, 1.03 after (real 0.99
-to 1.00). Probe: every level from 1 to 18 passes but 5, 6 and 11 at one place each, and level 0's
-axis bias (median 1.17 against 1.141). The map shows no grid at the worst places or from orbit;
-the straight ridge is gone. Elevation against parent, seed 2: 7 of 45,360 cells over a pixel, worst
+Seed 7, 16 places a level. Seam by block size, worst level: 1.10 before, 1.04 after (real 0.99
+to 1.00). Probe: every median passes at levels 1 to 18; level 0's axis bias is 1.148 against
+1.141 (1.17 before the noise change). Single worst windows exceed real ground's worst at levels
+4 to 6 (a coast at 28.7 N 73.9 E, seam 1.23), 16 and 18 (smooth slopes, axis 1.5 to 2.0); the map
+shows no line at any of them at 470 km, 120 km, 2 km or 60 m across, nor from orbit, and the
+straight ridge is gone.
+
+Cost. Map tiles build in 19 ms (median; main 10); in the map flight a tile is on screen within
+61 ms at p95 (main 28) and 108 ms at worst (main 62, M1's line 100), most of it waiting in the
+queue. Jumps sharpen within 424 ms (line 1 s). Global pass 169 ms (main 144). The first version of
+this change built tiles in 33 ms and took 225 ms at worst; the speed items above bought it back.
+The descent at 3840 x 2060 holds 60 fps (frame max 18 ms, promise max 0.34 px). Relief at 38 m
+cells is smoother on old ranges and plains than main's (slope median 0.054 to 0.068 against 0.068
+to 0.101): main's roughness there was partly the block steps themselves. Elevation against parent, seed 2: 7 of 45,360 cells over a pixel, worst
 1.96 (sea floor), 1.2 on land; it was 1.47 with exact-tolerance cells at levels 4 to 6 before.
 
 ## Alternatives
@@ -56,5 +74,7 @@ the straight ridge is gone. Elevation against parent, seed 2: 7 of 45,360 cells 
 - Keep Chaikin and tune each source (gully period, V softening): tried; the period helped, the
   softening did nothing, and any new detail would bring the grid back.
 - Restore the whole block residual: exact means again, and the steps with them (0031).
+- Add noise back to make up the roughness the steps gave: not done; the steps were the fault, and
+  roughness is rung 3's subject (ranges and their texture).
 - Stronger plate warp than 0.12: no visible gain at 0.25 over 0.12 on long coasts, which read as
   geography rather than lattice; kept at 0.25 and stopped there.

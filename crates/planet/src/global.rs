@@ -145,15 +145,19 @@ impl Global {
         // 3,000 km to 200 km before the nearest seed is found, so no boundary, and no range raised
         // along one, runs as a great-circle arc (M2.5 rung 1: a straight 1,500 km ridge at seed 7,
         // 20.7 N 136 E). Gradient noise, not value noise: its lattice is not axis-aligned.
+        let warps: Vec<det::FbmSphere> =
+            (0..3).map(|k| det::FbmSphere::new(seed, T_PLATE_WARP + 50 + k, 2.0, 5)).collect();
+        let wf = det::FbmSphere::new(seed, T_PLATE_WARP, 2.0, 4);
+        let per_plate: Vec<det::FbmSphere> =
+            (0..plates).map(|p| det::FbmSphere::new(seed, T_PLATE_WARP + 100 + p as u64, 3.0, 1)).collect();
         let plate: Vec<u16> = dir
             .iter()
             .map(|&d| {
-                let warp = |k: u64| det::fbm_sphere(seed, T_PLATE_WARP + 50 + k, d, 2.0, 5);
-                let dw = norm(sub(d, scale([warp(0), warp(1), warp(2)], -PLATE_WARP)));
-                let w = det::fbm_sphere(seed, T_PLATE_WARP, d, 2.0, 4) * 0.25;
+                let dw = norm(sub(d, scale([warps[0].at(d), warps[1].at(d), warps[2].at(d)], -PLATE_WARP)));
+                let w = wf.at(d) * 0.25;
                 let mut best = (f64::NEG_INFINITY, 0u16);
                 for (p, s) in seeds.iter().enumerate() {
-                    let score = dot(dw, *s) + w * det::fbm_sphere(seed, T_PLATE_WARP + 100 + p as u64, d, 3.0, 1);
+                    let score = dot(dw, *s) + w * per_plate[p].at(d);
                     if score > best.0 {
                         best = (score, p as u16);
                     }
@@ -195,10 +199,11 @@ impl Global {
         // --- Elevation: crust type, uplift and broad noise ---
         let mut crust: Vec<f64> = plate.iter().map(|&p| if continental[p as usize] { 1.0 } else { 0.0 }).collect();
         diffuse(&mut crust, &nbr, 4, 0.5);
+        let relief = det::FbmSphere::new(seed, T_ELEV, 3.0, 6);
         let mut elevation: Vec<f64> = (0..n)
             .map(|c| {
                 let base = -4200.0 + crust[c] * 4700.0; // ocean floor -4200 m, continents +500 m
-                base + uplift[c] + 900.0 * det::fbm_sphere(seed, T_ELEV, dir[c], 3.0, 6)
+                base + uplift[c] + 900.0 * relief.at(dir[c])
             })
             .collect();
 
@@ -257,10 +262,11 @@ impl Global {
             let midlat = 900.0 * (1.0 - ((s - 0.75) * (s - 0.75) * 25.0).min(1.0));
             (250.0 + tropics + midlat) * subtropic_dry * (1.0 - 0.8 * s2 * s2)
         };
+        let rain_noise = det::FbmSphere::new(seed, T_RAIN, 4.0, 3);
         let precipitation: Vec<f64> = (0..n)
             .map(|c| {
                 let s = dir[c][1].abs();
-                let local = 0.85 + 0.3 * det::fbm_sphere(seed, T_RAIN, dir[c], 4.0, 3);
+                let local = 0.85 + 0.3 * rain_noise.at(dir[c]);
                 if elevation[c] < 0.0 {
                     band(s) * local
                 } else {

@@ -28,14 +28,14 @@ fn seed_1_is_pinned() {
         1,
         &[
             ("astronomy", "a4737207ae0ee30e"),
-            ("cascade_level_04", "9c62f9e6b2e58629"),
-            ("cascade_level_08", "f4477a1e45f055ec"),
-            ("cascade_level_12", "7dec670d994d2ffb"),
-            ("cascade_level_16", "4738fe3e5c1a5954"),
-            ("cascade_level_20", "e2bd89dbfb42bb79"),
+            ("cascade_level_04", "34cfdefefd2eeba1"),
+            ("cascade_level_08", "8e29fde3f2e81f3d"),
+            ("cascade_level_12", "86cca7d2eb349468"),
+            ("cascade_level_16", "bfaa32145030e308"),
+            ("cascade_level_20", "62e5e0478f3ee70c"),
             ("generator_version", "18"),
-            ("global", "7c1368ba8a01d5be"),
-            ("tiles", "e037ca6e0824307b"),
+            ("global", "bb251fc5a310c214"),
+            ("tiles", "411e765e76619c7a"),
         ],
     );
 }
@@ -46,14 +46,14 @@ fn seed_77_is_pinned() {
         77,
         &[
             ("astronomy", "25a3f4a4d19345cc"),
-            ("cascade_level_04", "0789a4032927244c"),
-            ("cascade_level_08", "349830ebe5827e43"),
-            ("cascade_level_12", "b0b11f70fdaa1c4f"),
-            ("cascade_level_16", "145b046bb602faf2"),
-            ("cascade_level_20", "8b168c86f0b0957b"),
+            ("cascade_level_04", "5f7db335088d9556"),
+            ("cascade_level_08", "1aa920ffd148e77e"),
+            ("cascade_level_12", "e87358653fd8a6e0"),
+            ("cascade_level_16", "e3c579645c8c78d2"),
+            ("cascade_level_20", "f5992b4319eb9c29"),
             ("generator_version", "18"),
-            ("global", "1157df1740ec0928"),
-            ("tiles", "3a22d40c9d7c9496"),
+            ("global", "624c45205a966631"),
+            ("tiles", "34f6b548f5d7787a"),
         ],
     );
 }

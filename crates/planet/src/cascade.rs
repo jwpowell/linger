@@ -369,8 +369,10 @@ const GRAD3_SD: f64 = 0.27;
 /// is first subdivided (seam 1.03 to 1.07 against 1.05 to 1.09 at one cell).
 const DETAIL_STEP: f64 = 1.5;
 /// Detail octaves evaluated at each cell's own position rather than subdivided (see
-/// `detail_field`): the cell's level and the two before it.
-const DIRECT_OCTAVES: u8 = 3;
+/// `detail_field`): the cell's level and the one before it. Three were needed under Chaikin's
+/// mask; under the quartic mask two give a seam of 1.00 to 1.03 by block size (one: up to 1.06),
+/// and each octave dropped is a third of the noise, about half of a map tile's build (decision 0032).
+const DIRECT_OCTAVES: u8 = 2;
 
 /// Detail octave `level` as a function of direction: gradient noise on the sphere with a lattice
 /// step of DETAIL_STEP cells of that level. Its lattice is turned by a rotation per level so it lines
@@ -380,8 +382,8 @@ const DIRECT_OCTAVES: u8 = 3;
 /// M2.5 rung 1: per-cell white noise, subdivided at the next level, stepped at every block edge
 /// (the lattice seam measured 1.5 to 1.9). Subdividing any octave while it is still rough at the
 /// parent's scale does the same, so an octave is evaluated where each cell lies at its own level
-/// and the two after it (DIRECT_OCTAVES), and only subdivided from then on, when its lattice step
-/// is six parent cells and the subdivision is smooth.
+/// and the one after it (DIRECT_OCTAVES), and only subdivided from then on, when its lattice step
+/// is three parent cells and the quartic subdivision is smooth.
 fn detail_field(seed: u64, level: u8) -> impl Fn([f64; 3]) -> f64 {
     let a = det::random_dir(seed, T_DETAIL, level as i64);
     let b = det::norm(det::cross(a, det::random_dir(seed, T_DETAIL, 1000 + level as i64)));
@@ -413,7 +415,15 @@ fn refine(g: &Global, parent: &Grid, face: u8, level: u8, i0: i64, j0: i64, w: u
         let i = i.clamp(parent.i0, parent.i0 + parent.w as i64 - 1);
         let j = j.clamp(parent.j0, parent.j0 + parent.h as i64 - 1);
         let k = parent.index(i, j);
-        (parent.elev[k] - parent.oct[k][0] - parent.oct[k][1], parent.rough[k])
+        let o = parent.oct[k];
+        // The parent's octaves its children evaluate again: its own (o[1]) and, with three direct
+        // octaves, the one before (o[0]).
+        let again = match DIRECT_OCTAVES {
+            3 => o[0] + o[1],
+            2 => o[1],
+            _ => 0.0,
+        };
+        (parent.elev[k] - again, parent.rough[k])
     };
     // Quartic B-spline subdivision (dual, mask 1 5 10 10 5 1 / 16 per axis): a child reads the
     // 3 x 3 parents around it with weights 5/16, 10/16, 1/16 toward its side. Chaikin's quadratic
@@ -421,52 +431,82 @@ fn refine(g: &Global, parent: &Grid, face: u8, level: u8, i0: i64, j0: i64, w: u
     // steps at the block edges, and each level carried the steps down (M2.5 rung 1: the seam at
     // the widest block size 1.04 to 1.07 at levels 10 to 14; with this mask 1.00 to 1.03, real
     // ground 0.99 to 1.00).
-    let subdiv = |ci: i64, cj: i64| {
-        let (pi, pj) = (ci >> 1, cj >> 1);
-        let w =
-            |odd: bool| if odd { [1.0 / 16.0, 10.0 / 16.0, 5.0 / 16.0] } else { [5.0 / 16.0, 10.0 / 16.0, 1.0 / 16.0] };
-        let (wx, wy) = (w(ci & 1 == 1), w(cj & 1 == 1));
-        let (mut e, mut r) = (0.0, 0.0);
-        for (dj, wj) in wy.iter().enumerate() {
-            for (di, wi) in wx.iter().enumerate() {
-                let (a, ra) = pb(pi + di as i64 - 1, pj + dj as i64 - 1);
-                e += wi * wj * a;
-                r += wi * wj * ra;
-            }
-        }
-        (e, r)
-    };
+    let quartic =
+        |odd: bool| if odd { [1.0 / 16.0, 10.0 / 16.0, 5.0 / 16.0] } else { [5.0 / 16.0, 10.0 / 16.0, 1.0 / 16.0] };
     let octs: Vec<_> = (0..DIRECT_OCTAVES)
         .map(|k| level as i64 - k as i64)
         .filter(|&m| m >= 1)
         .map(|m| (m as u8, detail_field(seed, m as u8)))
         .collect();
     let nc = cube::cells_per_edge(level) as f64;
+    let pk = |i: i64, j: i64| {
+        let i = i.clamp(parent.i0, parent.i0 + parent.w as i64 - 1);
+        let j = j.clamp(parent.j0, parent.j0 + parent.h as i64 - 1);
+        parent.index(i, j)
+    };
     let gullies = (GULLY_FROM..=GULLY_TO).contains(&level);
+    // Each parent's valleys, once: their depth, and their phase as unit phasors, at the parent's
+    // centre and for each offset a child can lie at from it (-1.25 to 1.25 parent cells per axis,
+    // in steps of a half). The phase is linear in position, so a child's phasor is the product of
+    // three of these, which spares a sine and cosine per child and parent.
+    #[derive(Clone, Copy, Default)]
+    struct Valleys {
+        amp: f64,
+        at: (f64, f64),
+        ex: [(f64, f64); 6],
+        ey: [(f64, f64); 6],
+    }
+    let turn = |t: f64| (det::cos_turn(t), det::sin_turn(t));
+    let valleys: Vec<Valleys> = if gullies {
+        (0..parent.h as i64)
+            .flat_map(|j| (0..parent.w as i64).map(move |i| (parent.i0 + i, parent.j0 + j)))
+            .map(|(qi, qj)| {
+                // Downhill gradient at the parent, metres per parent cell.
+                let gx = (p(qi + 1, qj).0 - p(qi - 1, qj).0) * 0.5;
+                let gy = (p(qi, qj + 1).0 - p(qi, qj - 1).0) * 0.5;
+                let g = (gx * gx + gy * gy).sqrt();
+                if g <= 0.0 {
+                    return Valleys::default();
+                }
+                // Across-slope coordinate in valleys: one valley per GULLY_PERIOD parent cells.
+                let (ux, uy) = (-gy / (g * GULLY_PERIOD), gx / (g * GULLY_PERIOD));
+                let off = |k: usize| k as f64 * 0.5 - 1.25;
+                Valleys {
+                    amp: GULLY_K * g,
+                    at: turn(qi as f64 * ux + qj as f64 * uy),
+                    ex: std::array::from_fn(|k| turn(off(k) * ux)),
+                    ey: std::array::from_fn(|k| turn(off(k) * uy)),
+                }
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
     // Valley depth at child cell (ci, cj), before the block mean is taken out.
     let gully = |ci: i64, cj: i64| {
         // Child centre in parent lattice units, and the nine parent centres around it, weighted
         // by the quadratic B-spline. Bilinear weights kinked the valleys along every parent line,
         // and subdivision carried the creases down (M2.5 rung 1: seam 1.10 at level 14).
         let (x, y) = ((ci as f64 + 0.5) * 0.5 - 0.5, (cj as f64 + 0.5) * 0.5 - 0.5);
-        let (qx, qy) = (x.round(), y.round());
+        // The nearest parent centre is the child's own parent (x is a quarter cell from it).
+        let (qx, qy) = ((ci >> 1) as f64, (cj >> 1) as f64);
         let bs = |t: f64| [0.5 * (0.5 - t) * (0.5 - t), 0.75 - t * t, 0.5 * (0.5 + t) * (0.5 + t)];
         let (wx, wy) = (bs(x - qx), bs(y - qy));
         let (mut re, mut im, mut amp_sum) = (0.0, 0.0, 0.0);
         for (k, wq) in (0..9).map(|k| (k, wx[k % 3] * wy[k / 3])) {
             let (qi, qj) = (qx as i64 + (k % 3) as i64 - 1, qy as i64 + (k / 3) as i64 - 1);
-            // Downhill gradient at the parent, metres per parent cell.
-            let gx = (p(qi + 1, qj).0 - p(qi - 1, qj).0) * 0.5;
-            let gy = (p(qi, qj + 1).0 - p(qi, qj - 1).0) * 0.5;
-            let g = (gx * gx + gy * gy).sqrt();
-            if g <= 0.0 {
+            let v = &valleys[pk(qi, qj)];
+            if v.amp <= 0.0 {
                 continue;
             }
-            // Across-slope coordinate in valleys: one valley per GULLY_PERIOD parent cells.
-            let across = (x * -gy + y * gx) / (g * GULLY_PERIOD);
-            re += wq * det::cos_turn(across);
-            im += wq * det::sin_turn(across);
-            amp_sum += wq * GULLY_K * g;
+            // The child's offset from this parent, as an index into its phasors.
+            // Exact: the offsets are multiples of a quarter.
+            let (kx, ky) = (((x - qi as f64 + 1.25) * 2.0) as usize, ((y - qj as f64 + 1.25) * 2.0) as usize);
+            let mul = |a: (f64, f64), b: (f64, f64)| (a.0 * b.0 - a.1 * b.1, a.0 * b.1 + a.1 * b.0);
+            let (c, s) = mul(mul(v.at, v.ex[kx]), v.ey[ky]);
+            re += wq * c;
+            im += wq * s;
+            amp_sum += wq * v.amp;
         }
         let m = (re * re + im * im).sqrt();
         if m <= 1e-12 {
@@ -485,11 +525,6 @@ fn refine(g: &Global, parent: &Grid, face: u8, level: u8, i0: i64, j0: i64, w: u
     let bh = ((((j0 + h as i64 - 1) | 1) - bj0 + 1) / 2) as usize;
     let (gi0, gj0) = (bi0 - 2 * SMOOTH_RING, bj0 - 2 * SMOOTH_RING);
     let (gw, gh) = (2 * (bw + 2 * SMOOTH_RING as usize), 2 * (bh + 2 * SMOOTH_RING as usize));
-    let pk = |i: i64, j: i64| {
-        let i = i.clamp(parent.i0, parent.i0 + parent.w as i64 - 1);
-        let j = j.clamp(parent.j0, parent.j0 + parent.h as i64 - 1);
-        parent.index(i, j)
-    };
     // The Chaikin stencil as parent indices: (own parent, across i, across j, diagonal).
     let stencil = |ci: i64, cj: i64| {
         let (pi, pj) = (ci >> 1, cj >> 1);
@@ -510,6 +545,33 @@ fn refine(g: &Global, parent: &Grid, face: u8, level: u8, i0: i64, j0: i64, w: u
         tsl: f64,
         rain: f64,
     }
+    // The subdivision separably: each parent row filtered along i at every child column, then
+    // three of those rows along j.
+    let pr0 = (gj0 >> 1) - 1;
+    let prn = (((gj0 + gh as i64 - 1) >> 1) + 1 - pr0 + 1) as usize;
+    let mut rows = Vec::with_capacity(prn * gw);
+    for pj in pr0..pr0 + prn as i64 {
+        for ci in gi0..gi0 + gw as i64 {
+            let (pi, wx) = (ci >> 1, quartic(ci & 1 == 1));
+            let (mut e, mut r) = (0.0, 0.0);
+            for (di, wi) in wx.iter().enumerate() {
+                let (a, ra) = pb(pi + di as i64 - 1, pj);
+                e += wi * a;
+                r += wi * ra;
+            }
+            rows.push((e, r));
+        }
+    }
+    let subdiv = |ci: i64, cj: i64| {
+        let (pj, wy) = (cj >> 1, quartic(cj & 1 == 1));
+        let (mut e, mut r) = (0.0, 0.0);
+        for (dj, wj) in wy.iter().enumerate() {
+            let (a, ra) = rows[(pj + dj as i64 - 1 - pr0) as usize * gw + (ci - gi0) as usize];
+            e += wj * a;
+            r += wj * ra;
+        }
+        (e, r)
+    };
     let mut pre = Vec::with_capacity(gw * gh);
     for cj in gj0..gj0 + gh as i64 {
         for ci in gi0..gi0 + gw as i64 {
