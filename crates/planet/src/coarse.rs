@@ -17,9 +17,6 @@ use crate::river;
 
 /// The level the cascade roots at.
 pub const ROOT: u8 = erode::LEVEL;
-/// A channel carrying this much (m³/yr, about 24 m³/s: 16 level-3 cells under 500 mm/yr) is a
-/// river at every level. A discharge, not a count of cells, so it only grows downstream.
-pub const RIVER_Q: f64 = 7.5e8;
 
 /// A smooth layer: f32 at level 3, where it is large; f64 above it, where each value is the
 /// exact mean of its four children (the sum of four f32 values in f64 is exact).
@@ -97,7 +94,8 @@ pub fn build(g: &Global, e: &Eroded, threads: usize) -> Coarse {
     let nbr4 = lv.nbr4();
     let n = lv.n;
     // --- Level 3 ---
-    let rough = roughness(&e.h, &nbr4, threads);
+    let hs = root_ground(e, &lv.nbr, threads);
+    let rough = roughness(&hs, &nbr4, threads);
     let s3 = (1u64 << ROOT) as f64;
     let mut uplift = vec![0f32; n];
     par_fill(&mut uplift, threads, |k| {
@@ -124,10 +122,7 @@ pub fn build(g: &Global, e: &Eroded, threads: usize) -> Coarse {
         if same { p0 } else { plates.at(c.dir()) }
     });
     let drains = |c: usize| e.land[c];
-    // Valley channels are carried as rivers, so every level below keeps their beds falling by the
-    // river rule (0023) and the valleys stay open (decision 0034, step 3: hollows at levels 5 to 9
-    // from 1 to 3 % of land to under 1 %).
-    let is_river = |c: usize| e.land[c] && e.q[c] >= RIVER_Q;
+    let is_river = |c: usize| e.land[c] && e.q[c] >= river::RIVER_MIN_DISCHARGE;
     let mut drain = vec![0u8; n];
     let mut rflags = vec![0u8; n];
     for c in 0..n {
@@ -152,7 +147,7 @@ pub fn build(g: &Global, e: &Eroded, threads: usize) -> Coarse {
     }
     let q: Vec<f64> = (0..n).map(|c| if drains(c) { e.q[c] } else { 0.0 }).collect();
     let mut levels = vec![Flat {
-        elev: e.h.clone(),
+        elev: hs,
         rough: Field::F32(rough.iter().map(|&r| r as f32).collect()),
         uplift: Field::F32(uplift),
         tsl: Field::F32(tsl),
@@ -255,7 +250,7 @@ fn summarise(l: u8, e: &Eroded, flat: &mut Flat) {
     }
     let drains = |k: usize| out[k].is_some();
     let q = |k: usize| if drains(k) { best[k].0 } else { 0.0 };
-    let is_river = |k: usize| drains(k) && best[k].0 >= RIVER_Q;
+    let is_river = |k: usize| drains(k) && best[k].0 >= river::RIVER_MIN_DISCHARGE;
     flat.drain = vec![0; nl];
     flat.river = vec![0; nl];
     flat.q = (0..nl).map(q).collect();
@@ -294,4 +289,32 @@ impl Coarse {
         let nbr = |c: usize| cube::neighbours4(cube::cell_at(level, c)).map(cube::index);
         river::crossing_at(seed, level, k, &nbr, &|c| f.drain[c], &|c| f.river[c], &|c| f.q[c])
     }
+}
+
+/// The root's ground: the solve, its finest scale softened by one pass of [1 2 1]/4 along each
+/// lattice axis (over the eight true neighbours, so across face edges too), then raised where
+/// needed so every land cell is again above the cell it drains to. Subdividing ground that
+/// changes sharply from one cell to the next leaves a larger step between two blocks than inside
+/// one, so a one-cell valley of the solve showed the root's lattice at every level below it
+/// (M2.5 rung 1, `relief grid`: seam 1.15 at level 4 against real ground's 1.064; 1.03 after).
+fn root_ground(e: &Eroded, nbr: &[[u32; 8]], threads: usize) -> Vec<f64> {
+    let mut h = vec![0.0; e.h.len()];
+    par_fill(&mut h, threads, |c| {
+        if !e.land[c] {
+            return e.h[c];
+        }
+        let n = &nbr[c];
+        let edge: f64 = n[..4].iter().map(|&k| e.h[k as usize]).sum();
+        let corner: f64 = n[4..].iter().map(|&k| e.h[k as usize]).sum();
+        (4.0 * e.h[c] + 2.0 * edge + corner) / 16.0
+    });
+    // Receivers are lower in the solve, so in rising order each is settled before its donors.
+    let mut order: Vec<u32> = (0..h.len() as u32).filter(|&c| e.land[c as usize]).collect();
+    order.sort_unstable_by(|&a, &b| e.h[a as usize].total_cmp(&e.h[b as usize]).then(a.cmp(&b)));
+    for &c in &order {
+        let (c, r) = (c as usize, e.recv[c as usize] as usize);
+        let floor = if e.land[r] { h[r] + erode::EPS } else { erode::EPS };
+        h[c] = h[c].max(floor);
+    }
+    h
 }

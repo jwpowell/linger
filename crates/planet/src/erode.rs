@@ -25,7 +25,7 @@ pub const LEVEL: u8 = 3;
 /// Area exponent m (n = 1): concavity m/n, 0.4 to 0.6 in real channels.
 const M: f64 = 0.45;
 /// Least height of a land cell above its receiver (m).
-const EPS: f64 = 0.01;
+pub const EPS: f64 = 0.01;
 /// Least base a land cell is lifted from (m): lowland still rises a little.
 const BMIN: f64 = 30.0;
 /// Least rain (mm/yr) in the discharge: without it dry ranges stood 12 to 17 km high.

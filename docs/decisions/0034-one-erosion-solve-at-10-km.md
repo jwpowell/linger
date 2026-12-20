@@ -218,15 +218,31 @@ level 0 of `coarse`, and the level-0 drainage, erosion rounds and beds are gone.
 | same, noise 1.0, limit 0.25 | 0.2 to 2.0 % | crumplier |
 
 So: detail noise below the root at 0.6 of the fractal amplitude (`DETAIL_GAIN`), slope limit 0.15, gullies from
-level 5 at 0.8, and every level-3 channel carrying 7.5e8 m³/yr or more (about 24 m³/s, 16 cells of rain) is a
-river at every level (`coarse::RIVER_Q`), so the river rule (0023) keeps its bed falling all the way down.
-Measured again with that threshold (the runs above counted cells): 0.0 / 0.0 / 0.1 / 0.1 / 0.0 / 0.0 %, worst
-0.7 %.
-Closed hollows are now under the real share (1 to 2 %), not at it; M3's desert basins are where real closed
-ground comes back. The 90 km view did not gain in two tries (still two broad swells): that is the solve's
-spacing, a product trade for Jeremy (level 4, about 5 s; level 5, 20 to 30 s and a disk cache).
+level 5 at 0.8. Valley channels were carried as rivers at first (24 m³/s and up, so the river rule kept their
+beds falling); step 4 took that back (below). Closed hollows end under the real share (1 to 2 %) at the median
+and reach it only at the worst places; M3's desert basins are where real closed ground comes back. The 90 km
+view did not gain in two tries (still two broad swells): that is the solve's spacing, a product trade for
+Jeremy (level 4, about 5 s; level 5, 20 to 30 s and a disk cache).
 
 **Step 4.** The switch and the 0033 code are gone (`VALLEYS`, `Lines`, un-nesting, carried beds, `UN_RING`,
 `Global::bed`). River tests anchor at level 3: a root river is the same river with the same fall down to level
 13; at levels 0 to 2 every cell of a root river lies in a river cell or the sea; discharge is checked to carry
 its inflow only from the root down. `Global::hash` covers the solved level 3. Generator version 19.
+
+**Rung 1 held again.** `relief grid` then failed rung 1: a seam on the solve's 10 km cell lines at every level
+below it (seed 1, mean seam by block size at level 4 1.148 against real ground's 1.05; 1.04 to 1.06 on the same
+lines down to level 8). Two causes, measured apart. Subdividing ground that changes sharply from one cell to the
+next leaves a larger step between two blocks than inside one, and the solve's valleys are one cell wide (main
+never subdivided such ground: everything at a cell's own size was noise, evaluated again at each child). And
+valley channels laid as river beds follow paths from cell edge to cell edge. A round blur of the root gave 1.10
+and 1.07 (one and two passes); one separable [1 2 1]/4 pass per axis 1.06, a second none; the river beds alone
+1.11. Together, one separable pass and valley channels as plain drainage (only rivers of 800 m³/s and up keep
+their beds): level 4 1.028, every level's mean and median inside real ground's on seeds 1 and 7 (`root_ground`
+in `coarse.rs`, which raises cells again where needed so each land cell is above its receiver). Hollows on seed 7
+at levels 4, 5, 6, 7, 9, 11: median 0.0 / 0.0 / 0.1 / 0.0 / 0.0 / 0.0 %, worst 0.0 / 0.3 / 0.5 / 1.9 / 2.4 / 0.0 %.
+
+Still over the probe's lines: axis bias at levels 0 to 2 (seed 1: 1.20, 1.17, 1.17; seed 7: 1.09, 1.15, 1.14;
+real ground's median line 1.141; main's level 0 read 1.148 and was accepted at rung 1), and on seed 7 one place
+each at levels 9 (seam 1.149, line 1.136) and 18 (axis 1.69, line 1.489). The coarse axis bias most likely comes
+from the tensor-product spline that spreads the 78 km crust and uplift fields over the solve's input; not
+pursued in this rung.
