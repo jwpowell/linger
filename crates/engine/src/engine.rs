@@ -75,6 +75,7 @@ fn orbit_over(o: &mut env::Orbit, up: DVec3) {
 
 pub struct RenderParams {
     pub sky_samples: ParamId,
+    pub planet_sky_samples: ParamId,
     pub tile_skip: ParamId,
     pub planet_coarser: ParamId,
     pub view_mode: ParamId,
@@ -118,6 +119,18 @@ impl RenderParams {
                 (0.0, 64.0),
                 "rays/px",
                 "Sky visibility rays per pixel (noisy until a denoiser lands)",
+            ),
+            // One in the planet view: at 3840x2060 four bounce rays took 6 ms of a 20 ms frame over
+            // hills, and over the coast two still took 4 ms more than one (long rays over flat
+            // ground). Flying at 20 m, shimmer p95 goes from 0.0025 (four) to 0.0045 over hills and
+            // 0.0065 over the coast (line 0.02). Under load cut spatial work (I7); this buys least.
+            planet_sky_samples: p.register(
+                "render.planet_sky_samples",
+                "S9",
+                PValue::I32(1),
+                (0.0, 64.0),
+                "rays/px",
+                "Bounce rays per pixel in the planet view (flight and the planet's ground)",
             ),
             view_mode: p.register(
                 "render.view_mode",
@@ -1656,6 +1669,9 @@ impl Engine {
             for (slot, kind, verts) in pv.globe.uploads.drain(..) {
                 self.r.planet_write(slot, kind, &verts)?;
             }
+            for (slot, kind) in pv.globe.remesh.drain(..) {
+                self.r.planet_remesh(slot, kind)?;
+            }
             if pv.cut {
                 self.r.planet_build_now()?;
             }
@@ -1850,7 +1866,7 @@ impl Engine {
                 self.frame_index() as u32,
                 self.tick as u32,
                 (self.scene.lights.len() + self.camera.lamp as usize).min(renderer::MAX_LIGHTS) as u32,
-                p.i32(rp.sky_samples) as u32,
+                p.i32(if self.planet.is_some() { rp.planet_sky_samples } else { rp.sky_samples }) as u32,
             ],
             eye: [
                 (ticks as f64 * TICK_DT) as f32,
@@ -2063,7 +2079,8 @@ impl Engine {
             let id = self.next_kernel;
             self.next_kernel += 1;
             let mut context = json!({"eye_adapted_cd_m2": self.eye[0], "sun_lux": sun_lux,
-                                     "render.sky_samples": self.params.i32(self.rp.sky_samples)});
+                                     "render.sky_samples": self.params.i32(self.rp.sky_samples),
+                                     "render.planet_sky_samples": self.params.i32(self.rp.planet_sky_samples)});
             if name == "delta_e" {
                 if self.reference_info.is_null() {
                     bail!("no reference yet: run reference.build first, with the camera still");

@@ -23,7 +23,7 @@ pub const MAX_LIGHTS: usize = 256;
 pub const HUD_COLS: usize = 96;
 pub const HUD_ROWS: usize = 32;
 pub const MAX_PROBES: usize = 64;
-const N_TIMESTAMPS: u32 = 6;
+const N_TIMESTAMPS: u32 = 9;
 /// Eye state (common.glsl `Eye`): 12 scalars, 20 glare vectors, then the adapted white.
 const EYE_BYTES: u64 = 48 + 20 * 16 + 16;
 /// The probe buffer starts with a copy of the eye's 12 scalars.
@@ -213,6 +213,10 @@ pub struct ProbeResult {
 pub struct GpuTimes {
     pub tlas_ms: f64,
     pub render_ms: f64,
+    /// Parts of render_ms: the sky LUTs, the traced frame, temporal accumulation and publish.
+    pub sky_ms: f64,
+    pub trace_ms: f64,
+    pub accumulate_ms: f64,
     pub post_ms: f64,
     pub capture_ms: f64,
     pub total_ms: f64,
@@ -684,6 +688,16 @@ impl Renderer {
         debug_assert_eq!(verts.len(), crate::globe::VERTS);
         let vo = p.v0 as usize + slot as usize * crate::globe::VERTS;
         self.vertices.write(vo * size_of::<Vertex>(), verts);
+        self.planet_remesh(slot, kind)
+    }
+
+    /// Give a planet tile already in a slot a mesh of another kind (globe::STEPS): its structure
+    /// is rebuilt over the same vertices with the next frame's commands. Frames run on the GPU in
+    /// order (each starts after the last one's work), so the frame still drawing the old
+    /// structure is done with it before it is rebuilt or passed to another slot.
+    pub fn planet_remesh(&mut self, slot: u32, kind: u8) -> Result<()> {
+        let Some(p) = &mut self.planet else { bail!("the renderer was made without the planet") };
+        let vo = p.v0 as usize + slot as usize * crate::globe::VERTS;
         // One build per structure per batch: two builds into one structure in one call are not
         // allowed (VUID 03698) and corrupt it.
         if !p.pending.contains(&slot) {
@@ -1387,6 +1401,9 @@ impl Renderer {
         let gpu = GpuTimes {
             tlas_ms: ms(0, 1),
             render_ms: ms(1, 2),
+            sky_ms: ms(1, 6),
+            trace_ms: ms(6, 7),
+            accumulate_ms: ms(7, 8),
             post_ms: ms(2, 3),
             capture_ms: ms(3, 4),
             total_ms: ms(0, 5),
@@ -1645,12 +1662,15 @@ impl Renderer {
         }
         dispatch("sky_view", 256 / 8, 256 / 8, &[0; 8])?;
         barrier(&d, cmd, P::COMPUTE_SHADER, rw, P::COMPUTE_SHADER, rw);
+        unsafe { d.cmd_write_timestamp2(cmd, P::COMPUTE_SHADER, s.queries, 6) };
         dispatch("render", w.div_ceil(8), h.div_ceil(8), &[0; 8])?;
         barrier(&d, cmd, P::COMPUTE_SHADER, rw, P::COMPUTE_SHADER, rw);
+        unsafe { d.cmd_write_timestamp2(cmd, P::COMPUTE_SHADER, s.queries, 7) };
         dispatch("accumulate", w.div_ceil(8), h.div_ceil(8), &[0; 8])?;
         barrier(&d, cmd, P::COMPUTE_SHADER, rw, P::COMPUTE_SHADER, rw);
         dispatch("accumulate", w.div_ceil(8), h.div_ceil(8), &[1, 0, 0, 0, 0, 0, 0, 0])?;
         barrier(&d, cmd, P::COMPUTE_SHADER, rw, P::COMPUTE_SHADER, rw);
+        unsafe { d.cmd_write_timestamp2(cmd, P::COMPUTE_SHADER, s.queries, 8) };
         unsafe { d.cmd_write_timestamp2(cmd, P::COMPUTE_SHADER, s.queries, 2) };
         dispatch("adapt", 1, 1, &[0; 8])?;
         barrier(&d, cmd, P::COMPUTE_SHADER, rw, P::COMPUTE_SHADER, rw);

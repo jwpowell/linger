@@ -883,7 +883,7 @@ impl Engine {
                     "tiles": {"resident": st.resident, "drawn": st.drawn, "fading": st.fading, "queued": st.queued,
                               "finest_level": st.finest, "starved": st.starved,
                               "wait_max_ms": round2(st.wait_max_ms), "build_max_ms": round2(st.build_ms_max),
-                              "built": st.tiles_built, "meshes": st.kinds, "coarsened": st.coarsened,
+                              "built": st.tiles_built, "meshes": st.kinds, "coarsened": st.coarsened, "want": st.want, "idle": st.idle,
                               "structures": structures.0, "structures_mb": round2(structures.1)},
                 })
             }

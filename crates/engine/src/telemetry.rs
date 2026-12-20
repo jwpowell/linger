@@ -72,6 +72,9 @@ impl Telemetry {
             json!({
                 "tlas": st(gpus.iter().map(|g| g.tlas_ms as f32).collect()),
                 "render": st(gpus.iter().map(|g| g.render_ms as f32).collect()),
+                "sky": st(gpus.iter().map(|g| g.sky_ms as f32).collect()),
+                "trace": st(gpus.iter().map(|g| g.trace_ms as f32).collect()),
+                "accumulate": st(gpus.iter().map(|g| g.accumulate_ms as f32).collect()),
                 "post": st(gpus.iter().map(|g| g.post_ms as f32).collect()),
                 "capture": st(gpus.iter().map(|g| g.capture_ms as f32).collect()),
                 "total": st(gpus.iter().map(|g| g.total_ms as f32).collect()),

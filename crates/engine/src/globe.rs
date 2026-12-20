@@ -33,14 +33,19 @@ pub const EDGE: usize = TILE as usize + 2;
 pub const GRID: usize = EDGE * EDGE;
 pub const VERTS: usize = GRID + 4 * EDGE;
 /// Tiles the GPU holds (vertices and one bottom-level structure each).
-pub const SLOTS: usize = 2560;
+pub const SLOTS: usize = 4096;
 /// The meshes a tile can have: one vertex in every STEPS[kind], along each edge.
 pub const STEPS: [usize; 4] = [1, 2, 4, 8];
 /// Tiles that may have the mesh of a kind at one time (a structure of every vertex is 3.8 MB).
 /// A tile past its kind's count takes the next coarser mesh, and `Stats::coarsened` counts it.
-pub const KIND_MAX: [usize; 4] = [320, 768, SLOTS, SLOTS];
+/// Meshes follow distance (`mesh_for`), so only the ground near the camera needs fine ones.
+/// 3840 x 2060 low over seed 1's hills asks for 360 full and 1,063 half meshes.
+pub const KIND_MAX: [usize; 4] = [512, 1536, SLOTS, SLOTS];
 /// A tile's mesh may stray this many pixels from the tile's own samples while the tile is drawn.
 pub const MESH_ERR_PX: f64 = 0.5;
+/// A mesh is made coarser only when the coarser one would stray less than this share of
+/// MESH_ERR_PX: tiles at the edge of a kind's distance do not switch back and forth.
+const COARSEN_SHARE: f64 = 0.5;
 /// The finest level drawn: 1.2 m cells (M2: "Terrain is a heightfield down to 1 m").
 pub const MAX_LEVEL: u8 = 16;
 /// A tile splits when its cells are larger than this many pixels at its nearest point. The
@@ -266,8 +271,9 @@ struct Tile {
     top: f64,
     dir: DVec3,
     cap: f64,
-    /// Which of STEPS its mesh has.
+    /// Which of STEPS its mesh has, and how far each kind's mesh strays from the samples (m).
     kind: u8,
+    err_m: [f64; 4],
     /// Last frame the selection walked through this tile (it or a descendant is drawn), last
     /// frame anything wanted it (that, or a parent asked for it ahead of need), and last frame
     /// it was drawn.
@@ -308,6 +314,10 @@ pub struct Stats {
     /// Resident tiles by kind of mesh, and tiles that took a coarser mesh than their ground asks.
     pub kinds: [usize; 4],
     pub coarsened: usize,
+    /// Drawn tiles by the kind of mesh their distance asks for, and resident tiles not drawn
+    /// this frame by the kind they hold.
+    pub want: [usize; 4],
+    pub idle: [usize; 4],
     pub build_ms_max: f64,
     pub tiles_built: u64,
 }
@@ -338,9 +348,11 @@ pub struct Globe {
     asked: BTreeSet<TileId>,
     free: Vec<u32>,
     pub stats: Stats,
-    /// Tiles whose vertices are to go to the GPU this frame: (slot, vertices).
     /// Tiles for the renderer: slot, kind of mesh, vertices.
     pub uploads: Vec<(u32, u8, Vec<Vertex>)>,
+    /// Resident tiles whose mesh changes this frame: slot, kind. Uploads and these together are
+    /// at most UPLOADS_PER_FRAME, the structures one frame builds.
+    pub remesh: Vec<(u32, u8)>,
 }
 
 impl Globe {
@@ -367,12 +379,15 @@ impl Globe {
             free: (0..SLOTS as u32).rev().collect(),
             stats: Stats::default(),
             uploads: Vec::new(),
+            remesh: Vec::new(),
         };
         // The six faces are in before the first frame and never leave: there is always a parent.
         for f in 0..6u8 {
             g.ask(TileId::root(f), 0);
         }
-        g.receive(0, true);
+        // No camera yet: the roots take full meshes, and the first frames' views remesh them.
+        let none = View { cam: DVec3::ZERO, vel: DVec3::ZERO, px_angle: 0.0, frame: 0, cut: true, coarser: 0 };
+        g.receive(&none, true);
         g
     }
 
@@ -418,8 +433,31 @@ impl Globe {
         Some(self.tiles.remove(&victim).unwrap().slot)
     }
 
+    /// Nearest distance from the camera, now or LEAD_FETCH_S ahead, to any of a tile's ground
+    /// (m): the nearest sample less the farthest any ground lies from its nearest sample.
+    fn nearest_m(samples: &[DVec3], cell_m: f64, v: &View) -> f64 {
+        let ahead = v.cam + v.vel * LEAD_FETCH_S;
+        let d2 = samples
+            .iter()
+            .map(|s| (*s - v.cam).length_squared().min((*s - ahead).length_squared()))
+            .fold(f64::MAX, f64::min);
+        // Samples lie 16 cells apart: any ground is within 12 cells (and its relief) of one.
+        (d2.sqrt() - 12.0 * cell_m).max(0.0)
+    }
+
+    /// The coarsest mesh that strays at most `share` of MESH_ERR_PX from the tile's samples as
+    /// seen from the camera, now or ahead (M2: no drawn tile more than a pixel from its finest
+    /// version). By distance, not by the nearest the tile could be drawn from: at 3840 x 2060 that
+    /// asked for full meshes on far more tiles than the GPU holds, and the rest went coarser
+    /// than any rule (up to 4 px off, flying low over hills).
+    fn mesh_for(err_m: &[f64; 4], near_m: f64, v: &View, share: f64) -> usize {
+        let tol = share * MESH_ERR_PX * v.px_angle * near_m;
+        (0..4).rev().find(|&k| err_m[k] <= tol).unwrap_or(0)
+    }
+
     /// Take in the tiles that are due, up to the frame's budget (all of them on a cut).
-    fn receive(&mut self, frame: u64, all: bool) {
+    fn receive(&mut self, v: &View, all: bool) {
+        let frame = v.frame;
         while let Some(&(id, due)) = self.queue.front() {
             if !all && (due > frame || self.uploads.len() >= UPLOADS_PER_FRAME) {
                 break;
@@ -431,11 +469,8 @@ impl Globe {
             self.queue.pop_front();
             self.asked.remove(&id);
             let b = self.take(id);
-            // The coarsest mesh that stays within MESH_ERR_PX of the samples while the tile is
-            // drawn, which is until its cells are K_PX pixels. The finest level is drawn from as
-            // close as the player gets: its mesh must be right to a millimetre.
-            let tol = if id.level == MAX_LEVEL { 1e-3 } else { b.cell_m * MESH_ERR_PX / K_PX };
-            let mut want = (0..4).rev().find(|&k| b.err_m[k] <= tol).unwrap_or(0);
+            let near = Self::nearest_m(&b.samples, b.cell_m, v);
+            let mut want = Self::mesh_for(&b.err_m, near, v, 1.0);
             let mut counts = [0usize; 4];
             for t in self.tiles.values() {
                 counts[t.kind as usize] += 1;
@@ -455,6 +490,7 @@ impl Globe {
                     dir: b.dir,
                     cap: b.cap,
                     kind: want as u8,
+                    err_m: b.err_m,
                     // In use from the frame it arrives: its structure is built in this frame's
                     // commands, so `slot` must not hand it out again before then (it did, with
                     // every slot taken, and one structure was built twice in one batch: a GPU hang).
@@ -584,7 +620,7 @@ impl Globe {
         self.stats.wait_ms = 0.0;
         self.stats.starved = 0;
         self.stats.coarsened = 0;
-        self.receive(v.frame, false);
+        self.receive(v, false);
         let mut out = Vec::new();
         for _ in 0..64 {
             out.clear();
@@ -595,11 +631,12 @@ impl Globe {
             if !(v.cut && changed) {
                 break;
             }
-            self.receive(v.frame, true);
+            self.receive(v, true);
         }
         for d in &out {
             self.tiles.get_mut(&d.id).unwrap().drawn = v.frame;
         }
+        self.remesh_drawn(v, &mut out);
         let st = &mut self.stats;
         st.resident = self.tiles.len();
         st.kinds = [0; 4];
@@ -615,6 +652,101 @@ impl Globe {
         out
     }
 
+    /// Meshes follow the camera: a drawn tile whose mesh would stray over MESH_ERR_PX from where
+    /// the camera is or will be gets a finer one, nearest first; one far enough for a coarser mesh
+    /// gives its fine one up, farthest first, drawn or not. Only the structure is rebuilt (the vertices stay),
+    /// in this frame's commands before the top level, within what is left of the frame's builds.
+    fn remesh_drawn(&mut self, v: &View, out: &mut [Draw]) {
+        self.remesh.clear();
+        let budget = UPLOADS_PER_FRAME.saturating_sub(self.uploads.len());
+        if budget == 0 {
+            return;
+        }
+        let mut counts = [0usize; 4];
+        for t in self.tiles.values() {
+            counts[t.kind as usize] += 1;
+        }
+        let mut finer = Vec::new();
+        let mut coarser = Vec::new();
+        let mut seen = BTreeSet::new();
+        self.stats.want = [0; 4];
+        self.stats.idle = [0; 4];
+        // Tiles held but not drawn (children asked ahead, ground left behind) give up meshes
+        // finer than their distance asks for too: at 3840 x 2060 they held 283 of the 320 full ones.
+        for (id, t) in self.tiles.iter().filter(|(_, t)| t.drawn != v.frame) {
+            self.stats.idle[t.kind as usize] += 1;
+            if t.kind < 3 && !self.uploads.iter().any(|u| u.0 == t.slot) {
+                // A split tile (its children drawn instead) needs no fine mesh until a merge
+                // draws it again, and then this pass gives it one in that frame, nearest first.
+                // Over hills even its merge distance asks for a full mesh, which held 331 of them.
+                let near = Self::nearest_m(&t.samples, t.cell_m, v);
+                let room =
+                    if self.split.contains_key(id) { 3 } else { Self::mesh_for(&t.err_m, near, v, COARSEN_SHARE) };
+                if room > t.kind as usize {
+                    coarser.push((near, *id, room));
+                }
+            }
+        }
+        for d in out.iter() {
+            if !seen.insert(d.id) {
+                continue;
+            }
+            let t = &self.tiles[&d.id];
+            // A tile that arrived this frame was meshed for this view, and its structure is
+            // already among this frame's builds.
+            if self.uploads.iter().any(|u| u.0 == t.slot) {
+                continue;
+            }
+            let near = Self::nearest_m(&t.samples, t.cell_m, v);
+            let k = t.kind as usize;
+            let need = Self::mesh_for(&t.err_m, near, v, 1.0);
+            self.stats.want[need] += 1;
+            if need < k {
+                finer.push((near, d.id, need));
+            } else {
+                let room = Self::mesh_for(&t.err_m, near, v, COARSEN_SHARE);
+                if room > k {
+                    coarser.push((near, d.id, room));
+                }
+            }
+        }
+        finer.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        coarser.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+        let mut changes = Vec::new();
+        for (_, id, mut want) in finer {
+            if changes.len() >= budget {
+                break;
+            }
+            let k = self.tiles[&id].kind as usize;
+            while want < k && counts[want] >= KIND_MAX[want] {
+                want += 1;
+                self.stats.coarsened += 1;
+            }
+            if want < k {
+                counts[k] -= 1;
+                counts[want] += 1;
+                changes.push((id, want));
+            }
+        }
+        for (_, id, want) in coarser {
+            if changes.len() >= budget {
+                break;
+            }
+            let k = self.tiles[&id].kind as usize;
+            counts[k] -= 1;
+            counts[want] += 1;
+            changes.push((id, want));
+        }
+        for (id, want) in changes {
+            let t = self.tiles.get_mut(&id).unwrap();
+            t.kind = want as u8;
+            self.remesh.push((t.slot, want as u8));
+            for d in out.iter_mut().filter(|d| d.id == id) {
+                d.kind = want as u8;
+            }
+        }
+    }
+
     pub fn reset_stats(&mut self) {
         self.stats.wait_max_ms = 0.0;
         self.stats.build_ms_max = 0.0;
@@ -626,6 +758,7 @@ impl Globe {
         for (id, t) in &self.tiles {
             h.u64(id.key());
             h.u64(t.slot as u64);
+            h.u64(t.kind as u64);
         }
         for (id, s) in &self.split {
             h.u64(id.key());
@@ -753,5 +886,53 @@ mod tests {
         assert!(seen_fade);
         let d = globe.update(&view(cam, 200, false));
         assert!(d.iter().all(|t| t.mask == 0xff), "the fades end");
+    }
+
+    /// Meshes follow the camera (M2, 4K low over hills): down to about 20 m over seed 1's hills at
+    /// 3840 x 2060, every drawn tile's mesh is within MESH_ERR_PX of its samples at its distance
+    /// once the camera has held still a few frames, no frame builds more structures than it can,
+    /// and no slot is both filled and remeshed in one frame.
+    #[test]
+    fn meshes_follow_the_camera_within_half_a_pixel() {
+        let g: &'static Global = Box::leak(Box::new(Global::generate(1)));
+        let r = g.radius_m;
+        let mut globe = Globe::new(g);
+        // 16 N 172 E: hills of about 1,450 m.
+        let dir = crate::flight::dir_of(16.0, 172.0);
+        let px_angle = 2.0 * (32.5f64.to_radians()).tan() / 2060.0;
+        let at = |f: u64| dir * (r + 1460.0 + 2.0e5 * 0.96f64.powi(f as i32));
+        let v = |f: u64, vel: DVec3| View { cam: at(f), vel, px_angle, frame: f, cut: f == 1, coarser: 0 };
+        globe.update(&v(1, DVec3::ZERO));
+        globe.uploads.clear();
+        globe.remesh.clear();
+        let mut remeshed = 0;
+        for f in 2..240u64 {
+            let d = globe.update(&v(f, (at(f + 1) - at(f)) * 60.0));
+            let up: BTreeSet<u32> = globe.uploads.drain(..).map(|(s, _, _)| s).collect();
+            let re: Vec<u32> = globe.remesh.drain(..).map(|(s, _)| s).collect();
+            assert!(up.len() + re.len() <= UPLOADS_PER_FRAME, "frame {f}: {} + {} builds", up.len(), re.len());
+            assert!(re.iter().all(|s| !up.contains(s)), "frame {f}: a slot filled and remeshed at once");
+            remeshed += re.len();
+            assert!(!d.is_empty());
+        }
+        assert!(remeshed > 0, "the descent must change some meshes for this test to mean anything");
+        // Hold still: the remaining changes go through within the frame budget.
+        let still = |f: u64| View { cam: at(239), vel: DVec3::ZERO, px_angle, frame: f, cut: false, coarser: 0 };
+        let mut d = Vec::new();
+        for f in 240..300u64 {
+            d = globe.update(&still(f));
+            globe.uploads.clear();
+            globe.remesh.clear();
+        }
+        let v = still(300);
+        let mut worst: f64 = 0.0;
+        for t in &d {
+            let tile = &globe.tiles[&t.id];
+            let near = Globe::nearest_m(&tile.samples, tile.cell_m, &v);
+            let px = tile.err_m[t.kind as usize] / (near.max(1e-3) * px_angle);
+            worst = worst.max(px);
+        }
+        assert_eq!(globe.stats.coarsened, 0, "no tile is held coarser by the caps");
+        assert!(worst <= MESH_ERR_PX, "a drawn mesh strays {worst:.2} px from its samples");
     }
 }
