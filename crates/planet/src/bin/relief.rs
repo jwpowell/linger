@@ -1102,6 +1102,8 @@ fn main() {
         Some("valley") => valley_cmd(&args),
         Some("grid") if args.get(2).is_some_and(|a| a == "real") => grid_real(),
         Some("grid") => grid_cmd(&args),
+        Some("drain") if args.get(2).is_some_and(|a| a == "real") => drain_real(),
+        Some("drain") => drain_cmd(&args),
         Some("gen") => generated(args.get(2).and_then(|s| s.parse().ok()).unwrap_or(1)),
         _ => eprintln!("usage: relief dem | relief gen [seed]"),
     }
@@ -1307,4 +1309,177 @@ fn grid_real() {
         q(&mut axes, 0.99),
         q(&mut axes, 1.0)
     );
+}
+
+/// Closed hollows count from this depth (m), as the `pits` statistic does, or from DRAIN_REL
+/// times the cell size where that is deeper (a hollow's walls steep enough to see).
+const DRAIN_DEPTH: f64 = 2.0;
+
+fn drain_depth(cell_m: f64) -> f64 {
+    let rel: f64 = std::env::var("DRAIN_REL").ok().and_then(|s| s.parse().ok()).unwrap_or(0.0);
+    DRAIN_DEPTH.max(rel * cell_m)
+}
+
+fn quant(v: &[f64], f: f64) -> f64 {
+    let mut v = v.to_vec();
+    v.sort_by(f64::total_cmp);
+    v[((v.len() - 1) as f64 * f).round() as usize]
+}
+
+/// M2.5 rung 2, "Valleys join and lead downhill to the sea, and there are no fields of closed
+/// hollows", as numbers: at each level, windows around the land places of the grid probe, sea
+/// cells as outlets. Prints by level the share of land in hollows deeper than 2 m, the share of
+/// land whose water ends in one (stranded), the largest single hollow and hollows per 1,000
+/// cells, median and worst place. `relief drain real` gives the same on real ground.
+/// DRAIN_WORST=n lists the n worst places by stranded share.
+fn drain_cmd(args: &[String]) {
+    let seed: u64 = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(7);
+    let levels: Vec<u8> = args
+        .get(3)
+        .map(|s| s.split(',').map(|x| x.parse().unwrap()).collect())
+        .unwrap_or_else(|| (0..=14).chain([16, 18]).collect());
+    let worst_n: usize = std::env::var("DRAIN_WORST").ok().and_then(|s| s.parse().ok()).unwrap_or(0);
+    let g = Global::generate(seed);
+    let pl = grid_places(&g, 4);
+    println!("seed {seed}: {} land places, hollows deeper than {DRAIN_DEPTH} m or DRAIN_REL x cell", pl.len());
+    println!(
+        "{:>5} {:>8} {:>7} {:>7} {:>7} {:>7} {:>7} {:>7}  worst place",
+        "level", "cell_m", "strd50", "strdX", "holl50", "hollX", "big50", "perk50"
+    );
+    for &level in &levels {
+        let side: usize = match level {
+            0 => 64,
+            1 => 128,
+            _ => 192,
+        };
+        let t = std::time::Instant::now();
+        let mut rows: Vec<(relief::Drain, usize)> = Vec::new();
+        for &c in &pl {
+            let cell = cube::cell_at(0, c);
+            let s = 1i64 << level;
+            let (ci, cj) = (cell.i as i64 * s + s / 2, cell.j as i64 * s + s / 2);
+            let (i0, j0) = (ci - side as i64 / 2, cj - side as i64 / 2);
+            let win = cascade::window(&g, cell.face, level, i0, j0, side, side);
+            let sea: Vec<bool> = win.drain.iter().map(|&d| d == 0).collect();
+            if sea.iter().all(|&s| s) {
+                continue;
+            }
+            let cell_m = g.radius_m * (std::f64::consts::FRAC_PI_2 / cube::cells_per_edge(level) as f64);
+            rows.push((relief::drain_measure(&win.elev, &sea, side, side, drain_depth(cell_m)), c));
+        }
+        let col = |f: &dyn Fn(&relief::Drain) -> f64| rows.iter().map(|r| f(&r.0)).collect::<Vec<f64>>();
+        let st = col(&|d| d.stranded);
+        let ho = col(&|d| d.hollow);
+        let worst = rows.iter().max_by(|a, b| a.0.stranded.total_cmp(&b.0.stranded)).unwrap();
+        let (la, lo) = lat_lon(g.dir[worst.1]);
+        let cell_m = g.radius_m * (std::f64::consts::FRAC_PI_2 / cube::cells_per_edge(level) as f64);
+        println!(
+            "{level:>5} {cell_m:>8.0} {:>7.3} {:>7.3} {:>7.3} {:>7.3} {:>7.3} {:>7.2}  {la:.2},{lo:.2}  ({:.1} s)",
+            quant(&st, 0.5),
+            quant(&st, 1.0),
+            quant(&ho, 0.5),
+            quant(&ho, 1.0),
+            quant(&col(&|d| d.largest), 0.5),
+            quant(&col(&|d| d.per_k), 0.5),
+            t.elapsed().as_secs_f64()
+        );
+        if worst_n > 0 {
+            let mut r = rows.clone();
+            r.sort_by(|a, b| b.0.stranded.total_cmp(&a.0.stranded));
+            for x in r.iter().take(worst_n) {
+                let (la, lo) = lat_lon(g.dir[x.1]);
+                println!(
+                    "        stranded {:.3} hollow {:.3} largest {:.3} per k {:.2} at {la:.2},{lo:.2} (cell {})",
+                    x.0.stranded, x.0.hollow, x.0.largest, x.0.per_k, x.1
+                );
+            }
+        }
+    }
+}
+
+/// The rung 2 measures on real ground (.dem-cache, or DEM_DIR): windows of 192 cells at every
+/// 64-cell offset, at the DEM's own spacing and block means of 2 and 4 (z7 files) or 2 to 16 (30 m
+/// files: the band between 30 m and 1 km, as true area means like the cascade's levels).
+/// Ground at or below 0 m is taken as sea. Basin and range regions are listed apart: closed
+/// basins are real there and arrive in M3.
+fn drain_real() {
+    let dir = std::env::var("DEM_DIR").unwrap_or_else(|_| ".dem-cache".into());
+    let mut names: Vec<_> = std::fs::read_dir(&dir)
+        .expect("DEM_DIR or .dem-cache")
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "json"))
+        .collect();
+    names.sort();
+    // (basin, spacing class) -> stranded, hollow
+    let mut all: std::collections::BTreeMap<(bool, u32), (Vec<f64>, Vec<f64>)> = Default::default();
+    for p in names {
+        let meta: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
+        let size = meta["size"].as_u64().unwrap() as usize;
+        let sp = meta["spacing_m"].as_f64().unwrap();
+        let basin = meta["kind"].as_str().unwrap() == "basin_range";
+        let bytes = std::fs::read(p.with_extension("f32")).unwrap();
+        let h0: Vec<f64> = bytes.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f64).collect();
+        let factors: &[usize] = if sp > 500.0 { &[1, 2, 4] } else { &[1, 2, 4, 8, 16] };
+        for &f in factors {
+            let s = size / f;
+            let h: Vec<f64> = (0..s * s)
+                .map(|k| {
+                    let (i, j) = (k % s, k / s);
+                    let mut a = 0.0;
+                    for b in 0..f {
+                        for q in 0..f {
+                            a += h0[(j * f + b) * size + i * f + q];
+                        }
+                    }
+                    a / (f * f) as f64
+                })
+                .collect();
+            let side = 192.min(s);
+            let (mut ws, mut wh) = (Vec::new(), Vec::new());
+            let mut j0 = 0;
+            while j0 + side <= s {
+                let mut i0 = 0;
+                while i0 + side <= s {
+                    let win: Vec<f64> = (0..side * side).map(|k| h[(j0 + k / side) * s + i0 + k % side]).collect();
+                    let sea: Vec<bool> = win.iter().map(|&e| e <= 0.0).collect();
+                    if !sea.iter().all(|&x| x) {
+                        let d = relief::drain_measure(&win, &sea, side, side, drain_depth(sp * f as f64));
+                        ws.push(d.stranded);
+                        wh.push(d.hollow);
+                    }
+                    i0 += 64;
+                }
+                j0 += 64;
+            }
+            let dx = sp * f as f64;
+            println!(
+                "{:16} {:>6.0} m {:3} windows  stranded p50 {:.3} max {:.3}  hollow p50 {:.3} max {:.3}",
+                p.file_stem().unwrap().to_string_lossy(),
+                dx,
+                ws.len(),
+                quant(&ws, 0.5),
+                quant(&ws, 1.0),
+                quant(&wh, 0.5),
+                quant(&wh, 1.0)
+            );
+            let e = all.entry((basin, dx.log2().round() as u32)).or_default();
+            e.0.extend(ws);
+            e.1.extend(wh);
+        }
+    }
+    for ((basin, l2), (s, h)) in &all {
+        println!(
+            "{} ~{:>6.0} m: {:4} windows  stranded p50 {:.3} p90 {:.3} max {:.3}  hollow p50 {:.3} p90 {:.3} max {:.3}",
+            if *basin { "basin&range" } else { "other kinds" },
+            2f64.powi(*l2 as i32),
+            s.len(),
+            quant(s, 0.5),
+            quant(s, 0.9),
+            quant(s, 1.0),
+            quant(h, 0.5),
+            quant(h, 0.9),
+            quant(h, 1.0)
+        );
+    }
 }

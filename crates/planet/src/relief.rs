@@ -161,6 +161,133 @@ pub fn hollows(h: &[f64], w: usize, ht: usize, depth: f64) -> Vec<bool> {
     filled.iter().zip(h).map(|(f, e)| f - e > depth).collect()
 }
 
+/// M2.5 rung 2, "Valleys join and lead downhill to the sea, and there are no fields of closed
+/// hollows", as numbers over a w x ht grid of heights. Water leaves at the grid's edge and at
+/// `outlet` cells (the sea). Land is every cell that is not an outlet.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Drain {
+    /// Share of land that filling to the nearest outlet raises by more than `depth`.
+    pub hollow: f64,
+    /// Share of land whose steepest-descent path on the ground as it is (unfilled) ends in a
+    /// closed hollow deeper than `depth`, instead of at an outlet or the edge: land whose water
+    /// does not get out.
+    pub stranded: f64,
+    /// The largest single hollow (8-connected cells raised by more than `depth`), as a share of land.
+    pub largest: f64,
+    /// Closed hollows deeper than `depth` per 1,000 land cells (each counted once, at its lowest cell).
+    pub per_k: f64,
+}
+
+pub fn drain_measure(h: &[f64], outlet: &[bool], w: usize, ht: usize, depth: f64) -> Drain {
+    use std::cmp::Reverse;
+    use std::collections::BinaryHeap;
+    let key = |e: f64| {
+        let b = e.to_bits();
+        if b >> 63 == 1 { !b } else { b | (1 << 63) }
+    };
+    const N8: [(i64, i64); 8] = [(-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (1, -1), (-1, 1), (1, 1)];
+    let n = w * ht;
+    let edge = |c: usize| {
+        let (i, j) = (c % w, c / w);
+        i == 0 || j == 0 || i == w - 1 || j == ht - 1
+    };
+    let mut filled = h.to_vec();
+    let mut done = vec![false; n];
+    let mut heap = BinaryHeap::new();
+    for c in 0..n {
+        if edge(c) || outlet[c] {
+            done[c] = true;
+            heap.push(Reverse((key(filled[c]), c)));
+        }
+    }
+    while let Some(Reverse((_, c))) = heap.pop() {
+        let (ci, cj) = ((c % w) as i64, (c / w) as i64);
+        for (di, dj) in N8 {
+            let (ni, nj) = (ci + di, cj + dj);
+            if ni < 0 || nj < 0 || ni >= w as i64 || nj >= ht as i64 {
+                continue;
+            }
+            let k = nj as usize * w + ni as usize;
+            if !done[k] {
+                done[k] = true;
+                filled[k] = filled[k].max(filled[c]);
+                heap.push(Reverse((key(filled[k]), k)));
+            }
+        }
+    }
+    let land = (0..n).filter(|&c| !outlet[c]).count().max(1) as f64;
+    let deep: Vec<bool> = (0..n).map(|c| !outlet[c] && filled[c] - h[c] > depth).collect();
+    // Steepest descent on the ground as it is; a cell with no lower neighbour is a pit.
+    let mut recv = vec![usize::MAX; n];
+    for c in 0..n {
+        if edge(c) || outlet[c] {
+            continue;
+        }
+        let (ci, cj) = ((c % w) as i64, (c / w) as i64);
+        let mut best = (0.0, usize::MAX);
+        for (di, dj) in N8 {
+            let k = (cj + dj) as usize * w + (ci + di) as usize;
+            let d = if di != 0 && dj != 0 { std::f64::consts::SQRT_2 } else { 1.0 };
+            let s = (h[c] - h[k]) / d;
+            if s > best.0 {
+                best = (s, k);
+            }
+        }
+        recv[c] = best.1;
+    }
+    // Where each path ends, lowest cells first so a receiver is always settled before its donors.
+    let mut order: Vec<usize> = (0..n).collect();
+    order.sort_by(|&a, &b| h[a].total_cmp(&h[b]).then(a.cmp(&b)));
+    let mut stuck = vec![false; n];
+    let mut pits = 0usize;
+    for &c in &order {
+        if edge(c) || outlet[c] {
+            continue;
+        }
+        stuck[c] = match recv[c] {
+            usize::MAX => {
+                let s = filled[c] - h[c] > depth;
+                pits += s as usize;
+                s
+            }
+            r => stuck[r],
+        };
+    }
+    let stranded = stuck.iter().filter(|&&s| s).count() as f64 / land;
+    // Largest connected hollow.
+    let mut seen = vec![false; n];
+    let mut largest = 0usize;
+    for s in 0..n {
+        if !deep[s] || seen[s] {
+            continue;
+        }
+        seen[s] = true;
+        let (mut stack, mut size) = (vec![s], 0usize);
+        while let Some(c) = stack.pop() {
+            size += 1;
+            let (ci, cj) = ((c % w) as i64, (c / w) as i64);
+            for (di, dj) in N8 {
+                let (ni, nj) = (ci + di, cj + dj);
+                if ni < 0 || nj < 0 || ni >= w as i64 || nj >= ht as i64 {
+                    continue;
+                }
+                let k = nj as usize * w + ni as usize;
+                if deep[k] && !seen[k] {
+                    seen[k] = true;
+                    stack.push(k);
+                }
+            }
+        }
+        largest = largest.max(size);
+    }
+    Drain {
+        hollow: deep.iter().filter(|&&d| d).count() as f64 / land,
+        stranded,
+        largest: largest as f64 / land,
+        per_k: pits as f64 * 1000.0 / land,
+    }
+}
+
 /// The grid measures alone (seam, axis bias) of a w x ht grid of heights, as `measure` has them;
 /// cells with no slope at all (sea set flat) are left out of the axis share. Also the seam ratio
 /// at each block size 2, 4, ... (the seam is their maximum).
