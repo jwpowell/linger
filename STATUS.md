@@ -4,17 +4,18 @@ Updated 2026-12-19.
 
 ## Now
 
-Updated 2026-12-19, end of session 7.
-- M2 (descent) is done: Jeremy played `playtest-11` ("really nice playtest") and OK'd the merge of
-  `claude/descent` to main. Evidence in the M2 row below.
-- Now: M2.5 (ranges), rung 1, on a new branch `claude/no-grid` from main: "No grid. No straight line, square or
-  block edge shows in the relief at any zoom or altitude."
-- Next: open M2.5 with its five-line plan (proposal: 1. collect the grid faults on the map and in descents at fixed
-  places and zooms; known: blocky patches of inland sea (seed 7, 22.7 N 6.1 W), a faint straight band from orbit
-  (face edge?), a dotted trace along crests; 2. a grid probe that fails on them; 3. fix the plainest first;
-  4. the rest, probe by probe; 5. Jeremy sees the map and a descent, then the merge).
-- Open, carried: verify's budget suite (walking game, 38 to 49 fps at 1440p) and dusk shimmer (0.0215 and 0.0235
-  against 0.02) fail on main as before; the 4K coast descent has 0.6 ms of GPU margin.
+Updated 2026-12-19, session 8 (stopped mid-rung for a reboot).
+- M2.5 (ranges), rung 1: "No grid. No straight line, square or block edge shows in the relief at any zoom or
+  altitude." Branch `claude/no-grid`, WIP commit 036429a (not gated: exact-average and pinned-hash tests fail
+  until the tolerance decision record lands).
+- Probe: `target/fast/relief grid 7` (lattice seam and axis bias by level; real ground 1.00-1.03 / 0.95-1.09).
+  Before: seam 1.5-1.9 at every level, axis up to 1.66 at levels 0-1. Now: seam median 1.03-1.07 (worst places
+  1.1-1.4, mostly rivers), axis max 1.36 at levels 0-1.
+- Done so far: mean correction keeps only the smooth part; detail is gradient noise on the sphere, three newest
+  octaves evaluated per cell (cascade.rs `detail_field`); level-0 routing drawn by drop; inland below-sea hollows are land.
+- Next: look at sessions/no-grid/pair5a.png, pair5b.png (3000 km before/after routing); river block steps
+  (river.rs refine_block banks); then decision record, tests to tolerance, version bump, map_check, descent check.
+- Open, carried: verify budget suite and dusk shimmer fail on main as before; 4K coast descent 0.6 ms margin.
 
 ## Before the replan (history)
 
