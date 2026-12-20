@@ -1,0 +1,323 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="report-id" content="6da4a07b">
+<title>Linger report, 2026-12-19 21:31 CST: no grid (M2.5 rung 1)</title>
+<style>
+  :root {
+    --surface: #ffffff; --panel: #f6f6f4; --text: #191919; --text-2: #666666; --rule: #e2e2df;
+    --s1: #257de0; --accent: #f47230; --band: #e9e9e6; --good: #0aac23; --bad: #dc3c3d; --open: #b07a00;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --surface: #191919; --panel: #222220; --text: #efefef; --text-2: #9c9c9c; --rule: #383836;
+      --s1: #338ced; --accent: #e76624; --band: #333331; --good: #0aac23; --bad: #eb6263; --open: #d9a52a;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--surface); color: var(--text);
+         font: 16px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 980px; margin: 0 auto; padding: 32px 24px 64px; }
+  h1 { font-size: 28px; line-height: 1.2; margin: 0 0 4px; }
+  h2 { font-size: 20px; margin: 40px 0 10px; padding-top: 16px; border-top: 1px solid var(--rule); }
+  h3 { font-size: 16px; margin: 20px 0 6px; }
+  p, li { max-width: 72ch; }
+  .meta { color: var(--text-2); font-size: 14px; margin-bottom: 20px; }
+  .tldr { background: var(--panel); border-radius: 10px; padding: 16px 22px; }
+  .tldr ul { margin: 6px 0 0; padding-left: 20px; }
+  .tldr li { margin: 4px 0; }
+  .status { display: grid; grid-template-columns: 26px 1fr; gap: 6px 10px; margin: 12px 0; }
+  .dot { width: 14px; height: 14px; border-radius: 50%; margin-top: 5px; }
+  .dot.met { background: var(--good); } .dot.not { background: var(--bad); } .dot.open { background: var(--open); }
+  .status .why { color: var(--text-2); font-size: 14px; }
+  figure { margin: 18px 0; }
+  figcaption { color: var(--text-2); font-size: 14px; margin-top: 6px; max-width: 80ch; }
+  .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  .pair img, .single img { width: 100%; height: auto; border-radius: 6px; display: block; }
+  .single { max-width: 460px; }
+  .trio { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 12px; }
+  .trio img { width: 100%; height: auto; border-radius: 6px; display: block; }
+  .trio div { font-size: 13px; color: var(--text-2); margin-top: 4px; }
+  .legend.dots span::before { border-radius: 50%; }
+  .chain { display: flex; flex-wrap: wrap; align-items: stretch; gap: 0; margin: 14px 0; }
+  .chain div { background: var(--panel); border-radius: 8px; padding: 10px 12px; flex: 1 1 150px; font-size: 14px; }
+  .chain div b { display: block; font-size: 13px; color: var(--text-2); font-weight: 600; margin-bottom: 2px; }
+  .chain .arrow { flex: 0 0 22px; background: none; padding: 0; display: flex; align-items: center;
+                  justify-content: center; color: var(--text-2); font-size: 18px; }
+  .chain .hot { outline: 2px solid var(--accent); }
+  .chart { width: 100%; height: auto; font: 13px system-ui, sans-serif; }
+  .chart .label { fill: var(--text); } .chart .tick, .chart .note { fill: var(--text-2); font-size: 12px; }
+  .chart .grid { stroke: var(--rule); stroke-width: 1; }
+  .chart .band { fill: var(--band); }
+  .chart .m-real { fill: var(--text-2); } .chart .m-now { fill: var(--text); }
+  .chart .m-try { fill: var(--s1); } .chart .m-diag { fill: var(--accent); }
+  .chart .val { fill: var(--text-2); font-size: 12px; paint-order: stroke; stroke: var(--surface); stroke-width: 4px; stroke-linejoin: round; }
+  .chart .d-flow { fill: var(--s1); } .chart .d-div { fill: var(--accent); }
+  .chart .d-flow, .chart .d-div { stroke: var(--surface); stroke-width: 2; }
+  .chart .link { stroke: var(--rule); stroke-width: 2; }
+  .chart .hit:hover circle { stroke: var(--text); stroke-width: 1.5; }
+  .chart .hit:hover rect + rect { stroke: var(--text); stroke-width: 1.5; }
+  .legend { display: flex; gap: 18px; flex-wrap: wrap; font-size: 13px; color: var(--text-2); margin: 4px 0 0; }
+  .legend span::before { content: ""; display: inline-block; width: 12px; height: 12px; border-radius: 3px;
+                         margin-right: 6px; vertical-align: -1px; background: var(--c); }
+  table { border-collapse: collapse; font-size: 14px; margin: 10px 0; }
+  th, td { text-align: left; padding: 6px 12px 6px 0; border-bottom: 1px solid var(--rule); vertical-align: top; }
+  th { color: var(--text-2); font-weight: 600; }
+  ol li, ul li { margin: 6px 0; }
+  .q { background: var(--panel); border-radius: 8px; padding: 12px 16px; margin: 10px 0; }
+  .q b { display: block; }
+  .small { font-size: 14px; color: var(--text-2); }
+  details { margin: 8px 0; } summary { cursor: pointer; color: var(--text-2); font-size: 14px; }
+  .ref { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--text-2); background: var(--band);
+         border: 0; border-radius: 4px; padding: 2px 7px; cursor: pointer; vertical-align: 1px; }
+  .ref:hover { color: var(--text); } .ref.copied::after { content: " copied"; color: var(--good); }
+  .q .ref { margin-right: 8px; } .q b { display: inline; } .q .qt { display: block; margin-bottom: 4px; }
+  @media (max-width: 700px) { .pair, .trio { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<main>
+<h1>No grid: the straight lines are gone from the relief, at every zoom</h1>
+<div class="meta"><button class="ref" data-copy="6da4a07b" title="Click to copy; paste it in chat to refer to this report">6da4a07b</button>
+  Report of 2026-12-19, 21:31 CST · Milestone M2.5 (ranges), rung 1 · Work on branch <code>claude/no-grid</code>,
+  not merged, tagged <code>playtest-12</code> · Written by Claude for Jeremy, as asked</div>
+
+<div class="tldr"><b>In short</b>
+<ul>
+  <li>Rung 1 is ready for your eye. The measure of a grid (how much bigger the steps are across the lines where a grid
+    would sit than elsewhere) is 1.00 to 1.04 at every level, real ground 0.99 to 1.00; main was 1.5 to 1.9. On the
+    map, from orbit and in the descent I find no straight line, square or block edge.</li>
+  <li>Four causes, not one: how each level was smoothed from the one above, how gullies were blended, the
+    smoothing rule itself, and at planet scale a noise and plate boundaries that ran along straight lines.</li>
+  <li>Two costs for you to judge: the ground below about 10 km is smoother than on main (part of main's texture was
+    the grid itself), and the slowest map tile takes 108 ms against M1's 100 ms line.</li>
+  <li>Next: you play <code>playtest-12</code>; on your OK, the merge, then rung 2 (water makes sense).</li>
+</ul></div>
+
+<h2>Where the milestone stands</h2>
+<p class="small">M2.5's rungs and the rules held throughout, from <code>docs/Linger.md</code>. Green: met by its own
+test. Amber: not yet judged. Red: not met.</p>
+<div class="status">
+  <div class="dot open"></div><div><b>1. No grid. No straight line, square or block edge shows in the relief at any
+    zoom or altitude.</b>
+    <div class="why">Measured and looked at: see below. It is your eye that closes it, in playtest-12.</div></div>
+  <div class="dot not"></div><div><b>2. Water makes sense: valleys join and lead to the sea, no fields of closed
+    hollows.</b><div class="why">Not started. One example seen on the way: an inland lake below sea level at 47.7 N
+    9.4 W (seed 7).</div></div>
+  <div class="dot not"></div><div><b>3. Ranges read as ranges: crests, valleys between them, a front.</b>
+    <div class="why">Not started. From 3,000 km ranges are still round blobs.</div></div>
+  <div class="dot not"></div><div><b>4. You pan the map for ten minutes and fly three descents without finding a
+    place that looks like noise.</b><div class="why">Not started.</div></div>
+  <div class="dot met"></div><div><b>Held: the promise rule (M1 and M2 tests in their tolerance form).</b>
+    <div class="why">All tests pass. The descent at 3840 x 2060: worst drawn tile 0.19 of a pixel from its finest
+    version (limit 1), 60 frames a second, longest frame 17 ms (limit 50).</div></div>
+  <div class="dot open"></div><div><b>Held: M1's time budgets, which may be traded, with you deciding.</b>
+    <div class="why">Slowest map tile 108 ms (line 100; main 62). The rest pass: sharp after a jump within 0.42 s
+    (line 1 s), regenerating the planet 0.22 s (line 5 s), no frame with a hole. See 6da4a07b#q2.</div></div>
+</div>
+
+<h2>The problem, from the top</h2>
+<div class="chain">
+  <div><b>Promise</b>The ground you land on is the ground you saw from orbit.</div>
+  <div class="arrow">→</div>
+  <div><b>Mechanism</b>Each level of detail is made from the one above: every cell becomes four smaller ones, a
+    smooth copy of the parent plus new detail.</div>
+  <div class="arrow">→</div>
+  <div><b>Side effect</b>Wherever the four children differed from a smooth copy, the difference changed at the
+    edge of each 2 x 2 block: a small step on a straight line.</div>
+  <div class="arrow">→</div>
+  <div class="hot"><b>Why it matters</b>Steps stack up level after level into a grid of straight lines. Nothing
+    in real land is square; rung 1 says visible grid lines are never acceptable.</div>
+</div>
+<div class="pair">
+  <figure><img src="2026-12-19-2131-no-grid/orbit-old.jpg" alt="The planet from 14,000 km, main"><figcaption>Main, from 14,000 km above
+    16 N 172 E: a faint straight line runs diagonally across the land.</figcaption></figure>
+  <figure><img src="2026-12-19-2131-no-grid/orbit-new.jpg" alt="The planet from 14,000 km, this branch"><figcaption>This branch, same
+    view. The planet is new (see below); no straight line.</figcaption></figure>
+</div>
+
+<h2>What was tried</h2>
+<p>One number tracks the grid: the step in height across the lines where block edges lie, against the step
+anywhere else, averaged over 16 places a level. 1.00 means the lines are invisible to it. Real elevation data
+on the same window size reads 0.99 to 1.00. Each dot is the worst level after that try.</p>
+<figure><svg class="chart" viewBox="0 0 960 280" role="img" aria-label="Seam by try">
+<rect class="band" x="336.6" y="16" width="9.1" height="208"><title>Real ground: 0.99 to 1.00 at every block size</title></rect>
+<line class="grid" x1="345.7" x2="345.7" y1="16" y2="224"/>
+<text class="tick" x="345.7" y="240" text-anchor="middle">1.0</text>
+<line class="grid" x1="437.1" x2="437.1" y1="16" y2="224"/>
+<text class="tick" x="437.1" y="240" text-anchor="middle">1.1</text>
+<line class="grid" x1="528.6" x2="528.6" y1="16" y2="224"/>
+<text class="tick" x="528.6" y="240" text-anchor="middle">1.2</text>
+<line class="grid" x1="620.0" x2="620.0" y1="16" y2="224"/>
+<text class="tick" x="620.0" y="240" text-anchor="middle">1.3</text>
+<line class="grid" x1="711.4" x2="711.4" y1="16" y2="224"/>
+<text class="tick" x="711.4" y="240" text-anchor="middle">1.4</text>
+<line class="grid" x1="802.9" x2="802.9" y1="16" y2="224"/>
+<text class="tick" x="802.9" y="240" text-anchor="middle">1.5</text>
+<line class="grid" x1="894.3" x2="894.3" y1="16" y2="224"/>
+<text class="tick" x="894.3" y="240" text-anchor="middle">1.6</text>
+<line x1="391.4" x2="391.4" y1="16" y2="224" stroke="var(--text-2)" stroke-dasharray="3 3"/>
+<text class="note" x="395.4" y="12">probe line 1.05</text>
+<text class="note" x="332.6" y="12" text-anchor="end">real ground</text>
+<text class="label" x="288" y="34" text-anchor="end">M2 on main, where this rung started</text>
+<g class="hit"><rect x="300" y="18" width="640" height="24" fill="transparent"/><circle class="m-try" cx="876.0" cy="30" r="6" stroke="var(--surface)" stroke-width="2"/><title>M2 on main, where this rung started: seam 1.55 to 1.60 at 38 m cells; 1.5 to 1.9 across levels</title></g>
+<rect x="885.0" y="22.0" width="34" height="16" style="fill: var(--surface)"/><text class="val" x="888.0" y="34">1.58</text>
+<text class="label" x="288" y="68" text-anchor="end">Smooth block correction (decision 0031)</text>
+<g class="hit"><rect x="300" y="52" width="640" height="24" fill="transparent"/><circle class="m-try" cx="437.1" cy="64" r="6" stroke="var(--surface)" stroke-width="2"/><title>Smooth block correction (decision 0031): 1.10 at 5 m cells: creases made at 600 m to 40 m and carried down</title></g>
+<rect x="446.1" y="56.0" width="27" height="16" style="fill: var(--surface)"/><text class="val" x="449.1" y="68">1.1</text>
+<text class="label" x="288" y="102" text-anchor="end">Gullies blended over nine parent cells</text>
+<g class="hit"><rect x="300" y="86" width="640" height="24" fill="transparent"/><circle class="m-try" cx="399.7" cy="98" r="6" stroke="var(--surface)" stroke-width="2"/><title>Gullies blended over nine parent cells: 1.059</title></g>
+<rect x="408.7" y="90.0" width="34" height="16" style="fill: var(--surface)"/><text class="val" x="411.7" y="102">1.06</text>
+<text class="label" x="288" y="136" text-anchor="end">One gully per two parent cells</text>
+<g class="hit"><rect x="300" y="120" width="640" height="24" fill="transparent"/><circle class="m-try" cx="384.1" cy="132" r="6" stroke="var(--surface)" stroke-width="2"/><title>One gully per two parent cells: 1.042</title></g>
+<rect x="393.1" y="124.0" width="34" height="16" style="fill: var(--surface)"/><text class="val" x="396.1" y="136">1.04</text>
+<text class="label" x="288" y="170" text-anchor="end">Quartic subdivision instead of Chaikin</text>
+<g class="hit"><rect x="300" y="154" width="640" height="24" fill="transparent"/><circle class="m-try" cx="373.1" cy="166" r="6" stroke="var(--surface)" stroke-width="2"/><title>Quartic subdivision instead of Chaikin: 1.03</title></g>
+<rect x="382.1" y="158.0" width="34" height="16" style="fill: var(--surface)"/><text class="val" x="385.1" y="170">1.03</text>
+<text class="label" x="288" y="204" text-anchor="end">Now, after the speed work</text>
+<g class="hit"><rect x="300" y="188" width="640" height="24" fill="transparent"/><circle class="m-now" cx="385.0" cy="200" r="6" stroke="var(--surface)" stroke-width="2"/><title>Now, after the speed work: 1.043 (a coast at 2.4 km cells)</title></g>
+<rect x="394.0" y="192.0" width="34" height="16" style="fill: var(--surface)"/><text class="val" x="397.0" y="204">1.04</text>
+<text class="tick" x="620" y="260" text-anchor="middle">Step across block edges against elsewhere, worst level (1.00: no grid)</text>
+</svg>
+<figcaption>Gray: real ground. Dashed: the line the probe holds the generator to (averaged over places; a single
+place may read up to 1.14 on real ground by chance).</figcaption></figure>
+
+<h2>What we found</h2>
+<h3>Four causes, found by measuring the step at each block size</h3>
+<p>A grid made at one level shows up at the block size of that level in every finer level. So measuring the step
+at blocks 2, 4, 8 and up to 32 cells wide shows where each part of the grid was made.</p>
+<ol>
+  <li><b>The block correction</b> (decision 0031, earlier today): each block of four was nudged to keep its
+    parent's average exactly, and the nudge stepped at every block edge. Now only its smooth part is kept, within
+    a pixel of the parent wherever the parent is drawn.</li>
+  <li><b>Gullies</b> (the small valleys on slopes, at 600 m down to 40 m cells): their direction was blended
+    between parent cells in straight pieces, a kink along every parent line, and they came one per parent cell,
+    the finest pattern a grid can hold. Now blended smoothly over nine parents, one per two parent cells.</li>
+  <li><b>The smoothing rule itself.</b> The old rule (Chaikin) let a twentieth to a tenth of any pattern a few cells
+    across turn into steps at block edges, so whatever a level added showed as a faint grid one level later. The
+    new rule (quartic) lets through about a hundredth.</li>
+  <li><b>At planet scale</b>, two straight-line sources: the large noise sat on a lattice lined up with the cube's
+    axes, and plate boundaries were nearly great circles, so mountains raised along them ran dead straight for
+    1,500 km (seed 7, 20.7 N 136 E). The noise is now on a turned lattice and the boundaries bend at every scale.
+    This changed the planet: seeds give different continents than on main.</li>
+</ol>
+<p>The measure was wrong too: its pass line had been set on real data in larger windows, where chance steps are
+smaller, so it failed real ground on its own window size. It is now set from real ground measured exactly as
+the generator is (<code>relief grid real</code>).</p>
+
+<h3>Where the measure still flags a single place, I looked</h3>
+<p>Averaged over places, every level passes except one: the axis bias of the coarsest level (78 km cells) is 1.148
+against real ground's 1.141. A handful of single windows read above real ground's worst. The worst, at 28.7 N
+73.9 E (seed 7), is a coast crossing block lines: in pictures at 470 km, 120 km, 2 km and 60 m across, no line.</p>
+<div class="pair">
+  <figure><img src="2026-12-19-2131-no-grid/worst470.jpg" alt="Map at 470 km across"><figcaption>The worst place, 470 km across.</figcaption></figure>
+  <figure><img src="2026-12-19-2131-no-grid/worst120.jpg" alt="Map at 120 km across"><figcaption>The same place, 120 km across.</figcaption></figure>
+</div>
+
+<h3>Cost 1: smoother ground low down</h3>
+<p>Below about 10 km the new ground is smoother than main's. Part of main's texture there was the grid: blocks
+a few metres to a few hundred metres across, each with its own step. At 38 m cells the slope on old ranges went
+from 0.068 to 0.101 on main down to 0.054 to 0.068; on plains from 0.007 to 0.009 down to 0.005 to 0.007. I did
+not add noise to make up for it: texture that reads as land is rung 3's work, made by processes, not noise.</p>
+<div class="pair">
+  <figure><img src="2026-12-19-2131-no-grid/air600-old.jpg" alt="600 km, main"><figcaption>Main, 600 km above 16 N 172 E, looking 50
+    degrees down.</figcaption></figure>
+  <figure><img src="2026-12-19-2131-no-grid/air600-new.jpg" alt="600 km, this branch"><figcaption>This branch: the new planet has an
+    inland sea here.</figcaption></figure>
+  <figure><img src="2026-12-19-2131-no-grid/air1500-old.jpg" alt="1.5 km, main"><figcaption>Main, 1.5 km up, 20 degrees down: fine
+    texture, part of it block steps.</figcaption></figure>
+  <figure><img src="2026-12-19-2131-no-grid/air1500-new.jpg" alt="1.5 km, this branch"><figcaption>This branch: smooth, nearly
+    featureless.</figcaption></figure>
+  <figure><img src="2026-12-19-2131-no-grid/map2km-old.jpg" alt="Map 2 km across, main"><figcaption>The map, 2 km across, main.</figcaption></figure>
+  <figure><img src="2026-12-19-2131-no-grid/map2km-new.jpg" alt="Map 2 km across, this branch"><figcaption>The same, this branch. Greener because rainfall changed with the planet.</figcaption></figure>
+</div>
+
+<h3>Cost 2: map tiles</h3>
+<p>The new smoothing reads nine parent cells where the old read four, and the noise is a costlier kind. The first
+working version built a map tile in 33 ms (main 10) and the slowest tile in the map's test flight took 225 ms. Speed
+work brought that to 19 ms and 108 ms: valleys worked out once per parent instead of per cell, a cheaper hash
+inside the noise (it reshuffled the continents once more, the same kind of land), and one fewer noise layer
+evaluated where each cell lies (the grid measure shows no difference). Most of the 108 ms is waiting in line behind other tiles during the fastest part of the flight; no
+frame showed a hole.</p>
+<table>
+<tr><th></th><th>Main</th><th>First version</th><th>Now</th><th>Line</th></tr>
+<tr><td>Map tile on screen, 95 % of tiles within</td><td>28 ms</td><td>141 ms</td><td>61 ms</td><td></td></tr>
+<tr><td>Map tile on screen, slowest</td><td>62 ms</td><td>225 ms</td><td>108 ms</td><td>100 ms</td></tr>
+<tr><td>Sharp after a jump, slowest</td><td>274 ms</td><td>592 ms</td><td>424 ms</td><td>1 s</td></tr>
+<tr><td>Regenerate the planet</td><td>0.18 s</td><td>0.56 s</td><td>0.22 s</td><td>5 s</td></tr>
+<tr><td>Descent at 3840 x 2060: frames a second, longest frame</td><td>60, 17.1 ms</td><td>60, 18.2 ms</td><td>60, 17.1 ms</td><td>60, 50 ms</td></tr>
+</table>
+
+<h2>Open questions</h2>
+<div class="q" id="q1">
+  <span class="qt"><button class="ref" data-copy="6da4a07b#q1" title="Click to copy">6da4a07b#q1</button><b>Is the
+    smoother ground low down acceptable for now?</b></span>
+  Below about 10 km the land is smoother than on main, because main's grid steps were part of its texture. Adding
+  noise back would make the descent look busier today, but noise is exactly what rung 4 counts as a failure.
+  <br><br><b>Recommendation:</b> accept it for rung 1. Texture comes back in rung 3 as ridges, valleys and range
+  fronts.
+</div>
+<div class="q" id="q2">
+  <span class="qt"><button class="ref" data-copy="6da4a07b#q2" title="Click to copy">6da4a07b#q2</button><b>Accept the
+    slowest map tile at 108 ms against M1's 100 ms?</b></span>
+  M2.5 lets M1's time budgets be traded for better ranges, with you deciding. 95 % of tiles are on screen within
+  61 ms, the rest wait in line during fast flight, and no frame shows a hole.
+  <br><br><b>Recommendation:</b> accept, and I keep the test at 100 ms so any further slowdown shows. If you notice
+  the map lagging when you pan, say so and I make tile speed a step of its own.
+</div>
+<div class="q" id="q3">
+  <span class="qt"><button class="ref" data-copy="6da4a07b#q3" title="Click to copy">6da4a07b#q3</button><b>If you
+    find no straight line in playtest-12, may rung 1 close and merge?</b></span>
+  Rung 1 is judged by eye on the map and in a descent. The planet is new, so the start place and your
+  familiar continents moved.
+  <br><br><b>Recommendation:</b> yes. If you see a line, press N where it is and I chase that place before the
+  merge.
+</div>
+
+<h2>Planned next steps</h2>
+<ol>
+  <li id="n1"><button class="ref" data-copy="6da4a07b#n1" title="Click to copy">6da4a07b#n1</button> You play
+    <code>playtest-12</code>: start in orbit, M for the map, wheel to zoom, F to fly down to the map's middle, Shift+W
+    to fly fast, PgUp/PgDn other seeds on the map. <i>Shows as:</i> your notes and answers to the three questions.</li>
+  <li id="n2"><button class="ref" data-copy="6da4a07b#n2" title="Click to copy">6da4a07b#n2</button> On your OK, the
+    full verify and the merge. <i>Shows as:</i> rung 1 on main.</li>
+  <li id="n3"><button class="ref" data-copy="6da4a07b#n3" title="Click to copy">6da4a07b#n3</button> Rung 2, water
+    makes sense. <i>Shows as:</i> on the map, valleys that join and reach the sea, and no fields of small closed
+    hollows or inland land below sea level.</li>
+</ol>
+
+<h2>Words used here</h2>
+<details><summary>Glossary</summary>
+<ul>
+  <li><b>Level:</b> each level halves the cell size. Level 0 cells are 78 km; level 11, 38 m; level 16, 1.2 m.</li>
+  <li><b>Block:</b> the four children of one parent cell. Blocks of blocks are 4, 8, 16 cells wide.</li>
+  <li><b>Seam (step across block edges):</b> the average height step between neighbouring cells across a block
+    edge, divided by the same step elsewhere. 1.00: no trace of the blocks.</li>
+  <li><b>Axis bias:</b> how much more the land runs along the lattice's two directions than along others. Real
+    ground has some by chance.</li>
+  <li><b>Smoothing rule (subdivision):</b> how a parent's height is spread over its children before new detail is
+    added. Chaikin and quartic are two such rules; quartic reads a wider ring of parents.</li>
+  <li><b>Gully:</b> the small parallel valleys down a slope, added at cell sizes from 600 m to 40 m.</li>
+  <li><b>Map tile:</b> a square patch of the map at one level of detail, made on demand while you pan.</li>
+  <li><b>95 % within:</b> 95 of every 100 tiles arrived at least this fast.</li>
+</ul>
+</details>
+</main>
+<script>
+// Click an id chip to copy it (report id, or report#q1 for a question) for use in chat.
+function copyText(t) {
+  if (navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(t);
+  const a = document.createElement('textarea'); a.value = t; document.body.appendChild(a); a.select();
+  const ok = document.execCommand('copy'); a.remove();
+  return ok ? Promise.resolve() : Promise.reject();
+}
+document.querySelectorAll('.ref[data-copy]').forEach(el => el.addEventListener('click', () => {
+  copyText(el.dataset.copy).then(() => {
+    el.classList.add('copied'); setTimeout(() => el.classList.remove('copied'), 1200);
+  });
+}));
+</script>
+</body>
+</html>

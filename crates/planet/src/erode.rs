@@ -494,7 +494,9 @@ mod tests {
     #[test]
     fn eroded_window_drains_and_repeats() {
         let g = Global::generate(1);
-        let c = 20415; // a young range of seed 1 (relief erode)
+        // A young range of seed 1: the land cell raised most by its plates.
+        let c =
+            (0..g.n).filter(|&c| g.elevation[c] > 0.0).max_by(|&a, &b| g.uplift[a].total_cmp(&g.uplift[b])).unwrap();
         let pr = Params { steps: 40, ..Params::default() };
         let a = solve(&g, c, &pr);
         let b = solve(&g, c, &pr);

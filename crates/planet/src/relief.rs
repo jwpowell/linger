@@ -161,6 +161,66 @@ pub fn hollows(h: &[f64], w: usize, ht: usize, depth: f64) -> Vec<bool> {
     filled.iter().zip(h).map(|(f, e)| f - e > depth).collect()
 }
 
+/// The grid measures alone (seam, axis bias) of a w x ht grid of heights, as `measure` has them;
+/// cells with no slope at all (sea set flat) are left out of the axis share. Also the seam ratio
+/// at each block size 2, 4, ... (the seam is their maximum).
+pub fn grid_measure(h: &[f64], w: usize, ht: usize, dx: f64, dy: f64) -> (f64, f64, Vec<f64>) {
+    let at = |i: usize, j: usize| h[j * w + i];
+    let mut g = Vec::new();
+    for j in 1..ht - 1 {
+        for i in 1..w - 1 {
+            let gx = (at(i + 1, j) - at(i - 1, j)) / (2.0 * dx);
+            let gy = (at(i, j + 1) - at(i, j - 1)) / (2.0 * dy);
+            if gx != 0.0 || gy != 0.0 {
+                g.push((gx, gy));
+            }
+        }
+    }
+    let mags: Vec<f64> = g.iter().map(|(a, b)| (a * a + b * b).sqrt()).collect();
+    let med = pct(&mags, 0.5);
+    let (mut steep, mut on_axis) = (0usize, 0usize);
+    for (&(gx, gy), &m) in g.iter().zip(&mags) {
+        if m > med {
+            steep += 1;
+            let (a, b) = (gx.abs(), gy.abs());
+            if a.min(b) < 0.176_326_980_708_464_97 * a.max(b) {
+                on_axis += 1;
+            }
+        }
+    }
+    let axis = on_axis as f64 / steep.max(1) as f64 / (2.0 / 9.0);
+    let mut seam: f64 = 0.0;
+    let mut per = Vec::new();
+    let mut p = 2;
+    while p <= 64 && p * 4 < w.min(ht) {
+        let (mut on, mut non, mut off, mut noff) = (0.0, 0usize, 0.0, 0usize);
+        for j in 1..ht {
+            for i in 1..w {
+                let sx = (at(i, j) - at(i - 1, j)).abs();
+                let sy = (at(i, j) - at(i, j - 1)).abs();
+                if i % p == 0 {
+                    (on, non) = (on + sx, non + 1)
+                } else {
+                    (off, noff) = (off + sx, noff + 1)
+                }
+                if j % p == 0 { (on, non) = (on + sy, non + 1) } else { (off, noff) = (off + sy, noff + 1) }
+            }
+        }
+        if off > 0.0 {
+            let ratio = (on / non as f64) / (off / noff as f64);
+            if std::env::var_os("RELIEF_SEAMS").is_some() {
+                eprintln!("  seam p={p}: {ratio:.3}");
+            }
+            seam = seam.max(ratio);
+            per.push(ratio);
+        } else {
+            per.push(f64::NAN);
+        }
+        p *= 2;
+    }
+    (seam, axis, per)
+}
+
 /// Statistics of a w x ht grid of heights (row-major), spacings dx (along a row) and dy in metres.
 pub fn measure(h: &[f64], w: usize, ht: usize, dx: f64, dy: f64) -> Stats {
     assert_eq!(h.len(), w * ht);

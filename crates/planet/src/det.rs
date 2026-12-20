@@ -76,6 +76,51 @@ pub fn value3(seed: u64, tag: u64, p: [f64; 3]) -> f64 {
     lerp(lerp(x00, x10, t[1]), lerp(x01, x11, t[1]), t[2])
 }
 
+/// Gradient (Perlin) noise in 3D on the integer lattice, the twelve cube-edge gradients chosen by
+/// hash; about [-1, 1], standard deviation about 0.27. Band-limited: almost all its energy lies at
+/// wavelengths of one to four lattice steps, unlike value noise's blocky low end.
+pub fn grad3(seed: u64, tag: u64, p: [f64; 3]) -> f64 {
+    const G: [[f64; 3]; 12] = [
+        [1.0, 1.0, 0.0],
+        [-1.0, 1.0, 0.0],
+        [1.0, -1.0, 0.0],
+        [-1.0, -1.0, 0.0],
+        [1.0, 0.0, 1.0],
+        [-1.0, 0.0, 1.0],
+        [1.0, 0.0, -1.0],
+        [-1.0, 0.0, -1.0],
+        [0.0, 1.0, 1.0],
+        [0.0, -1.0, 1.0],
+        [0.0, 1.0, -1.0],
+        [0.0, -1.0, -1.0],
+    ];
+    // floor without a library call (the baseline x86-64 target has no rounding instruction).
+    let fl = |x: f64| {
+        let t = x as i64;
+        if (t as f64) > x { t - 1 } else { t }
+    };
+    let i = [fl(p[0]), fl(p[1]), fl(p[2])];
+    let r = [p[0] - i[0] as f64, p[1] - i[1] as f64, p[2] - i[2] as f64];
+    let t = [smooth(r[0]), smooth(r[1]), smooth(r[2])];
+    // One mix per corner: the lattice coordinates folded in with odd multipliers first. The
+    // gradient index by multiply-shift, uniform over the twelve without a division.
+    let h0 = mix(seed ^ tag.wrapping_mul(0xD6E8_FEB8_6659_FD93));
+    let k = |a: i64, m: u64| (a as u64).wrapping_mul(m);
+    let v = |dx: i64, dy: i64, dz: i64| {
+        let h = mix(h0
+            ^ k(i[0] + dx, 0x9E37_79B9_7F4A_7C15)
+            ^ k(i[1] + dy, 0xC2B2_AE3D_27D4_EB4F)
+            ^ k(i[2] + dz, 0x1656_67B1_9E37_79F9));
+        let g = G[(((h >> 32) * 12) >> 32) as usize];
+        g[0] * (r[0] - dx as f64) + g[1] * (r[1] - dy as f64) + g[2] * (r[2] - dz as f64)
+    };
+    let x00 = lerp(v(0, 0, 0), v(1, 0, 0), t[0]);
+    let x10 = lerp(v(0, 1, 0), v(1, 1, 0), t[0]);
+    let x01 = lerp(v(0, 0, 1), v(1, 0, 1), t[0]);
+    let x11 = lerp(v(0, 1, 1), v(1, 1, 1), t[0]);
+    lerp(lerp(x00, x10, t[1]), lerp(x01, x11, t[1]), t[2])
+}
+
 /// Fractal sum of value noise: `octaves` octaves from frequency `freq`, gain 0.5, lacunarity 2.
 pub fn fbm3(seed: u64, tag: u64, p: [f64; 3], freq: f64, octaves: u32) -> f64 {
     let (mut sum, mut amp, mut f, mut norm) = (0.0, 1.0, freq, 0.0);
@@ -123,6 +168,52 @@ pub fn random_dir(seed: u64, tag: u64, i: i64) -> [f64; 3] {
     }
 }
 
+/// Fractal gradient noise on the sphere, for fields over directions: `octaves` octaves of
+/// `grad3` from frequency `freq` (cycles per unit of direction), gain 0.5, lacunarity 2, each
+/// octave's lattice turned by its own rotation so none lines up with the axes or another octave.
+/// Scaled to the spread of `fbm3` with the same octaves (standard deviation about 0.3).
+/// Value noise's lattice is axis-aligned, and at planet scale its cells read as straight valleys
+/// and rectangles in the relief (M2.5 rung 1).
+pub fn fbm_sphere(seed: u64, tag: u64, d: [f64; 3], freq: f64, octaves: u32) -> f64 {
+    FbmSphere::new(seed, tag, freq, octaves).at(d)
+}
+
+/// `fbm_sphere` with its octaves' rotations worked out once, for a field sampled many times.
+pub struct FbmSphere {
+    seed: u64,
+    octaves: Vec<(u64, [[f64; 3]; 3], f64, f64)>,
+    nrm: f64,
+}
+
+impl FbmSphere {
+    pub fn new(seed: u64, tag: u64, freq: f64, octaves: u32) -> Self {
+        let (mut amp, mut f, mut nrm) = (1.0, freq, 0.0);
+        let mut out = Vec::with_capacity(octaves as usize);
+        for o in 0..octaves {
+            let t = tag.wrapping_add(o as u64 * 7919);
+            let a = random_dir(seed, t, 0);
+            let b = norm(cross(a, random_dir(seed, t, 1)));
+            let c = cross(a, b);
+            out.push((t, [a, b, c], f, amp));
+            nrm += amp;
+            amp *= 0.5;
+            f *= 2.0;
+        }
+        Self { seed, octaves: out, nrm }
+    }
+
+    pub fn at(&self, d: [f64; 3]) -> f64 {
+        let mut sum = 0.0;
+        for &(t, [a, b, c], f, amp) in &self.octaves {
+            sum += amp * grad3(self.seed, t, [dot(d, a) * f, dot(d, b) * f, dot(d, c) * f]);
+        }
+        sum / self.nrm * FBM_SPHERE_GAIN
+    }
+}
+
+/// `fbm_sphere`'s gain: fbm3's spread over grad3's (tests below).
+const FBM_SPHERE_GAIN: f64 = 1.5;
+
 /// Bit-exact hasher for verification (same algorithm as the engine's StableHasher).
 #[derive(Clone)]
 pub struct Hasher(u64);
@@ -161,6 +252,33 @@ impl Hasher {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fbm_sphere_has_the_spread_of_fbm3() {
+        for oct in [4u32, 6] {
+            let (mut a, mut b, n) = (0.0, 0.0, 100_000);
+            for i in 0..n {
+                let d = random_dir(5, 77, i);
+                a += fbm3(9, 3, d, 3.0, oct).powi(2);
+                b += fbm_sphere(9, 3, d, 3.0, oct).powi(2);
+            }
+            let r = (b / a).sqrt();
+            assert!((0.95..1.05).contains(&r), "{oct} octaves: fbm_sphere / fbm3 spread {r}");
+        }
+    }
+
+    #[test]
+    fn grad3_has_its_stated_spread() {
+        let (mut s, mut s2, n) = (0.0, 0.0, 1_000_000);
+        for k in 0..n {
+            let h = |c| unit(hash(9, 1, k, c, 0, 0)) * 1000.0;
+            let v = grad3(3, 7, [h(0), h(1), h(2)]);
+            s += v;
+            s2 += v * v;
+        }
+        let sd = (s2 / n as f64 - (s / n as f64).powi(2)).sqrt();
+        assert!((sd - 0.27).abs() < 0.01, "grad3 standard deviation {sd}");
+    }
 
     #[test]
     fn gauss_has_unit_variance() {
