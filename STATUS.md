@@ -4,17 +4,13 @@ Updated 2026-12-19.
 
 ## Now
 
-Updated 2026-12-19, session 9. Report 6da4a07b (docs/reports/2026-12-19-2131-no-grid.html); playtest-12.
-- M2.5 (ranges), rung 1: "No grid. No straight line, square or block edge shows in the relief at any zoom or
-  altitude." Branch `claude/no-grid`, GENERATOR_VERSION 18, decision 0032. Waiting for Jeremy's eye (6da4a07b#q3).
-- Grid probe (`relief grid 7`): seam by block size 1.00 to 1.04 at every level (real 0.99 to 1.00; main 1.5 to 1.9).
-  Medians pass at levels 1 to 18; level 0 axis 1.148 (real 1.141); single worst windows at levels 4-6, 16, 18 were
-  looked at on the map: no line.
-- Descent 3840x2060: 60 fps, longest frame 17.1 ms, worst tile 0.19 px. Map: tile p95 61 ms, max 108 ms (M1 line
-  100: trade put to Jeremy, 6da4a07b#q2), build p50 19 ms (main 10); jumps sharp within 424 ms; regenerate 0.22 s.
-- Trade put to Jeremy (6da4a07b#q1): ground below ~10 km is smoother than main's (main's texture was partly steps).
-- Next: Jeremy plays playtest-12; on his OK full verify and merge; then rung 2 (water makes sense).
-- Open, carried: verify budget suite and dusk shimmer fail on main as before.
+Updated 2026-12-19, session 9: report 6da4a07b (docs/reports/2026-12-19-2131-no-grid.html), playtest-12.
+- M2.5 rung 1: "No grid. No straight line, square or block edge shows in the relief at any zoom or altitude."
+  Branch `claude/no-grid`, generator 18, decision 0032. Waiting for Jeremy's eye (6da4a07b#q3).
+- Grid probe: seam by block size 1.00-1.04 at every level (real 0.99-1.00, main 1.5-1.9); worst places looked at.
+- Descent 4K: 60 fps, longest frame 17 ms, worst tile 0.19 px. Map tile p95 61 ms, max 108 ms (line 100: 6da4a07b#q2).
+- Ground below ~10 km smoother than main's (6da4a07b#q1).
+- Next: Jeremy plays playtest-12; on his OK verify and merge; then rung 2 (water makes sense).
 
 ## Before the replan (history)
 
