@@ -4,14 +4,14 @@ Updated 2026-12-19.
 
 ## Now
 
-Updated 2026-12-19, session 6. M2 (descent), branch `claude/descent`. Playable: `playtest-10`.
-- Jeremy played `playtest-9`: no hitches, no pop-in, "a pretty real feeling". Two faults, both fixed:
-  a crash (GPU hang: with every tile slot full, a 4K window low over the ground, one slot was refilled in its
-  own frame and its structure built twice; 5b3aa0a, test `a_full_pool_never_reuses_a_slot_in_flight`) and a
-  black arc on the night side (NaN from the history clamp; 3224cab, `nan` probe, descents fail on any NaN).
-- Descents at his window size, 3840x2060: no hang, no NaN, worst tile 0.24 px; coast and plain 60 fps, hills
-  56 fps (GPU p99 20.9 ms). The 60 fps line is not met at full size over hills.
-- Next: Jeremy plays `playtest-10`; then the frame budget at 3840x2060, then the merge (verify).
+Updated 2026-12-19, session 7. M2 (descent), branch `claude/descent`. Playable: `playtest-11`.
+- Jeremy played `playtest-10`: fine, no notes. This session: the frame line at his window size (decision 0030).
+- Descents at 3840x2060, headless (hills 16 N 172 E, coast 20 N 30 E, plain 0 N 60 W): 60 fps, no frame over
+  50 ms (longest 17.1 ms), GPU p99 15.4 / 16.1 / 15.2 ms; worst tile 0.33 / 0.27 / 0.36 px; no NaN. Was 50.7 fps.
+- How: one bounce ray in the planet view (shimmer flying at 20 m 0.0045 to 0.0065, line 0.02), the publish
+  filter from shared memory, and tile meshes chosen by distance (low over hills at 4K the pixel line had failed:
+  20 samples up to 4.3 px; now 0.45 px worst). Little margin: GPU p99 within 0.6 ms of the frame at the coast.
+- Next: Jeremy plays `playtest-11` at full size; with his OK, verify and the merge of `claude/descent` to main.
 
 ## Before the replan (history)
 
