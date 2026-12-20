@@ -61,6 +61,11 @@ const T_CONT: u64 = 3;
 const T_POLE: u64 = 4;
 const T_ELEV: u64 = 5;
 const T_RAIN: u64 = 6;
+const T_FLAT: u64 = 7;
+const T_ROUTE: u64 = 8;
+/// Below sea level and connected to at least this many level-0 cells (about 1 million km²) is
+/// ocean; smaller bodies are land (`Global::ocean`).
+const MIN_OCEAN_CELLS: usize = 200;
 
 /// Mean annual temperature at sea level for a direction (°C): warm tropics, cold poles.
 pub fn sea_level_temperature(d: [f64; 3]) -> f64 {
@@ -255,7 +260,11 @@ impl Global {
             .collect();
 
         // --- Drainage: priority flood from the ocean, then flow to the lowest neighbour ---
-        let (mut flow_to, mut order) = Self::drain(&elevation, &nbr);
+        // The ocean is the open water: below sea level and part of a large connected body. A
+        // smaller hollow below sea level inland is land that fills to its spill like any other
+        // (M2.5 rung 1: inland cells taken as sea showed as speckled water along valley floors).
+        let ocean = Self::ocean(&elevation, &nbr);
+        let (mut flow_to, mut order) = Self::drain(seed, &elevation, &ocean, &nbr);
         // --- Broad erosion: stream power on the drainage network, then re-drain ---
         let mut discharge = Self::accumulate(&flow_to, &order, &precipitation, cell_area);
         let cell_len = (cell_area).sqrt();
@@ -272,7 +281,7 @@ impl Global {
                 let cut = 2.0e-3 * (discharge[c] / 1e6).sqrt() * slope * cell_len;
                 elevation[c] = (elevation[c] - cut).max(down + 0.5);
             }
-            (flow_to, order) = Self::drain(&elevation, &nbr);
+            (flow_to, order) = Self::drain(seed, &elevation, &ocean, &nbr);
             discharge = Self::accumulate(&flow_to, &order, &precipitation, cell_area);
         }
         // Water runs downhill: every land cell stands above the one it drains to (the priority
@@ -281,8 +290,8 @@ impl Global {
         for &c in &order {
             let c = c as usize;
             let t = flow_to[c];
-            if t != u32::MAX && elevation[c] >= 0.0 && elevation[t as usize] >= 0.0 {
-                elevation[c] = elevation[c].max(elevation[t as usize] + 0.5);
+            if t != u32::MAX && !ocean[c] {
+                elevation[c] = elevation[c].max(elevation[t as usize].max(0.0) + 0.5);
             }
         }
         let is_river =
@@ -352,10 +361,54 @@ impl Global {
         }
     }
 
-    /// Priority flood (Barnes et al. 2014) from every ocean cell. Returns each land cell's
-    /// downstream neighbour and the order cells were reached (outlets first). Ties break on index,
-    /// so the result is deterministic.
-    fn drain(elev: &[f64], nbr: &[[u32; 4]]) -> (Vec<u32>, Vec<u32>) {
+    /// Cells of the ocean: below sea level and in a connected body of at least MIN_OCEAN_CELLS.
+    fn ocean(elev: &[f64], nbr: &[[u32; 4]]) -> Vec<bool> {
+        let n = elev.len();
+        let mut ocean = vec![false; n];
+        let mut seen = vec![false; n];
+        let mut stack = Vec::new();
+        for s in 0..n {
+            if seen[s] || elev[s] >= 0.0 {
+                continue;
+            }
+            let mut body = vec![s];
+            seen[s] = true;
+            stack.push(s);
+            while let Some(c) = stack.pop() {
+                for &k in &nbr[c] {
+                    let k = k as usize;
+                    if !seen[k] && elev[k] < 0.0 {
+                        seen[k] = true;
+                        body.push(k);
+                        stack.push(k);
+                    }
+                }
+            }
+            if body.len() >= MIN_OCEAN_CELLS {
+                for c in body {
+                    ocean[c] = true;
+                }
+            }
+        }
+        if !ocean.iter().any(|&o| o) {
+            // No ocean: drain to the lowest cell.
+            let c = (0..n).min_by(|&a, &b| elev[a].total_cmp(&elev[b]).then(a.cmp(&b))).unwrap();
+            ocean[c] = true;
+        }
+        ocean
+    }
+
+    /// Priority flood (Barnes et al. 2014) from every ocean cell, then each land cell's
+    /// downstream neighbour, and the order cells were reached (outlets first).
+    ///
+    /// The downstream neighbour is drawn among the neighbours lower on the filled surface with
+    /// odds in proportion to the drop to each (M2.5 rung 1). Steepest descent over four
+    /// neighbours snaps every path to a lattice axis, so valleys ran in straight lines with right
+    /// angles; drawn by the drop, a path's mean step points down the true slope. Across a filled
+    /// hollow each step up is a little random, so paths through it wander instead of running
+    /// straight out from the spill. Draws are hashes of the seed and the cell, so the result is
+    /// deterministic (I1).
+    fn drain(seed: u64, elev: &[f64], ocean: &[bool], nbr: &[[u32; 4]]) -> (Vec<u32>, Vec<u32>) {
         use std::cmp::Reverse;
         use std::collections::BinaryHeap;
         #[derive(PartialEq, Eq, PartialOrd, Ord)]
@@ -372,16 +425,10 @@ impl Global {
         let mut order = Vec::with_capacity(n);
         let mut heap = BinaryHeap::new();
         for c in 0..n {
-            if elev[c] < 0.0 {
+            if ocean[c] {
                 done[c] = true;
                 heap.push(Reverse(Key(key(elev[c]), c as u32)));
             }
-        }
-        if heap.is_empty() {
-            // No ocean: drain to the lowest cell.
-            let c = (0..n).min_by(|&a, &b| elev[a].total_cmp(&elev[b]).then(a.cmp(&b))).unwrap();
-            done[c] = true;
-            heap.push(Reverse(Key(key(elev[c]), c as u32)));
         }
         while let Some(Reverse(Key(_, c))) = heap.pop() {
             order.push(c);
@@ -392,9 +439,26 @@ impl Global {
                 }
                 done[k] = true;
                 // Raise pits just above their spill point so water can leave.
-                filled[k] = filled[k].max(filled[c as usize] + 1e-3);
-                flow[k] = c;
+                let up = 1e-3 * (0.5 + det::unit(det::hash(seed, T_FLAT, k as i64, 0, 0, 0)));
+                filled[k] = filled[k].max(filled[c as usize] + up);
                 heap.push(Reverse(Key(key(filled[k]), k as u32)));
+            }
+        }
+        for c in 0..n {
+            if ocean[c] {
+                continue;
+            }
+            let lower: Vec<(u32, f64)> =
+                nbr[c].iter().map(|&k| (k, filled[c] - filled[k as usize])).filter(|&(_, d)| d > 0.0).collect();
+            let total: f64 = lower.iter().map(|x| x.1).sum();
+            let mut r = det::unit(det::hash(seed, T_ROUTE, c as i64, 0, 0, 0)) * total;
+            flow[c] = lower[lower.len() - 1].0;
+            for &(k, d) in &lower {
+                if r < d {
+                    flow[c] = k;
+                    break;
+                }
+                r -= d;
             }
         }
         (flow, order)

@@ -3,6 +3,8 @@
 //!
 //! relief dem              measure .dem-cache (scripts/dem_fetch.py), write docs/references/dem-stats.json
 //! relief gen [seed]       measure generated windows of each kind and print them beside the references
+//! relief grid [seed [levels]]  M2.5 rung 1 probe: lattice seams and axis bias by level over land places;
+//!                         fails where any level shows a grid (GRID_WORST=n prints the n worst places)
 //! relief img SEED CELL LEVEL OUT.pgm   a 1024 px hillshade around a level-0 cell
 //! relief hollows SEED CELL OUT.ppm | relief hollows real NAME OUT.ppm   hillshade, hollows in orange
 //! relief chan [seed]      Hack's exponent of the carried drainage network (decision 0025)
@@ -1098,7 +1100,108 @@ fn main() {
         Some("hollows") => hollows_cmd(&args),
         Some("erode") => erode_cmd(&args),
         Some("valley") => valley_cmd(&args),
+        Some("grid") => grid_cmd(&args),
         Some("gen") => generated(args.get(2).and_then(|s| s.parse().ok()).unwrap_or(1)),
         _ => eprintln!("usage: relief dem | relief gen [seed]"),
     }
+}
+
+/// Land places for the grid probe: the kinds `places` picks, then land cells spread by hash.
+fn grid_places(g: &Global, extra: usize) -> Vec<usize> {
+    let mut out: Vec<usize> = places(g).into_iter().map(|p| p.1).collect();
+    let land: Vec<usize> = (0..g.n).filter(|&c| g.elevation[c] > 0.0).collect();
+    let mut k = 0i64;
+    while out.len() < 12 + extra && k < 10_000 {
+        let c = land[(linger_planet::det::hash(g.seed, 0x6121, k, 0, 0, 0) % land.len() as u64) as usize];
+        if out.iter().all(|&o| linger_planet::det::dot(g.dir[o], g.dir[c]) < 0.99) {
+            out.push(c);
+        }
+        k += 1;
+    }
+    out
+}
+
+fn lat_lon(d: [f64; 3]) -> (f64, f64) {
+    (d[1].clamp(-1.0, 1.0).asin().to_degrees(), (-d[2]).atan2(d[0]).to_degrees())
+}
+
+/// M2.5 rung 1, "No grid. No straight line, square or block edge shows in the relief at any zoom
+/// or altitude", as numbers: at each level, windows around land places measured for lattice
+/// seams (steps across power-of-two block lines against other lines) and axis bias (steep ground
+/// facing along a lattice axis), both about 1 on real ground (docs/references/dem-stats.json:
+/// seam 1.00 to 1.03, axis 0.95 to 1.09). A level fails when its worst place passes SEAM_MAX or
+/// AXIS_MAX.
+fn grid_cmd(args: &[String]) {
+    const SEAM_MAX: f64 = 1.10;
+    const AXIS_MAX: f64 = 1.25;
+    let seed: u64 = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(7);
+    let levels: Vec<u8> = args
+        .get(3)
+        .map(|s| s.split(',').map(|x| x.parse().unwrap()).collect())
+        .unwrap_or_else(|| vec![0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 16, 18]);
+    let worst_n: usize = std::env::var("GRID_WORST").ok().and_then(|s| s.parse().ok()).unwrap_or(0);
+    let g = Global::generate(seed);
+    let pl = grid_places(&g, 4);
+    println!("seed {seed}: {} land places; pass when seam < {SEAM_MAX} and axis < {AXIS_MAX} at every level", pl.len());
+    println!(
+        "{:>5} {:>8} {:>6} {:>6} {:>6} {:>6}  worst place",
+        "level", "cell_m", "seam50", "seamX", "axis50", "axisX"
+    );
+    let mut fails = Vec::new();
+    for &level in &levels {
+        let side: usize = match level {
+            0 => 64,
+            1 => 128,
+            _ => 192,
+        };
+        let t = std::time::Instant::now();
+        let mut rows: Vec<(f64, f64, usize)> = Vec::new();
+        for &c in &pl {
+            let cell = cube::cell_at(0, c);
+            let s = 1i64 << level;
+            let (ci, cj) = (cell.i as i64 * s + s / 2, cell.j as i64 * s + s / 2);
+            // Aligned to 64 cells, so the seam lines are the lattice's block lines.
+            let (i0, j0) = ((ci - side as i64 / 2) & !63, (cj - side as i64 / 2) & !63);
+            let win = cascade::window(&g, cell.face, level, i0, j0, side, side);
+            let d = |i: i64, j: i64| cube::Cell { face: cell.face, level, i: i as u32, j: j as u32 }.dir();
+            let ang = |a: [f64; 3], b: [f64; 3]| linger_planet::det::dot(a, b).clamp(-1.0, 1.0).acos();
+            let dx = ang(d(ci, cj), d(ci + 1, cj)) * g.radius_m;
+            let dy = ang(d(ci, cj), d(ci, cj + 1)) * g.radius_m;
+            // Sea floor is not relief the player reads; measure land only, sea set to 0.
+            let h: Vec<f64> = win.elev.iter().map(|&e| e.max(0.0)).collect();
+            let st = relief::grid_measure(&h, side, side, dx, dy);
+            rows.push((st.0, st.1, c));
+        }
+        let med = |k: usize| {
+            let mut v: Vec<f64> = rows.iter().map(|r| if k == 0 { r.0 } else { r.1 }).collect();
+            v.sort_by(f64::total_cmp);
+            v[v.len() / 2]
+        };
+        let sx = rows.iter().map(|r| r.0).fold(0.0, f64::max);
+        let ax = rows.iter().map(|r| r.1).fold(0.0, f64::max);
+        let worst = rows
+            .iter()
+            .max_by(|a, b| (a.0 / SEAM_MAX).max(a.1 / AXIS_MAX).total_cmp(&(b.0 / SEAM_MAX).max(b.1 / AXIS_MAX)))
+            .unwrap();
+        let (la, lo) = lat_lon(g.dir[worst.2]);
+        let cell_m = g.radius_m * (std::f64::consts::FRAC_PI_2 / cube::cells_per_edge(level) as f64);
+        println!(
+            "{level:>5} {cell_m:>8.0} {:>6.2} {sx:>6.2} {:>6.2} {ax:>6.2}  {la:.2},{lo:.2}  ({:.1} s)",
+            med(0),
+            med(1),
+            t.elapsed().as_secs_f64()
+        );
+        if worst_n > 0 {
+            let mut r = rows.clone();
+            r.sort_by(|a, b| (b.0 / SEAM_MAX).max(b.1 / AXIS_MAX).total_cmp(&(a.0 / SEAM_MAX).max(a.1 / AXIS_MAX)));
+            for x in r.iter().take(worst_n) {
+                let (la, lo) = lat_lon(g.dir[x.2]);
+                println!("        seam {:.2} axis {:.2} at {la:.2},{lo:.2}", x.0, x.1);
+            }
+        }
+        if sx >= SEAM_MAX || ax >= AXIS_MAX {
+            fails.push(level);
+        }
+    }
+    println!("{}", if fails.is_empty() { "PASS".to_string() } else { format!("FAIL at levels {fails:?}") });
 }

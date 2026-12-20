@@ -76,6 +76,39 @@ pub fn value3(seed: u64, tag: u64, p: [f64; 3]) -> f64 {
     lerp(lerp(x00, x10, t[1]), lerp(x01, x11, t[1]), t[2])
 }
 
+/// Gradient (Perlin) noise in 3D on the integer lattice, the twelve cube-edge gradients chosen by
+/// hash; about [-1, 1], standard deviation about 0.27. Band-limited: almost all its energy lies at
+/// wavelengths of one to four lattice steps, unlike value noise's blocky low end.
+pub fn grad3(seed: u64, tag: u64, p: [f64; 3]) -> f64 {
+    const G: [[f64; 3]; 12] = [
+        [1.0, 1.0, 0.0],
+        [-1.0, 1.0, 0.0],
+        [1.0, -1.0, 0.0],
+        [-1.0, -1.0, 0.0],
+        [1.0, 0.0, 1.0],
+        [-1.0, 0.0, 1.0],
+        [1.0, 0.0, -1.0],
+        [-1.0, 0.0, -1.0],
+        [0.0, 1.0, 1.0],
+        [0.0, -1.0, 1.0],
+        [0.0, 1.0, -1.0],
+        [0.0, -1.0, -1.0],
+    ];
+    let f = [p[0].floor(), p[1].floor(), p[2].floor()];
+    let i = [f[0] as i64, f[1] as i64, f[2] as i64];
+    let r = [p[0] - f[0], p[1] - f[1], p[2] - f[2]];
+    let t = [smooth(r[0]), smooth(r[1]), smooth(r[2])];
+    let v = |dx: i64, dy: i64, dz: i64| {
+        let g = G[(hash(seed, tag, i[0] + dx, i[1] + dy, i[2] + dz, 0) % 12) as usize];
+        g[0] * (r[0] - dx as f64) + g[1] * (r[1] - dy as f64) + g[2] * (r[2] - dz as f64)
+    };
+    let x00 = lerp(v(0, 0, 0), v(1, 0, 0), t[0]);
+    let x10 = lerp(v(0, 1, 0), v(1, 1, 0), t[0]);
+    let x01 = lerp(v(0, 0, 1), v(1, 0, 1), t[0]);
+    let x11 = lerp(v(0, 1, 1), v(1, 1, 1), t[0]);
+    lerp(lerp(x00, x10, t[1]), lerp(x01, x11, t[1]), t[2])
+}
+
 /// Fractal sum of value noise: `octaves` octaves from frequency `freq`, gain 0.5, lacunarity 2.
 pub fn fbm3(seed: u64, tag: u64, p: [f64; 3], freq: f64, octaves: u32) -> f64 {
     let (mut sum, mut amp, mut f, mut norm) = (0.0, 1.0, freq, 0.0);
@@ -161,6 +194,19 @@ impl Hasher {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn grad3_has_its_stated_spread() {
+        let (mut s, mut s2, n) = (0.0, 0.0, 1_000_000);
+        for k in 0..n {
+            let h = |c| unit(hash(9, 1, k, c, 0, 0)) * 1000.0;
+            let v = grad3(3, 7, [h(0), h(1), h(2)]);
+            s += v;
+            s2 += v * v;
+        }
+        let sd = (s2 / n as f64 - (s / n as f64).powi(2)).sqrt();
+        assert!((sd - 0.27).abs() < 0.01, "grad3 standard deviation {sd}");
+    }
 
     #[test]
     fn gauss_has_unit_variance() {
