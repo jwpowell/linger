@@ -196,6 +196,8 @@ vec3 aerial(vec3 d, float t, out vec3 thr) {
     vec3 o = vec3(0.0, cam_r(), 0.0);
     vec3 es = F.sun_dir.w > 0.0 ? sun_toa() : vec3(0);
     vec3 em = F.moon_dir.w > 0.0 ? moon_toa() : vec3(0);
+    // As in sky_march: moonlight under a ten-thousandth of the sun's is not scattered at all.
+    bool moon = max3(em) > 1e-4 * max3(es);
     int N = len < 0.05 ? 1 : (planet_view() ? 12 : 8);
     thr = vec3(1.0);
     vec3 L = vec3(0);
@@ -219,7 +221,8 @@ vec3 aerial(vec3 d, float t, out vec3 thr) {
         t0 = t1;
         float rs = length(p);
         Medium m = medium(rs);
-        vec3 S = scatter_light(p, rs, m, d, F.sun_dir.xyz, es) + scatter_light(p, rs, m, d, F.moon_dir.xyz, em);
+        vec3 S = scatter_light(p, rs, m, d, F.sun_dir.xyz, es);
+        if (moon) S += scatter_light(p, rs, m, d, F.moon_dir.xyz, em);
         vec3 st = exp(-m.ext * dt);
         L += thr * (S - S * st) / max(m.ext, vec3(1e-9));
         thr *= st;

@@ -16,6 +16,26 @@ vec4 load_geo(uint k, ivec2 q) { return k == 0u ? imageLoad(img_geo[0], q) : ima
 void store_accum(uint k, ivec2 q, vec4 v) { if (k == 0u) imageStore(img_accum[0], q, v); else imageStore(img_accum[1], q, v); }
 void store_geo(uint k, ivec2 q, vec4 v) { if (k == 0u) imageStore(img_geo[0], q, v); else imageStore(img_geo[1], q, v); }
 
+// The publish pass's neighbourhood, read once per 8x8 group: 12x12 pixels, each with its
+// albedo-divided light and mean view distance (negative where it holds no surface), and its normal.
+// Reading it per pixel took 75 image loads a pixel, a third of this pass at 3840x2060 (M2).
+const int TILE = 12;
+shared vec4 s_light[TILE * TILE];
+shared vec3 s_nrm[TILE * TILE];
+
+void load_tile(uint k) {
+    ivec2 base = ivec2(gl_WorkGroupID.xy) * 8 - 2;
+    for (uint i = gl_LocalInvocationIndex; i < uint(TILE * TILE); i += 64u) {
+        ivec2 q = clamp(base + ivec2(int(i) % TILE, int(i) / TILE), ivec2(0), ivec2(F.res.xy) - 1);
+        vec4 cq = load_accum(k, q);
+        vec4 gq = load_geo(k, q);
+        bool none = gq.y > 1e8 || gq.w <= 0.0;
+        s_light[i] = vec4(none ? vec3(0) : cq.rgb / gq.w, none ? -1.0 : 0.5 * (gq.x + gq.y));
+        s_nrm[i] = imageLoad(img_normal, q).xyz;
+    }
+    barrier();
+}
+
 // The accumulated radiance with its leftover sampling noise filtered out. Radiance is divided by
 // albedo, so what is smoothed is the light, not the ground's texture; neighbours count only when
 // they are the same surface (distance and normal) and their light differs by no more than the
@@ -26,7 +46,8 @@ vec3 publish(uint k, ivec2 px) {
     if (g.y > 1e8 || g.w <= 0.0 || c.a < 1.5) return c.rgb;
     float y = dot(c.rgb, LUMA);
     float dc = 0.5 * (g.x + g.y);
-    vec3 n = imageLoad(img_normal, px).xyz;
+    ivec2 lp = ivec2(gl_LocalInvocationID.xy) + 2;
+    vec3 n = s_nrm[lp.y * TILE + lp.x];
     // Standard deviation of this pixel's mean, in albedo-divided units.
     float sd = sqrt(max(g.z - y * y, 0.0) / c.a) / g.w;
     vec3 dp = c.rgb / g.w;
@@ -36,15 +57,14 @@ vec3 publish(uint k, ivec2 px) {
     const float K[3] = float[3](0.375, 0.25, 0.0625);
     for (int j = -2; j <= 2; j++)
         for (int i = -2; i <= 2; i++) {
-            ivec2 q = clamp(px + ivec2(i, j), ivec2(0), ivec2(F.res.xy) - 1);
-            vec4 cq = load_accum(k, q);
-            vec4 gq = load_geo(k, q);
-            if (gq.y > 1e8 || gq.w <= 0.0) continue;
-            float dq = 0.5 * (gq.x + gq.y);
+            int si = (lp.y + j) * TILE + lp.x + i;
+            vec4 lq = s_light[si];
+            float dq = lq.w;
+            if (dq < 0.0) continue;
             if (abs(dq - dc) > 0.01 * dc + 0.005) continue;
-            float nw = dot(imageLoad(img_normal, q).xyz, n);
+            float nw = dot(s_nrm[si], n);
             if (nw < 0.9) continue;
-            vec3 dd = cq.rgb / gq.w;
+            vec3 dd = lq.rgb;
             float lw = exp(-abs(dot(dd, LUMA) - yp) / (3.0 * sd + 1e-3 * yp + 1e-30));
             float w = K[abs(i)] * K[abs(j)] * lw;
             sum += dd * w;
@@ -55,11 +75,13 @@ vec3 publish(uint k, ivec2 px) {
 
 void main() {
     ivec2 px = ivec2(gl_GlobalInvocationID.xy);
-    if (px.x >= int(F.res.x) || px.y >= int(F.res.y)) return;
     uint cur = F.ints.x & 1u, old = cur ^ 1u;
     if (pc.a.x == 1u) {
         // Second dispatch: publish the result. (Writing it in the first would race with the
-        // neighbourhood reads of img_radiance.)
+        // neighbourhood reads of img_radiance.) The whole group loads the tile before any
+        // pixel outside the frame leaves.
+        load_tile(cur);
+        if (px.x >= int(F.res.x) || px.y >= int(F.res.y)) return;
         vec3 L = publish(cur, px);
         // Falling rain, over the filtered frame (W5): it changes every frame.
         vec4 rain = rain_streaks(camera_ray(vec2(px) + 0.5), imageLoad(img_depth, px).r);
@@ -67,6 +89,7 @@ void main() {
         imageStore(img_radiance, px, vec4(L, 1.0));
         return;
     }
+    if (px.x >= int(F.res.x) || px.y >= int(F.res.y)) return;
     vec3 L = imageLoad(img_radiance, px).rgb;
     float depth = imageLoad(img_depth, px).r;
     bool sky = depth > 1e8;
