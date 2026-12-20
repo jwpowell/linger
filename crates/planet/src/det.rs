@@ -156,6 +156,31 @@ pub fn random_dir(seed: u64, tag: u64, i: i64) -> [f64; 3] {
     }
 }
 
+/// Fractal gradient noise on the sphere, for fields over directions: `octaves` octaves of
+/// `grad3` from frequency `freq` (cycles per unit of direction), gain 0.5, lacunarity 2, each
+/// octave's lattice turned by its own rotation so none lines up with the axes or another octave.
+/// Scaled to the spread of `fbm3` with the same octaves (standard deviation about 0.3).
+/// Value noise's lattice is axis-aligned, and at planet scale its cells read as straight valleys
+/// and rectangles in the relief (M2.5 rung 1).
+pub fn fbm_sphere(seed: u64, tag: u64, d: [f64; 3], freq: f64, octaves: u32) -> f64 {
+    let (mut sum, mut amp, mut f, mut nrm) = (0.0, 1.0, freq, 0.0);
+    for o in 0..octaves {
+        let t = tag.wrapping_add(o as u64 * 7919);
+        let a = random_dir(seed, t, 0);
+        let b = norm(cross(a, random_dir(seed, t, 1)));
+        let c = cross(a, b);
+        let p = [dot(d, a) * f, dot(d, b) * f, dot(d, c) * f];
+        sum += amp * grad3(seed, t, p);
+        nrm += amp;
+        amp *= 0.5;
+        f *= 2.0;
+    }
+    sum / nrm * FBM_SPHERE_GAIN
+}
+
+/// `fbm_sphere`'s gain: fbm3's spread over grad3's (tests below).
+const FBM_SPHERE_GAIN: f64 = 1.5;
+
 /// Bit-exact hasher for verification (same algorithm as the engine's StableHasher).
 #[derive(Clone)]
 pub struct Hasher(u64);
@@ -194,6 +219,20 @@ impl Hasher {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fbm_sphere_has_the_spread_of_fbm3() {
+        for oct in [4u32, 6] {
+            let (mut a, mut b, n) = (0.0, 0.0, 100_000);
+            for i in 0..n {
+                let d = random_dir(5, 77, i);
+                a += fbm3(9, 3, d, 3.0, oct).powi(2);
+                b += fbm_sphere(9, 3, d, 3.0, oct).powi(2);
+            }
+            let r = (b / a).sqrt();
+            assert!((0.95..1.05).contains(&r), "{oct} octaves: fbm_sphere / fbm3 spread {r}");
+        }
+    }
 
     #[test]
     fn grad3_has_its_stated_spread() {

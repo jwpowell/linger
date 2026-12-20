@@ -1100,6 +1100,7 @@ fn main() {
         Some("hollows") => hollows_cmd(&args),
         Some("erode") => erode_cmd(&args),
         Some("valley") => valley_cmd(&args),
+        Some("grid") if args.get(2).is_some_and(|a| a == "real") => grid_real(),
         Some("grid") => grid_cmd(&args),
         Some("gen") => generated(args.get(2).and_then(|s| s.parse().ok()).unwrap_or(1)),
         _ => eprintln!("usage: relief dem | relief gen [seed]"),
@@ -1128,12 +1129,23 @@ fn lat_lon(d: [f64; 3]) -> (f64, f64) {
 /// M2.5 rung 1, "No grid. No straight line, square or block edge shows in the relief at any zoom
 /// or altitude", as numbers: at each level, windows around land places measured for lattice
 /// seams (steps across power-of-two block lines against other lines) and axis bias (steep ground
-/// facing along a lattice axis), both about 1 on real ground (docs/references/dem-stats.json:
-/// seam 1.00 to 1.03, axis 0.95 to 1.09). A level fails when its worst place passes SEAM_MAX or
-/// AXIS_MAX.
+/// facing along a lattice axis). The lines are real ground's own readings at this window size
+/// (`relief grid real`, 2,320 windows of ten regions, 2026-12-19): with no lattice, a window's
+/// seam reads 1.014 at the median, 1.064 at p90, 1.136 at p99; its axis 1.029, 1.141, 1.489;
+/// and the seam at each block size, averaged over windows, 0.99 to 1.00. A level fails when
+///
+/// Seams are read only at block sizes that are block edges at the level (2 to 2^level cells).
+///
+/// - the seam at any block size, averaged over the places, passes SEAM_MEAN (a seam that is
+///   there everywhere, however faint: real 1.00, the cascade before decision 0031 1.5 to 1.9);
+/// - the median place passes real ground's p90 (SEAM_MED, AXIS_MED);
+/// - the worst place passes real ground's p99 (SEAM_MAX, AXIS_MAX).
 fn grid_cmd(args: &[String]) {
-    const SEAM_MAX: f64 = 1.10;
-    const AXIS_MAX: f64 = 1.25;
+    const SEAM_MEAN: f64 = 1.05;
+    const SEAM_MED: f64 = 1.064;
+    const SEAM_MAX: f64 = 1.136;
+    const AXIS_MED: f64 = 1.141;
+    const AXIS_MAX: f64 = 1.489;
     let seed: u64 = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(7);
     let levels: Vec<u8> = args
         .get(3)
@@ -1142,10 +1154,14 @@ fn grid_cmd(args: &[String]) {
     let worst_n: usize = std::env::var("GRID_WORST").ok().and_then(|s| s.parse().ok()).unwrap_or(0);
     let g = Global::generate(seed);
     let pl = grid_places(&g, 4);
-    println!("seed {seed}: {} land places; pass when seam < {SEAM_MAX} and axis < {AXIS_MAX} at every level", pl.len());
     println!(
-        "{:>5} {:>8} {:>6} {:>6} {:>6} {:>6}  worst place",
-        "level", "cell_m", "seam50", "seamX", "axis50", "axisX"
+        "seed {seed}: {} land places; pass when every block size's mean seam < {SEAM_MEAN}, the median place's \
+         seam < {SEAM_MED} and axis < {AXIS_MED}, the worst place's seam < {SEAM_MAX} and axis < {AXIS_MAX}",
+        pl.len()
+    );
+    println!(
+        "{:>5} {:>8} {:>6} {:>6} {:>6} {:>6} {:>6}  {:30} worst place",
+        "level", "cell_m", "seam50", "seamX", "axis50", "axisX", "meanX", "mean seam by block size 2, 4, .."
     );
     let mut fails = Vec::new();
     for &level in &levels {
@@ -1156,6 +1172,7 @@ fn grid_cmd(args: &[String]) {
         };
         let t = std::time::Instant::now();
         let mut rows: Vec<(f64, f64, usize)> = Vec::new();
+        let mut per: Vec<Vec<f64>> = Vec::new();
         for &c in &pl {
             let cell = cube::cell_at(0, c);
             let s = 1i64 << level;
@@ -1170,8 +1187,22 @@ fn grid_cmd(args: &[String]) {
             // Sea floor is not relief the player reads; measure land only, sea set to 0.
             let h: Vec<f64> = win.elev.iter().map(|&e| e.max(0.0)).collect();
             let st = relief::grid_measure(&h, side, side, dx, dy);
-            rows.push((st.0, st.1, c));
+            // Only block sizes up to 2^level cells are block edges at this level (a level-0
+            // cell's edge is a line every 2^level cells); wider ones read noise.
+            let real: Vec<f64> = st.2.iter().copied().take(level as usize).collect();
+            let seam = real.iter().copied().filter(|r| r.is_finite()).fold(1.0, f64::max);
+            rows.push((seam, st.1, c));
+            for (k, &r) in real.iter().enumerate() {
+                if per.len() <= k {
+                    per.push(Vec::new());
+                }
+                if r.is_finite() {
+                    per[k].push(r);
+                }
+            }
         }
+        let means: Vec<f64> = per.iter().map(|v| v.iter().sum::<f64>() / v.len().max(1) as f64).collect();
+        let mean_x = means.iter().copied().fold(0.0, f64::max);
         let med = |k: usize| {
             let mut v: Vec<f64> = rows.iter().map(|r| if k == 0 { r.0 } else { r.1 }).collect();
             v.sort_by(f64::total_cmp);
@@ -1179,29 +1210,101 @@ fn grid_cmd(args: &[String]) {
         };
         let sx = rows.iter().map(|r| r.0).fold(0.0, f64::max);
         let ax = rows.iter().map(|r| r.1).fold(0.0, f64::max);
-        let worst = rows
-            .iter()
-            .max_by(|a, b| (a.0 / SEAM_MAX).max(a.1 / AXIS_MAX).total_cmp(&(b.0 / SEAM_MAX).max(b.1 / AXIS_MAX)))
-            .unwrap();
+        let score = |r: &(f64, f64, usize)| (r.0 / SEAM_MAX).max(r.1 / AXIS_MAX);
+        let worst = rows.iter().max_by(|a, b| score(a).total_cmp(&score(b))).unwrap();
         let (la, lo) = lat_lon(g.dir[worst.2]);
         let cell_m = g.radius_m * (std::f64::consts::FRAC_PI_2 / cube::cells_per_edge(level) as f64);
+        let means_s: Vec<String> = means.iter().map(|m| format!("{m:.3}")).collect();
         println!(
-            "{level:>5} {cell_m:>8.0} {:>6.2} {sx:>6.2} {:>6.2} {ax:>6.2}  {la:.2},{lo:.2}  ({:.1} s)",
+            "{level:>5} {cell_m:>8.0} {:>6.3} {sx:>6.3} {:>6.3} {ax:>6.3} {mean_x:>6.3}  {:30} {la:.2},{lo:.2}  ({:.1} s)",
             med(0),
             med(1),
+            means_s.join(" "),
             t.elapsed().as_secs_f64()
         );
         if worst_n > 0 {
             let mut r = rows.clone();
-            r.sort_by(|a, b| (b.0 / SEAM_MAX).max(b.1 / AXIS_MAX).total_cmp(&(a.0 / SEAM_MAX).max(a.1 / AXIS_MAX)));
+            r.sort_by(|a, b| score(b).total_cmp(&score(a)));
             for x in r.iter().take(worst_n) {
                 let (la, lo) = lat_lon(g.dir[x.2]);
-                println!("        seam {:.2} axis {:.2} at {la:.2},{lo:.2}", x.0, x.1);
+                println!("        seam {:.3} axis {:.3} at {la:.2},{lo:.2}", x.0, x.1);
             }
         }
-        if sx >= SEAM_MAX || ax >= AXIS_MAX {
+        if mean_x >= SEAM_MEAN || med(0) >= SEAM_MED || med(1) >= AXIS_MED || sx >= SEAM_MAX || ax >= AXIS_MAX {
             fails.push(level);
         }
     }
     println!("{}", if fails.is_empty() { "PASS".to_string() } else { format!("FAIL at levels {fails:?}") });
+}
+
+/// The grid probe's own noise: `grid_measure` on real elevation (.dem-cache, or DEM_DIR) cut into
+/// windows of the probe's size (192 cells) at every offset of a 64-cell step. Real ground has no
+/// lattice, so the spread of seam and axis here is what the probe reads on ground with no grid.
+fn grid_real() {
+    let dir = std::env::var("DEM_DIR").unwrap_or_else(|_| ".dem-cache".into());
+    let side = 192usize;
+    let (mut seams, mut axes) = (Vec::new(), Vec::new());
+    let mut names: Vec<_> = std::fs::read_dir(&dir)
+        .expect("DEM_DIR or .dem-cache")
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "json"))
+        .collect();
+    names.sort();
+    for p in names {
+        let meta: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
+        let size = meta["size"].as_u64().unwrap() as usize;
+        let sp = meta["spacing_m"].as_f64().unwrap();
+        let bytes = std::fs::read(p.with_extension("f32")).unwrap();
+        let h: Vec<f64> = bytes.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f64).collect();
+        let (mut ws, mut wa) = (Vec::new(), Vec::new());
+        let mut j0 = 0;
+        while j0 + side <= size {
+            let mut i0 = 0;
+            while i0 + side <= size {
+                let win: Vec<f64> = (0..side)
+                    .flat_map(|j| (0..side).map(move |i| (i, j)))
+                    .map(|(i, j)| h[(j0 + j) * size + i0 + i].max(0.0))
+                    .collect();
+                let (s, a, _) = relief::grid_measure(&win, side, side, sp, sp);
+                ws.push(s);
+                wa.push(a);
+                i0 += 64;
+            }
+            j0 += 64;
+        }
+        let q = |v: &mut Vec<f64>, f: f64| {
+            v.sort_by(f64::total_cmp);
+            v[((v.len() - 1) as f64 * f) as usize]
+        };
+        println!(
+            "{:24} {:4} windows  seam p50 {:.3} p90 {:.3} max {:.3}   axis p50 {:.3} p90 {:.3} max {:.3}",
+            p.file_stem().unwrap().to_string_lossy(),
+            ws.len(),
+            q(&mut ws, 0.5),
+            q(&mut ws, 0.9),
+            q(&mut ws, 1.0),
+            q(&mut wa, 0.5),
+            q(&mut wa, 0.9),
+            q(&mut wa, 1.0)
+        );
+        seams.extend(ws);
+        axes.extend(wa);
+    }
+    let q = |v: &mut Vec<f64>, f: f64| {
+        v.sort_by(f64::total_cmp);
+        v[((v.len() - 1) as f64 * f) as usize]
+    };
+    println!(
+        "all {} windows: seam p50 {:.3} p90 {:.3} p99 {:.3} max {:.3}; axis p50 {:.3} p90 {:.3} p99 {:.3} max {:.3}",
+        seams.len(),
+        q(&mut seams, 0.5),
+        q(&mut seams, 0.9),
+        q(&mut seams, 0.99),
+        q(&mut seams, 1.0),
+        q(&mut axes, 0.5),
+        q(&mut axes, 0.9),
+        q(&mut axes, 0.99),
+        q(&mut axes, 1.0)
+    );
 }

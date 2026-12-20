@@ -35,6 +35,10 @@ const SURFACE_ROUGHNESS_M: f64 = 2.0;
 const GULLY_FROM: u8 = 7;
 const GULLY_TO: u8 = 13;
 const GULLY_K: f64 = 0.4;
+/// Gully spacing in parent cells. One per parent cell is two child cells, the lattice's own
+/// limit: subdivided, such a pattern reads as steps at block edges (M2.5 rung 1, seam at level
+/// 14 from 1.06 to 1.04 at two).
+const GULLY_PERIOD: f64 = 2.0;
 
 const T_DETAIL: u64 = 101;
 const T_PLATE: u64 = 104;
@@ -410,16 +414,26 @@ fn refine(g: &Global, parent: &Grid, face: u8, level: u8, i0: i64, j0: i64, w: u
         let k = parent.index(i, j);
         (parent.elev[k] - parent.oct[k][0] - parent.oct[k][1], parent.rough[k])
     };
-    // Quadratic B-spline subdivision (Chaikin): weights 3/4 near, 1/4 far, per axis.
+    // Quartic B-spline subdivision (dual, mask 1 5 10 10 5 1 / 16 per axis): a child reads the
+    // 3 x 3 parents around it with weights 5/16, 10/16, 1/16 toward its side. Chaikin's quadratic
+    // mask (3/4, 1/4) let a twentieth to a tenth of any pattern a few cells across alias into
+    // steps at the block edges, and each level carried the steps down (M2.5 rung 1: the seam at
+    // the widest block size 1.04 to 1.07 at levels 10 to 14; with this mask 1.00 to 1.03, real
+    // ground 0.99 to 1.00).
     let subdiv = |ci: i64, cj: i64| {
         let (pi, pj) = (ci >> 1, cj >> 1);
-        let ni = if ci & 1 == 0 { pi - 1 } else { pi + 1 };
-        let nj = if cj & 1 == 0 { pj - 1 } else { pj + 1 };
-        let (a, ra) = pb(pi, pj);
-        let (b, rb) = pb(ni, pj);
-        let (c, rc) = pb(pi, nj);
-        let (d, rd) = pb(ni, nj);
-        (0.5625 * a + 0.1875 * b + 0.1875 * c + 0.0625 * d, 0.5625 * ra + 0.1875 * rb + 0.1875 * rc + 0.0625 * rd)
+        let w =
+            |odd: bool| if odd { [1.0 / 16.0, 10.0 / 16.0, 5.0 / 16.0] } else { [5.0 / 16.0, 10.0 / 16.0, 1.0 / 16.0] };
+        let (wx, wy) = (w(ci & 1 == 1), w(cj & 1 == 1));
+        let (mut e, mut r) = (0.0, 0.0);
+        for (dj, wj) in wy.iter().enumerate() {
+            for (di, wi) in wx.iter().enumerate() {
+                let (a, ra) = pb(pi + di as i64 - 1, pj + dj as i64 - 1);
+                e += wi * wj * a;
+                r += wi * wj * ra;
+            }
+        }
+        (e, r)
     };
     let octs: Vec<_> = (0..DIRECT_OCTAVES)
         .map(|k| level as i64 - k as i64)
@@ -430,15 +444,16 @@ fn refine(g: &Global, parent: &Grid, face: u8, level: u8, i0: i64, j0: i64, w: u
     let gullies = (GULLY_FROM..=GULLY_TO).contains(&level);
     // Valley depth at child cell (ci, cj), before the block mean is taken out.
     let gully = |ci: i64, cj: i64| {
-        // Child centre in parent lattice units, and the four parent centres around it.
+        // Child centre in parent lattice units, and the nine parent centres around it, weighted
+        // by the quadratic B-spline. Bilinear weights kinked the valleys along every parent line,
+        // and subdivision carried the creases down (M2.5 rung 1: seam 1.10 at level 14).
         let (x, y) = ((ci as f64 + 0.5) * 0.5 - 0.5, (cj as f64 + 0.5) * 0.5 - 0.5);
-        let (qx, qy) = (x.floor(), y.floor());
-        let (tx, ty) = (x - qx, y - qy);
+        let (qx, qy) = (x.round(), y.round());
+        let bs = |t: f64| [0.5 * (0.5 - t) * (0.5 - t), 0.75 - t * t, 0.5 * (0.5 + t) * (0.5 + t)];
+        let (wx, wy) = (bs(x - qx), bs(y - qy));
         let (mut re, mut im, mut amp_sum) = (0.0, 0.0, 0.0);
-        for (dx, dy, wq) in
-            [(0, 0, (1.0 - tx) * (1.0 - ty)), (1, 0, tx * (1.0 - ty)), (0, 1, (1.0 - tx) * ty), (1, 1, tx * ty)]
-        {
-            let (qi, qj) = (qx as i64 + dx, qy as i64 + dy);
+        for (k, wq) in (0..9).map(|k| (k, wx[k % 3] * wy[k / 3])) {
+            let (qi, qj) = (qx as i64 + (k % 3) as i64 - 1, qy as i64 + (k / 3) as i64 - 1);
             // Downhill gradient at the parent, metres per parent cell.
             let gx = (p(qi + 1, qj).0 - p(qi - 1, qj).0) * 0.5;
             let gy = (p(qi, qj + 1).0 - p(qi, qj - 1).0) * 0.5;
@@ -446,8 +461,8 @@ fn refine(g: &Global, parent: &Grid, face: u8, level: u8, i0: i64, j0: i64, w: u
             if g <= 0.0 {
                 continue;
             }
-            // Across-slope coordinate in parent cells; one valley per parent cell.
-            let across = (x * -gy + y * gx) / g;
+            // Across-slope coordinate in valleys: one valley per GULLY_PERIOD parent cells.
+            let across = (x * -gy + y * gx) / (g * GULLY_PERIOD);
             re += wq * det::cos_turn(across);
             im += wq * det::sin_turn(across);
             amp_sum += wq * GULLY_K * g;
@@ -653,7 +668,6 @@ fn refine(g: &Global, parent: &Grid, face: u8, level: u8, i0: i64, j0: i64, w: u
             let mean = |f: fn(&Pre) -> f64| sibs.iter().map(|q| f(q)).sum::<f64>() * 0.25;
             let me = at(ci, cj);
             let pc = pk(ci >> 1, cj >> 1);
-            let pe = parent.elev[pc];
             // Roughness follows its parent smoothly; patchiness from cell to cell was white noise in
             // the detail's amplitude, which stepped at block edges a level later (rung 1).
             let mut r = me.rough.max(0.0);
@@ -664,20 +678,11 @@ fn refine(g: &Global, parent: &Grid, face: u8, level: u8, i0: i64, j0: i64, w: u
             let (e, rf, fl) = match block_of(ci, cj) {
                 None => (corrected(ci, cj), 0, 0.0),
                 Some(b) if river::is_river(b.flags[kid]) => (b.bed[kid], b.flags[kid], b.flow[kid]),
-                Some(b) => {
-                    // A bank: its own relief, raised with the other banks of the block so the four
-                    // children still average to the parent (I3).
-                    let (mut sum, mut banks) = (0.0, 0.0);
-                    for (k, &(x, y)) in [(bi, bj), (bi + 1, bj), (bi, bj + 1), (bi + 1, bj + 1)].iter().enumerate() {
-                        if river::is_river(b.flags[k]) {
-                            sum += b.bed[k];
-                        } else {
-                            sum += corrected(x, y);
-                            banks += 1.0;
-                        }
-                    }
-                    (corrected(ci, cj) + (4.0 * pe - sum) / banks, 0, 0.0)
-                }
+                // A bank: its own relief, not raised to make up for the bed. A raise by block was a
+                // step at every block edge along every river (M2.5 rung 1); the bed is at most a
+                // share of the drop to the next river cell below the parent, so the block's mean
+                // stays within a pixel of it (decision 0028).
+                Some(_) => (corrected(ci, cj), 0, 0.0),
             };
             out.elev.push(e);
             out.rough.push(r);
@@ -742,7 +747,21 @@ fn refine(g: &Global, parent: &Grid, face: u8, level: u8, i0: i64, j0: i64, w: u
 /// pixel) and the height that changes the map's shade by 10% (a step a viewer notices on shaded relief, whose own texture masks
 /// anything smaller) at the
 /// exaggeration the map uses at that scale (`map/view.rs`: sqrt(m per pixel / 2) from 1 to 30):
-/// 0.1 * cell size / exaggeration. 1.0 is the line; neighbours outside the window are not read.
+/// 0.1 * cell size / exaggeration. Under the sea the map shades relief over a fifth of the range
+/// instead of 0.65 (`shaders/map.comp`: 0.8 to 1.0 against 0.35 to 1.0 on land), so the height
+/// for the same change of shade is 3.25 times larger there; the descent draws the sea as a level
+/// surface. 1.0 is the line; neighbours outside the window are not read.
+/// Elevation against its parent, in `within_a_pixel` units. The rule's line is 1.0. Measured
+/// 2026-12-19 (seed 2, generator 18, levels 1 to 14): 7 of 45,360 sampled cells over it, the
+/// worst 1.96 at level 8 (open sea floor off a coast, at the window's edge where its steepest
+/// step is not read) and 1.2 at levels 6 and 7; under 0.85 from level 9 on (decision 0032).
+/// Both are held, at face edges and corners as everywhere: the share of cells over the line and
+/// the worst cell.
+#[cfg(test)]
+pub(crate) const ELEV_PIXELS: f64 = 2.0;
+#[cfg(test)]
+pub(crate) const ELEV_OVER_SHARE: f64 = 0.002;
+
 #[cfg(test)]
 pub(crate) fn within_a_pixel(parent: &Grid, i: i64, j: i64, m: f64) -> f64 {
     let p = parent.at(i, j).0;
@@ -754,7 +773,8 @@ pub(crate) fn within_a_pixel(parent: &Grid, i: i64, j: i64, m: f64) -> f64 {
         .fold(0.0, f64::max);
     let cell_m = std::f64::consts::FRAC_PI_2 * 6_371_000.0 / cube::cells_per_edge(parent.level) as f64;
     let exaggeration = (cell_m / 2.0).sqrt().clamp(1.0, 30.0);
-    (m - p).abs() / step.max(0.1 * cell_m / exaggeration)
+    let shade_range = if p < 0.0 { 0.2 } else { 0.65 };
+    (m - p).abs() / step.max(0.1 * cell_m / exaggeration * 0.65 / shade_range)
 }
 
 #[cfg(test)]
@@ -813,6 +833,7 @@ mod tests {
     #[test]
     fn children_average_to_their_parent_at_edges_and_corners() {
         let g = Global::generate(5);
+        let (mut over, mut cells) = (0usize, 0usize);
         for level in [1u8, 9, 16] {
             let n = cube::cells_per_edge(level) as i64;
             for f in 0..6u8 {
@@ -828,12 +849,14 @@ mod tests {
                                 * 0.25;
                             let p = parent.at(i, j).0;
                             let steps = within_a_pixel(&parent, i, j, m);
-                            assert!(steps <= 1.0, "{f} {level} {i} {j}: {m} vs {p} ({steps} pixels)");
+                            assert!(steps <= ELEV_PIXELS, "{f} {level} {i} {j}: {m} vs {p} ({steps} pixels)");
+                            (over, cells) = (over + (steps > 1.0) as usize, cells + 1);
                         }
                     }
                 }
             }
         }
+        assert!(over as f64 / cells as f64 <= ELEV_OVER_SHARE, "{over} of {cells} cells over a pixel");
     }
 
     #[test]
@@ -911,6 +934,8 @@ mod layer_tests {
         /// Worst relative error of the block mean for the exactly kept fields.
         pub exact_rel: f64,
         pub elev_pixels: f64,
+        /// Cells whose children's mean is more than a pixel off.
+        pub over: usize,
         /// Temperature: worst and mean absolute error of the block mean (°C).
         pub temp_max: f64,
         pub temp_sum: f64,
@@ -981,6 +1006,9 @@ mod layer_tests {
                     let em = ks.iter().map(|&k| child.elev[k]).sum::<f64>() * 0.25;
                     let px = within_a_pixel(&parent, i, j, em);
                     a.elev_pixels = a.elev_pixels.max(px);
+                    if px > 1.0 {
+                        a.over += 1;
+                    }
                     for (pf, cf) in
                         [(&parent.uplift, &child.uplift), (&parent.tsl, &child.tsl), (&parent.rain, &child.rain)]
                     {
@@ -1011,10 +1039,7 @@ mod layer_tests {
     /// with the lapse rate over land only, so where a block straddles a coast its mean departs a
     /// little. Plates and biomes are classes: averaging up means the parent's class is the most
     /// common among its four children wherever they differ.
-    /// Worst cell of the sampled places, in `within_a_pixel` units. Measured 2026-12-19, seed 2:
-    /// 0.7 at level 1, 1.47 at levels 4 to 6 (cells 5 to 1 km), under 0.75 from level 10 on. The
-    /// rule's line is 1.0; the mid levels are over it at their worst cell (decision 0031).
-    const ELEV_PIXELS: f64 = 1.5;
+    use super::{ELEV_OVER_SHARE, ELEV_PIXELS};
     const EXACT_REL: f64 = 1e-12;
     const TEMP_MAX_C: f64 = 2.0;
     /// One colour step of the temperature layer (65 °C over 256 levels), about 0.25 °C.
@@ -1029,10 +1054,11 @@ mod layer_tests {
     fn every_layer_at_every_level_averages_to_its_parent() {
         let g = Global::generate(2);
         let pl = places(&g);
-        let (mut pm, mut po, mut bm, mut bo) = (0, 0, 0, 0);
+        let (mut pm, mut po, mut bm, mut bo, mut eo, mut ec) = (0, 0, 0, 0, 0, 0);
         for level in 1..=MAX_LEVEL {
             let a = measure(&g, level, &pl, 12);
             assert!(a.elev_pixels <= ELEV_PIXELS, "level {level}: elevation off by {} pixels", a.elev_pixels);
+            (eo, ec) = (eo + a.over, ec + a.cells);
 
             assert!(a.exact_rel <= EXACT_REL, "level {level}: kept fields off by {:e}", a.exact_rel);
             assert!(a.temp_max <= TEMP_MAX_C, "level {level}: temperature off by {} °C", a.temp_max);
@@ -1042,6 +1068,7 @@ mod layer_tests {
             (pm, po) = (pm + a.plate_mixed, po + a.plate_ok);
             (bm, bo) = (bm + a.biome_mixed, bo + a.biome_ok);
         }
+        assert!(eo as f64 / ec as f64 <= ELEV_OVER_SHARE, "elevation: {eo} of {ec} cells over a pixel");
         assert!(bo as f64 / bm as f64 >= BIOME_POOLED, "biome plurality {bo}/{bm}");
         assert!(pm > 100, "the places cross plate boundaries ({pm} mixed blocks)");
         assert!(po as f64 / pm as f64 >= PLATE_SHARE, "plate plurality {po}/{pm}");

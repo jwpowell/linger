@@ -57,6 +57,10 @@ pub struct Global {
 
 const T_PLATES: u64 = 1;
 const T_PLATE_WARP: u64 = 2;
+/// How far plate boundaries are pushed from great-circle arcs: the warp moves a direction by this
+/// many radians per unit of noise (about 0.05 rad, 300 km, at one standard deviation of the three
+/// components), bending boundaries at every scale the warp holds.
+const PLATE_WARP: f64 = 0.25;
 const T_CONT: u64 = 3;
 const T_POLE: u64 = 4;
 const T_ELEV: u64 = 5;
@@ -137,13 +141,19 @@ impl Global {
                 )
             })
             .collect();
+        // Boundaries meander: each direction is warped by gradient noise at scales from about
+        // 3,000 km to 200 km before the nearest seed is found, so no boundary, and no range raised
+        // along one, runs as a great-circle arc (M2.5 rung 1: a straight 1,500 km ridge at seed 7,
+        // 20.7 N 136 E). Gradient noise, not value noise: its lattice is not axis-aligned.
         let plate: Vec<u16> = dir
             .iter()
             .map(|&d| {
-                let w = det::fbm3(seed, T_PLATE_WARP, d, 2.0, 4) * 0.25;
+                let warp = |k: u64| det::fbm_sphere(seed, T_PLATE_WARP + 50 + k, d, 2.0, 5);
+                let dw = norm(sub(d, scale([warp(0), warp(1), warp(2)], -PLATE_WARP)));
+                let w = det::fbm_sphere(seed, T_PLATE_WARP, d, 2.0, 4) * 0.25;
                 let mut best = (f64::NEG_INFINITY, 0u16);
                 for (p, s) in seeds.iter().enumerate() {
-                    let score = dot(d, *s) + w * det::value3(seed, T_PLATE_WARP + 100 + p as u64, scale(d, 3.0));
+                    let score = dot(dw, *s) + w * det::fbm_sphere(seed, T_PLATE_WARP + 100 + p as u64, d, 3.0, 1);
                     if score > best.0 {
                         best = (score, p as u16);
                     }
@@ -188,7 +198,7 @@ impl Global {
         let mut elevation: Vec<f64> = (0..n)
             .map(|c| {
                 let base = -4200.0 + crust[c] * 4700.0; // ocean floor -4200 m, continents +500 m
-                base + uplift[c] + 900.0 * det::fbm3(seed, T_ELEV, dir[c], 3.0, 6)
+                base + uplift[c] + 900.0 * det::fbm_sphere(seed, T_ELEV, dir[c], 3.0, 6)
             })
             .collect();
 
@@ -250,7 +260,7 @@ impl Global {
         let precipitation: Vec<f64> = (0..n)
             .map(|c| {
                 let s = dir[c][1].abs();
-                let local = 0.85 + 0.3 * det::fbm3(seed, T_RAIN, dir[c], 4.0, 3);
+                let local = 0.85 + 0.3 * det::fbm_sphere(seed, T_RAIN, dir[c], 4.0, 3);
                 if elevation[c] < 0.0 {
                     band(s) * local
                 } else {
