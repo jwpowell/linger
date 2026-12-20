@@ -4,14 +4,17 @@ Updated 2026-12-19.
 
 ## Now
 
-Updated 2026-12-19, session 7. M2 (descent), branch `claude/descent`. Playable: `playtest-11`.
-- Jeremy played `playtest-10`: fine, no notes. This session: the frame line at his window size (decision 0030).
-- Descents at 3840x2060, headless (hills 16 N 172 E, coast 20 N 30 E, plain 0 N 60 W): 60 fps, no frame over
-  50 ms (longest 17.1 ms), GPU p99 15.4 / 16.1 / 15.2 ms; worst tile 0.33 / 0.27 / 0.36 px; no NaN. Was 50.7 fps.
-- How: one bounce ray in the planet view (shimmer flying at 20 m 0.0045 to 0.0065, line 0.02), the publish
-  filter from shared memory, and tile meshes chosen by distance (low over hills at 4K the pixel line had failed:
-  20 samples up to 4.3 px; now 0.45 px worst). Little margin: GPU p99 within 0.6 ms of the frame at the coast.
-- Next: Jeremy plays `playtest-11` at full size; with his OK, verify and the merge of `claude/descent` to main.
+Updated 2026-12-19, end of session 7.
+- M2 (descent) is done: Jeremy played `playtest-11` ("really nice playtest") and OK'd the merge of
+  `claude/descent` to main. Evidence in the M2 row below.
+- Now: M2.5 (ranges), rung 1, on a new branch `claude/no-grid` from main: "No grid. No straight line, square or
+  block edge shows in the relief at any zoom or altitude."
+- Next: open M2.5 with its five-line plan (proposal: 1. collect the grid faults on the map and in descents at fixed
+  places and zooms; known: blocky patches of inland sea (seed 7, 22.7 N 6.1 W), a faint straight band from orbit
+  (face edge?), a dotted trace along crests; 2. a grid probe that fails on them; 3. fix the plainest first;
+  4. the rest, probe by probe; 5. Jeremy sees the map and a descent, then the merge).
+- Open, carried: verify's budget suite (walking game, 38 to 49 fps at 1440p) and dusk shimmer (0.0215 and 0.0235
+  against 0.02) fail on main as before; the 4K coast descent has 0.6 ms of GPU margin.
 
 ## Before the replan (history)
 
@@ -170,6 +173,7 @@ Light, shadows, the eye, sound and the measurement tools are physics-checked and
 
 | ID | Milestone | State | Evidence |
 | --- | --- | --- | --- |
+| M2 | Descent | done 2026-12-19 | Playtest `playtest-11`, Jeremy: "really nice playtest" (`playtest-9`: "a pretty real feeling"). Orbit to standing in the game renderer (decision 0029). Verify planet suite at 1440p: descents over hills, coast and plain, worst tile 0.27 px from its finest version, 60 fps, no frame over 50 ms, no NaN; a level's image change ΔE 0.25 (line 2.0); the planet session replays (69/69 states). At Jeremy's 3840x2060, headless: 60 fps, longest frame 17.1 ms, worst tile 0.36 px (decision 0030). Speed at most the altitude per second; terrain matches the map (`map::tests::the_descent_draws_the_maps_ground`); 1.2 m cells at the finest level. |
 | M1 | Map | done 2026-12-19 | Playtest `playtest-8`, Jeremy: "i like it". `scripts/map_check.sh release`: flight of 8,184 tiles, latency p95 28 ms, max 61 ms (line 100 ms), no frame with a hole, frame p99 12 ms; jumps sharp within 274 ms worst (line 1 s), top-of-map jumps 2.6 ms; regenerate 180 ms (line 5 s). Promise test (layers averaged up within a pixel of the parent), rivers traced planet to 10 m, determinism bit for bit in any tile order, tiles across face edges: unit tests in check.sh. |
 | T1 | Live link and change log | done 2026-12-12 | `scripts/check-live.sh` at 2560x1440 on the RX 9070 XT. Param, scene, light and time changes were on screen in 15 to 16 ms, and a shader file edit in 282 ms (B14: under 2 s). Replay matched 126 of 126 captured frames and 6 of 6 state checkpoints bit for bit, across a shader hot reload and a Luau script. |
 | T2 | Telemetry | done 2026-12-12 | Idle live-link cost was 0.015 ms p99 and 0.039 ms max per frame (B13: under 0.5 ms). A 120-frame full-resolution clip held 60 fps, with a 16.7 ms maximum frame interval and no frame over 50 ms (B1). Frames and clips work from the final, radiance, depth and normal buffers; light probes, pixel probes, CPU and GPU timings and state hashes also work. |
