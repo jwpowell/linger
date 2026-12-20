@@ -21,20 +21,21 @@ void main() {
     vec2 prev;
     float t;
     vec3 albedo;
-    bool hit = trace_surface(vec3(0), dir, 0.0, 1e5, t, n, albedo);
+    bool hit = trace_surface(vec3(0), dir, 0.0, ray_far(), t, n, albedo);
     if (hit && (g_hit_flags & 4u) != 0u) {
         // A finer tile in its fade band: show it with its weight, else the coarser one beneath.
         // The threshold is stratified over pixels and frames, so a few frames average out the mix.
         float u = fract(dot(vec2(px), vec2(0.7548777, 0.5698403)) + float(F.ints.x) * 0.618034);
         if (u >= tile_fade(g_hit_flags, dir * t)) {
             g_mask = 0xFEu;
-            hit = trace_surface(vec3(0), dir, 0.0, 1e5, t, n, albedo);
+            hit = trace_surface(vec3(0), dir, 0.0, ray_far(), t, n, albedo);
         }
     }
     if (hit) {
         vec3 p = dir * t;
+        float air_t = planet_view() ? ground_t(dir, t, g_hit_elev) : t;
         // Surface water and wet ground (G2): only on the ground, not on rocks and plants.
-        vec2 wat = (g_hit_flags & 1u) != 0u ? water_sample(p) : vec2(0);
+        vec2 wat = (g_hit_flags & 1u) != 0u && !planet_view() ? water_sample(p) : vec2(0);
         albedo = mix(albedo, wet_albedo(albedo), clamp(max(wat.y, wat.x > WATER_SHOW_M ? 1.0 : 0.0), 0.0, 1.0));
         amax = max(albedo.r, max(albedo.g, albedo.b));
         uint s = uint(px.x) * 1973u + uint(px.y) * 9277u + F.ints.x * 26699u;
@@ -74,7 +75,7 @@ void main() {
         prev = previous_pixel(p, false);
         L = through_sand(L, dir, tv, n, es, ind);
         vec3 thr;
-        vec3 air = aerial(dir, tv, thr);
+        vec3 air = aerial(dir, planet_view() ? air_t : tv, thr);
         L = L * thr + air;
         // Rain between the eye and the surface (W5): it dims what is behind it toward the grey of
         // the light under the deck, lit like the sky low on the horizon.
@@ -104,7 +105,8 @@ void main() {
                 L = L * tr + rain_haze_radiance() * (1.0 - tr);
             }
         } else {
-            L = sky_radiance(dir) + discs_radiance(dir) + stars_radiance(dir, F.stars_info.y);
+            float jit = fract(dot(vec2(px), vec2(0.7548777, 0.5698403)) + float(F.ints.x) * 0.618034);
+            L = sky_seen(dir, jit) + discs_radiance(dir) + stars_radiance(dir, F.stars_info.y);
         }
     }
     imageStore(img_radiance, px, vec4(L, 1.0));

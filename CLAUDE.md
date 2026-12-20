@@ -19,16 +19,19 @@ Digging and stone lifting are shelved (no player shaping of the world beyond foo
 cargo build --profile fast -p linger   # quick iteration build (target/fast); --release for timings and merges
 scripts/check.sh                       # gate: fmt, clippy -D warnings, unit tests; before every commit
 scripts/playtest.sh [REV]              # Jeremy plays a frozen copy of REV (default: newest playtest-N tag)
-linger                                 # in a window: the planet map (M1); --walk for the walking game
-linger --headless                      # an agent's game: ephemeral port, written to sessions/agent.addr
+linger                                 # in a window: the planet game, in orbit (M2); --map the map, --walk the site
+linger --headless                      # an agent's walking game: ephemeral port, written to sessions/agent.addr
+linger --fly --at 16,172 --headless    # an agent's planet game over a place, driven by `fly.*` (lingerctl help)
 linger --map --headless                # an agent's map, driven by `map.*` (lingerctl help)
 lingerctl help                         # drive the agent's game; --player reaches Jeremy's (127.0.0.1:47800)
 lingerctl probe.run name=shimmer       # in-game measurement kernels (shaders/probes/*.comp)
+lingerctl script.run path=scripts/luau/descent.luau wait=true   # M2: orbit to standing, with its numbers
 scripts/verify.py                      # F2 suites: only as the gate for a merge to main
+scripts/xdrive.py                      # real input to a windowed game on a nested Xwayland (see its header)
 ```
 
 Crates: `link` (IF11 transport), `engine` (the `linger` binary; `gfx/` renderer and shader hot reload, `devlink.rs`
-S14), `planet` (deterministic generation), `ctl` (`lingerctl`). `shaders/` is GLSL compiled at runtime and hot
+S14, `globe.rs` and `flight.rs` the planet in 3D), `planet` (deterministic generation), `ctl` (`lingerctl`). `shaders/` is GLSL compiled at runtime and hot
 reloaded from the working folder. `sessions/` and `captures/` are gitignored.
 
 ## Rules the spec forces

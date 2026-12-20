@@ -40,6 +40,10 @@ pub enum Change {
     Camera {
         camera: Camera,
     },
+    /// M2: the player placed somewhere on the planet (a jump: the map's pick, a script, a start).
+    Fly {
+        flight: crate::flight::Flight,
+    },
     Resize {
         width: u32,
         height: u32,
@@ -85,6 +89,9 @@ pub struct Header {
     pub height: u32,
     pub params: Value,
     pub camera: Camera,
+    /// M2: the player's start on the planet, when the session is a planet game.
+    #[serde(default)]
+    pub flight: Option<crate::flight::Flight>,
     pub shaders: BTreeMap<String, String>,
     pub created: String,
 }
@@ -282,6 +289,7 @@ mod tests {
             camera: cam.clone(),
             shaders: BTreeMap::new(),
             created: "test".into(),
+            flight: None,
         };
         let mut log = SessionLog::create(&dir, &header, &BTreeMap::new()).unwrap();
         log.change(0, None, &Change::Camera { camera: cam.clone() }).unwrap();

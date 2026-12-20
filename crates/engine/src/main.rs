@@ -5,7 +5,10 @@ mod audio;
 mod devlink;
 mod engine;
 mod env;
+mod flight;
+mod flycheck;
 mod gfx;
+mod globe;
 mod ground;
 mod hash;
 mod map;
@@ -45,6 +48,9 @@ struct Args {
     headless: bool,
     frames: Option<u64>,
     replay: Option<PathBuf>,
+    /// --shots N: during a replay, save the frame (PNG), its radiance (EXR) and the place every N
+    /// frames to <session>/shots/.
+    shots: Option<u64>,
     link: Option<String>,
     width: u32,
     height: u32,
@@ -57,19 +63,56 @@ struct Args {
     sound: bool,
     map: bool,
     walk: bool,
+    fly: bool,
+    /// --at LAT,LON[,ALT_M]: where the planet game starts, or the map is centred (third number:
+    /// its width across, m).
+    at: Option<(f64, f64, Option<f64>)>,
 }
 
 const USAGE: &str =
-    "linger [--map | --walk] [--headless] [--frames N] [--replay SESSION] [--link ADDR | --no-link] [--mute] [--sound]
-       [--size WxH] [--no-vsync] [--validation] [--seed N] [--script FILE.luau] [--no-log]
-In a window it opens the planet map unless --walk asks for the walking game; headless and replays run the
-walking game unless --map asks for the map.";
+    "linger [--fly | --map | --walk] [--at LAT,LON[,ALT_M]] [--headless] [--frames N] [--replay SESSION [--shots N]]
+       [--link ADDR | --no-link] [--mute] [--sound] [--size WxH] [--no-vsync] [--validation] [--seed N]
+       [--script FILE.luau] [--no-log]
+In a window it opens the planet game in orbit (--fly), unless --map asks for the planet map or --walk for the
+walking game at the site. Headless it runs the walking game unless --fly or --map is given; a replay runs
+whichever game was logged.";
+
+/// The map's width across, against the planet game's height above the ground, for the same view
+/// (65 degrees of field down, a 16:9 window: 2 tan(32.5) 16/9).
+pub const SPAN_PER_ALT: f64 = 2.27;
+
+/// Hand the window to the other program, the map or the planet game, over the same place (M2:
+/// "The player picks a point on the map ... They fly down."). This run's other options (window
+/// size, link, vsync) go along. Replaces this process; returns only if that fails.
+pub fn switch_program(args: &[String]) -> anyhow::Error {
+    use std::os::unix::process::CommandExt;
+    let mut all: Vec<String> = Vec::new();
+    let mut it = std::env::args().skip(1);
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--map" | "--fly" | "--walk" => {}
+            "--at" | "--seed" | "--script" | "--replay" | "--shots" | "--frames" => {
+                it.next();
+            }
+            _ => all.push(a),
+        }
+    }
+    all.extend(args.iter().cloned());
+    match std::env::current_exe() {
+        Ok(exe) => {
+            log::info!("switching to {} {}", exe.display(), all.join(" "));
+            std::process::Command::new(exe).args(&all).exec().into()
+        }
+        Err(e) => e.into(),
+    }
+}
 
 fn parse_args() -> Result<Args> {
     let mut a = Args {
         headless: false,
         frames: None,
         replay: None,
+        shots: None,
         link: None,
         width: 2560,
         height: 1440,
@@ -82,6 +125,8 @@ fn parse_args() -> Result<Args> {
         sound: false,
         map: false,
         walk: false,
+        fly: false,
+        at: None,
     };
     let mut link_set = false;
     let mut it = std::env::args().skip(1);
@@ -91,6 +136,7 @@ fn parse_args() -> Result<Args> {
             "--headless" => a.headless = true,
             "--frames" => a.frames = Some(val()?.parse()?),
             "--replay" => a.replay = Some(val()?.into()),
+            "--shots" => a.shots = Some(val()?.parse()?),
             "--link" => {
                 a.link = Some(val()?);
                 link_set = true;
@@ -114,6 +160,16 @@ fn parse_args() -> Result<Args> {
             "--sound" => a.sound = true,
             "--map" => a.map = true,
             "--walk" => a.walk = true,
+            "--fly" => a.fly = true,
+            "--at" => {
+                let v = val()?;
+                let n: Vec<f64> =
+                    v.split(',').map(|x| x.trim().parse()).collect::<Result<_, _>>().context("--at LAT,LON[,ALT_M]")?;
+                if n.len() < 2 || n.len() > 3 {
+                    bail!("--at LAT,LON[,ALT_M]");
+                }
+                a.at = Some((n[0], n[1], n.get(2).copied()));
+            }
             "-h" | "--help" => {
                 println!("{USAGE}");
                 std::process::exit(0);
@@ -121,13 +177,13 @@ fn parse_args() -> Result<Args> {
             other => bail!("unknown argument {other}\n{USAGE}"),
         }
     }
-    if a.map && a.walk {
-        bail!("--map and --walk are two different programs; pick one\n{USAGE}");
+    if a.map as u8 + a.walk as u8 + a.fly as u8 > 1 {
+        bail!("--fly, --map and --walk are different programs; pick one\n{USAGE}");
     }
-    // M1: "The developer starts the application and sees a map of the planet." A window opens
-    // the map by default; agents' headless games and replays keep the walking game they drive.
-    if !a.walk && !a.headless && a.replay.is_none() {
-        a.map = true;
+    // M2: "The player ... starts in orbit with the whole planet in view." A window opens the
+    // planet game by default; agents' headless games keep the walking game unless asked.
+    if !a.walk && !a.map && !a.headless && a.replay.is_none() {
+        a.fly = true;
     }
     if !link_set {
         // The player's windowed game takes the well-known port; a headless game (an agent's)
@@ -146,8 +202,19 @@ fn options(a: &Args) -> Options {
         captures_dir: root.join("captures"),
         link_addr: a.link.clone(),
         replay: a.replay.clone(),
+        shots: a.shots,
         log: !a.no_log,
-        audio_device: (a.sound || (!a.headless && a.replay.is_none())) && !a.mute,
+        audio_device: (a.sound || (!a.headless && a.replay.is_none() && !a.fly)) && !a.mute,
+        planet: a.fly.then(|| match a.at {
+            Some((lat, lon, alt)) => engine::FlyStart {
+                lat,
+                lon,
+                alt_m: alt.unwrap_or(14.0e6),
+                heading_deg: 0.0,
+                pitch_deg: if alt.is_some_and(|h| h < 1.0e5) { -20.0 } else { -89.0 },
+            },
+            None => engine::FlyStart::orbit(0.0),
+        }),
     }
 }
 
@@ -170,6 +237,7 @@ fn main() -> Result<()> {
             vsync: args.vsync,
             validation: args.validation,
             link: args.link.clone(),
+            at: args.at,
         };
         return if args.headless { map::app::run_headless(m) } else { map::app::run_windowed(m) };
     }
@@ -279,7 +347,13 @@ impl App {
 /// Playtest controls (time, scenarios, help): true when the key was one of them.
 fn control_key(e: &mut Engine, key: &PhysicalKey, repeat: bool, held: u32) -> bool {
     let PhysicalKey::Code(code) = key else { return false };
-    let Some(c) = playtest::Control::from_key(&format!("{code:?}"), held & keys::BRISK != 0) else { return false };
+    let (name, fine) = (format!("{code:?}"), held & keys::BRISK != 0);
+    let c = if e.planet.is_some() {
+        playtest::Control::from_fly_key(&name, fine)
+    } else {
+        playtest::Control::from_key(&name, fine)
+    };
+    let Some(c) = c else { return false };
     // Holding a time key steps the clock; the others act once per press.
     if repeat && !matches!(c, playtest::Control::Time(_)) {
         return true;
@@ -386,12 +460,34 @@ impl ApplicationHandler for App {
             WindowEvent::KeyboardInput { event, .. }
                 if event.state == ElementState::Pressed
                     && !event.repeat
+                    && e.planet.is_none()
                     && event.physical_key == PhysicalKey::Code(KeyCode::KeyL) =>
             {
                 let on = !e.camera.lamp;
                 if let Err(err) = e.commit(crate::session::Change::Lamp { on }) {
                     log::error!("lamp: {err:#}");
                 }
+            }
+            WindowEvent::KeyboardInput { event, .. }
+                if event.state == ElementState::Pressed
+                    && !event.repeat
+                    && e.planet.is_some()
+                    && event.physical_key == PhysicalKey::Code(KeyCode::KeyM) =>
+            {
+                // To the map, centred here and as wide as the view (M2: the map and the descent
+                // are one place).
+                let Some(pv) = &e.planet else { return };
+                let (lat, lon, _) = pv.flight.place();
+                let span = (pv.flight.alt.max(1.0) * SPAN_PER_ALT).min(2.2 * e.global().radius_m);
+                let seed = e.seed;
+                if let Err(err) = e.shutdown() {
+                    log::error!("{err:#}");
+                }
+                self.engine = None;
+                let args =
+                    ["--map".into(), "--seed".into(), seed.to_string(), "--at".into(), format!("{lat},{lon},{span}")];
+                let err = switch_program(&args);
+                self.fail(el, err);
             }
             WindowEvent::KeyboardInput { event, .. }
                 if event.state == ElementState::Pressed && event.physical_key == PhysicalKey::Code(KeyCode::Escape) =>
@@ -408,6 +504,8 @@ impl ApplicationHandler for App {
                     PhysicalKey::Code(KeyCode::KeyA | KeyCode::ArrowLeft) => keys::LEFT,
                     PhysicalKey::Code(KeyCode::KeyD | KeyCode::ArrowRight) => keys::RIGHT,
                     PhysicalKey::Code(KeyCode::ShiftLeft | KeyCode::ShiftRight) => keys::BRISK,
+                    PhysicalKey::Code(KeyCode::Space | KeyCode::KeyE) => keys::UP,
+                    PhysicalKey::Code(KeyCode::ControlLeft | KeyCode::ControlRight | KeyCode::KeyQ) => keys::DOWN,
                     _ => 0,
                 };
                 if event.state == ElementState::Pressed {
@@ -421,7 +519,9 @@ impl ApplicationHandler for App {
             {
                 self.capture_mouse(true);
             }
-            WindowEvent::MouseInput { button: MouseButton::Left, state: ElementState::Pressed, .. } => {
+            WindowEvent::MouseInput { button: MouseButton::Left, state: ElementState::Pressed, .. }
+                if e.planet.is_none() =>
+            {
                 if let Err(err) = e.control(playtest::Control::Spade) {
                     log::error!("spade: {err:#}");
                 }

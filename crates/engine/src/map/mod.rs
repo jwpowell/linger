@@ -629,3 +629,43 @@ impl Map {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use glam::DVec3;
+
+    /// M2 done-when: "The terrain matches the map: the same point shows the same relief and rivers
+    /// in both." Both are drawn from `tile::build`; this holds what each actually sends to the GPU,
+    /// the descent's vertices against the map's packed heights, cell by cell, at three places from
+    /// level 2 to the finest. A river cell of the map is a vertex of the descent at the river's
+    /// own height, so the valley it runs in is the one drawn.
+    #[test]
+    fn the_descent_draws_the_maps_ground() {
+        let g = linger_planet::Global::generate(1);
+        let (r, side, edge) = (g.radius_m, SIDE as usize, crate::globe::EDGE);
+        let (mut cells, mut rivers, mut worst) = (0usize, 0usize, 0.0f64);
+        for level in [2u8, 6, 10, 14, 16] {
+            for (lat, lon) in [(16.0, 172.0), (20.0, 30.0), (0.0, -60.0)] {
+                let id = TileId::of(linger_planet::cube::cell_of(view::dir_of(lat, lon).to_array(), level));
+                let m = Packed::new(&tile::build(&g, id), g.seed);
+                let b = crate::globe::build(&g, id);
+                let cell_m = view::cell_m(&g, id);
+                for vy in 0..edge {
+                    for vx in 0..edge {
+                        let k = (vy + 1) * side + vx + 1;
+                        let v = b.verts[vy * edge + vx].pos;
+                        let h = (b.centre + DVec3::new(v[0] as f64, v[1] as f64, v[2] as f64)).length() - r;
+                        let on_map = crate::globe::surface(m.base as f64 + m.rel[k] as f64);
+                        worst = worst.max((h - on_map).abs() / cell_m);
+                        cells += 1;
+                        rivers += (m.layers[k * 3 + 1] >> 28 & 1) as usize;
+                    }
+                }
+            }
+        }
+        assert!(rivers > 100, "only {rivers} river cells among {cells}");
+        // In pixels when a cell is drawn one pixel wide: the map's finest view of the tile.
+        assert!(worst < 0.01, "the descent's ground is {worst} cells off the map's");
+    }
+}

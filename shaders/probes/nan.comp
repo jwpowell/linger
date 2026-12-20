@@ -1,0 +1,18 @@
+#version 460
+// Broken numbers: pixels whose radiance is not finite (NaN or infinity). Post can't light them, so
+// they show black even under the eye's glare, and the history keeps them until it is reset, the
+// neighbourhood filter spreading each one into a block. Any at all is a fault.
+// a = (non-finite published radiance, non-finite history, pixels, 0).
+#include "probes/kernel.glsl"
+
+bool bad(vec3 v) { return any(isnan(v)) || any(isinf(v)); }
+
+void main() {
+    ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+    vec4 a = vec4(0);
+    if (kinside(px)) {
+        vec4 h = (F.ints.x & 1u) == 0u ? imageLoad(img_accum[0], px) : imageLoad(img_accum[1], px);
+        a = vec4(bad(imageLoad(img_radiance, px).rgb) ? 1.0 : 0.0, bad(h.rgb) || isnan(h.a) ? 1.0 : 0.0, 1.0, 0.0);
+    }
+    kreduce(a, vec4(0));
+}

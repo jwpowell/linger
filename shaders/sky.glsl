@@ -104,10 +104,44 @@ vec4 lut_sv_clear(vec2 uv) {
     return mix(mix(a, b, t.x), mix(c, d, t.x), t.y);
 }
 
-// Transmittance from radius r to space along cosine mu; zero if the ground is in the way.
+// Transmittance from radius r to space along cosine mu; zero if the ground is in the way. From
+// above the air it is that of the chord the ray cuts through it, if any.
 vec3 transmittance(float r, float mu) {
+    if (r > R_TOP) {
+        float disc = r * r * (mu * mu - 1.0) + R_TOP * R_TOP;
+        if (mu >= 0.0 || disc < 0.0) return vec3(1.0);
+        float t = -r * mu - sqrt(disc);
+        mu = clamp((r * mu + t) / R_TOP, -1.0, 1.0);
+        r = R_TOP;
+    }
     if (to_ground(r, mu) >= 0.0) return vec3(0.0);
     return lut_tr(tr_uv(r, mu)).rgb;
+}
+
+// A camera-relative point (m) as seen from the planet's centre (km); y is up at the camera.
+vec3 planet_pos(vec3 p) { return vec3(0.0, cam_r(), 0.0) + p * 1e-3; }
+
+// How far along a primary ray the ground itself lies, where the ray met a planet tile's mesh at t
+// (m) and the tile's samples put the ground at `elev` there. A mesh may lie a fraction of a pixel
+// off its samples, which from orbit is kilometres under the curve of the sea: enough air to show
+// every facet. The air's light is reckoned to the ground, not to the mesh.
+float ground_t(vec3 dir, float t, float elev) {
+    vec3 q = planet_pos(dir * t);
+    float rq = length(q);
+    float over = max(elev, 0.0) * 1e-3 - (rq - R_GROUND);   // km of ground above the mesh
+    if (abs(over) < 0.005) return t;
+    float down = max(-dot(q, dir) / rq, 0.05);
+    return clamp(t - over * 1e3 / down, 0.5 * t, 1.5 * t);
+}
+
+// Transmittance from a surface point toward a light. At the site the camera's stands in for it
+// (the sun is as high for everything in view); in the planet view each point has its own sun,
+// which is what makes the terminator.
+vec3 light_tr(vec3 p, vec3 ldir) {
+    if (!planet_view()) return transmittance(cam_r(), ldir.y);
+    vec3 q = planet_pos(p);
+    float rq = length(q);
+    return transmittance(max(rq, R_GROUND + 1e-3), dot(q, ldir) / rq);
 }
 
 vec3 multiscatter(float r, float mu_s) {
@@ -162,19 +196,33 @@ vec3 aerial(vec3 d, float t, out vec3 thr) {
     vec3 o = vec3(0.0, cam_r(), 0.0);
     vec3 es = F.sun_dir.w > 0.0 ? sun_toa() : vec3(0);
     vec3 em = F.moon_dir.w > 0.0 ? moon_toa() : vec3(0);
-    int N = len < 0.05 ? 1 : 8;
+    // As in sky_march: moonlight under a ten-thousandth of the sun's is not scattered at all.
+    bool moon = max3(em) > 1e-4 * max3(es);
+    int N = len < 0.05 ? 1 : (planet_view() ? 12 : 8);
     thr = vec3(1.0);
     vec3 L = vec3(0);
-    float t0 = 0.0;
+    // From above the air the path starts where the ray enters it.
+    float start = 0.0;
+    float r0 = cam_r();
+    if (r0 > R_TOP) {
+        float disc = r0 * r0 * (d.y * d.y - 1.0) + R_TOP * R_TOP;
+        if (d.y >= 0.0 || disc < 0.0) return L;
+        start = -r0 * d.y - sqrt(disc);
+        if (start >= len) return L;
+    }
+    // Steps are denser where the air is: near the camera on the ground, near the surface from high up.
+    float high = planet_view() ? smoothstep(2.0, 12.0, F.atmo.x) : 0.0;
+    float t0 = start;
     for (int i = 0; i < N; i++) {
         float f = (float(i) + 1.0) / float(N);
-        float t1 = len * f * f;
+        float t1 = start + (len - start) * mix(f * f, 1.0 - (1.0 - f) * (1.0 - f), high);
         float dt = t1 - t0;
         vec3 p = o + d * (t0 + 0.5 * dt);
         t0 = t1;
         float rs = length(p);
         Medium m = medium(rs);
-        vec3 S = scatter_light(p, rs, m, d, F.sun_dir.xyz, es) + scatter_light(p, rs, m, d, F.moon_dir.xyz, em);
+        vec3 S = scatter_light(p, rs, m, d, F.sun_dir.xyz, es);
+        if (moon) S += scatter_light(p, rs, m, d, F.moon_dir.xyz, em);
         vec3 st = exp(-m.ext * dt);
         L += thr * (S - S * st) / max(m.ext, vec3(1e-9));
         thr *= st;
@@ -187,6 +235,83 @@ vec3 aerial(vec3 d, float t, out vec3 thr) {
 // is darker than truth, never brighter (I5).
 vec3 sky_radiance(vec3 d) {
     return lut_sv(sv_uv(d)).rgb + airglow(d);
+}
+
+// Sky light on level ground for a sun (or moon) at cosine mu_s to the vertical, per lux above
+// the air (shaders/sky_irradiance.comp).
+const int SKYIRR_SIZE = 64;
+vec3 sky_irradiance(float mu_s) {
+    float x = clamp((mu_s + 0.25) / 1.25, 0.0, 1.0) * float(SKYIRR_SIZE) - 0.5;
+    int i = clamp(int(floor(x)), 0, SKYIRR_SIZE - 2);
+    float t = clamp(x - float(i), 0.0, 1.0);
+    return mix(imageLoad(img_skyirr, ivec2(i, 0)).rgb, imageLoad(img_skyirr, ivec2(i + 1, 0)).rgb, t);
+}
+
+// The sky over a surface point p, in direction d. Near a camera in the air it is the camera's
+// sky. Far from it, or from a camera high up, it is a dome as bright as that place's own sun
+// makes it: the far side of the terminator is not lit by this side's sky (I5).
+vec3 sky_over(vec3 p, vec3 d) {
+    if (!planet_view()) return sky_radiance(d);
+    float far = max(smoothstep(20.0, 80.0, length(p) * 1e-3), smoothstep(8.0, 20.0, F.atmo.x));
+    vec3 L = vec3(0.0);
+    if (far < 1.0) L += (1.0 - far) * sky_radiance(d);
+    if (far > 0.0) {
+        vec3 up = normalize(planet_pos(p));
+        vec3 e = vec3(0.0);
+        if (F.sun_dir.w > 0.0) e += sun_toa() * sky_irradiance(dot(up, F.sun_dir.xyz));
+        if (F.moon_dir.w > 0.0) e += moon_toa() * sky_irradiance(dot(up, F.moon_dir.xyz));
+        L += far * e / PI;
+    }
+    return L;
+}
+
+// The air along a primary ray that meets no terrain, marched for this pixel: what the sky-view
+// LUT holds for a camera in the air, but good from any height, space included (the limb).
+vec3 sky_march(vec3 d, float jitter) {
+    float r = cam_r();
+    vec3 o = vec3(0.0, r, 0.0);
+    float t0 = 0.0;
+    if (r > R_TOP) {
+        float disc = r * r * (d.y * d.y - 1.0) + R_TOP * R_TOP;
+        if (d.y >= 0.0 || disc < 0.0) return vec3(0.0);
+        t0 = -r * d.y - sqrt(disc);
+    }
+    float tg = to_ground(r, d.y);
+    float t1 = tg >= 0.0 ? tg : to_sphere_far(r, d.y, R_TOP);
+    if (t1 <= t0) return vec3(0.0);
+    vec3 es = F.sun_dir.w > 0.0 ? sun_toa() : vec3(0);
+    vec3 em = F.moon_dir.w > 0.0 ? moon_toa() : vec3(0);
+    bool moon = max3(em) > 1e-4 * max3(es);
+    const int N = 24;
+    float dt = (t1 - t0) / float(N);
+    vec3 thr = vec3(1.0), L = vec3(0.0);
+    for (int i = 0; i < N; i++) {
+        vec3 p = o + d * (t0 + (float(i) + jitter) * dt);
+        float rs = length(p);
+        Medium m = medium(rs);
+        vec3 S = scatter_light(p, rs, m, d, F.sun_dir.xyz, es);
+        if (moon) S += scatter_light(p, rs, m, d, F.moon_dir.xyz, em);
+        vec3 st = exp(-m.ext * dt);
+        L += thr * (S - S * st) / max(m.ext, vec3(1e-9));
+        thr *= st;
+    }
+    if (tg >= 0.0) {
+        // The smooth sphere under a ray that slipped past the terrain's facets at the limb.
+        vec3 up = normalize(o + d * tg);
+        float ms = dot(up, F.sun_dir.xyz);
+        L += thr * es * transmittance(R_GROUND + 1e-3, ms) * max(ms, 0.0) * GROUND_ALBEDO / PI;
+    }
+    return L;
+}
+
+// The sky a primary ray sees: the LUT near the ground, the march from high up, a blend between.
+vec3 sky_seen(vec3 d, float jitter) {
+    if (!planet_view()) return sky_radiance(d);
+    float high = smoothstep(15.0, 30.0, F.atmo.x);
+    vec3 L = vec3(0.0);
+    if (high < 1.0) L += (1.0 - high) * sky_radiance(d);
+    if (high > 0.0) L += high * sky_march(d, jitter);
+    return L;
 }
 
 // Stars: point sources spread over a small Gaussian so they neither flicker nor alias.

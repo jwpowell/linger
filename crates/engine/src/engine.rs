@@ -19,11 +19,13 @@ use glam::DVec3;
 use serde_json::{Value, json};
 
 use crate::env::{self, EnvParams, TICK_DT};
+use crate::flight::Flight;
 use crate::gfx::ctx::Ctx;
 use crate::gfx::renderer::{
     self, CaptureJob, DrawInstance, DrawLight, FrameUniforms, KernelJob, MeshKey, ProbeJob, Renderer, Source,
 };
 use crate::gfx::shaders::{self, ShaderWatcher};
+use crate::globe::Globe;
 use crate::hash::{self, StableHasher};
 use crate::params::{PValue, ParamId, Params};
 use crate::player::{Camera, Input, PlayerParams};
@@ -65,9 +67,17 @@ impl Reply {
     }
 }
 
+/// The sky's place on the planet: over the point straight below `up` (M2).
+fn orbit_over(o: &mut env::Orbit, up: DVec3) {
+    o.latitude = up.y.clamp(-1.0, 1.0).asin();
+    o.longitude = up.x.atan2(up.z);
+}
+
 pub struct RenderParams {
     pub sky_samples: ParamId,
+    pub planet_sky_samples: ParamId,
     pub tile_skip: ParamId,
+    pub planet_coarser: ParamId,
     pub view_mode: ParamId,
     pub exposure_bias: ParamId,
     pub auto_exposure: ParamId,
@@ -94,6 +104,14 @@ impl RenderParams {
                 "bits",
                 "Near-field levels left undrawn (bit k is LEVELS[k], 0 the finest): to compare levels (R3)",
             ),
+            planet_coarser: p.register(
+                "render.planet_coarser",
+                "M2",
+                PValue::I32(0),
+                (0.0, 4.0),
+                "levels",
+                "Planet tiles drawn this many levels coarser than the view asks: to compare levels (M2)",
+            ),
             sky_samples: p.register(
                 "render.sky_samples",
                 "S9",
@@ -101,6 +119,18 @@ impl RenderParams {
                 (0.0, 64.0),
                 "rays/px",
                 "Sky visibility rays per pixel (noisy until a denoiser lands)",
+            ),
+            // One in the planet view: at 3840x2060 four bounce rays took 6 ms of a 20 ms frame over
+            // hills, and over the coast two still took 4 ms more than one (long rays over flat
+            // ground). Flying at 20 m, shimmer p95 goes from 0.0025 (four) to 0.0045 over hills and
+            // 0.0065 over the coast (line 0.02). Under load cut spatial work (I7); this buys least.
+            planet_sky_samples: p.register(
+                "render.planet_sky_samples",
+                "S9",
+                PValue::I32(1),
+                (0.0, 64.0),
+                "rays/px",
+                "Bounce rays per pixel in the planet view (flight and the planet's ground)",
             ),
             view_mode: p.register(
                 "render.view_mode",
@@ -217,9 +247,45 @@ pub struct Options {
     pub captures_dir: PathBuf,
     pub link_addr: Option<String>,
     pub replay: Option<PathBuf>,
+    /// During a replay, save the final frame every this many frames to the replayed session's
+    /// shots/ folder (to see what a playtest showed).
+    pub shots: Option<u64>,
     pub log: bool,
     /// Open the sound device; otherwise the mixer runs silent (clips still capture).
     pub audio_device: bool,
+    /// M2: the planet game, starting here. None is the walking game at the site.
+    pub planet: Option<FlyStart>,
+}
+
+/// Where a planet game starts: degrees as the map names places, metres above the ground.
+#[derive(Clone, Copy, Debug)]
+pub struct FlyStart {
+    pub lat: f64,
+    pub lon: f64,
+    pub alt_m: f64,
+    pub heading_deg: f64,
+    pub pitch_deg: f64,
+}
+
+impl FlyStart {
+    /// In orbit with the whole planet in view (M2: "starts in orbit"), over the middle of the
+    /// morning so relief shows toward the terminator.
+    pub fn orbit(lon: f64) -> Self {
+        FlyStart { lat: 15.0, lon, alt_m: 14.0e6, heading_deg: 0.0, pitch_deg: -89.0 }
+    }
+}
+
+/// M2: the player on the planet and the tiles drawn around them.
+pub struct PlanetView {
+    pub flight: Flight,
+    pub probe: crate::flight::Probe,
+    pub globe: Globe,
+    /// The view jumped: the next frame takes in every tile it needs at once, without fades.
+    pub cut: bool,
+    /// The tiles of the last frame drawn.
+    pub draws: Vec<crate::globe::Draw>,
+    /// The one-pixel check, while the live link has it running (flycheck.rs).
+    pub check: Option<crate::flycheck::Checker>,
 }
 
 pub struct CaptureTask {
@@ -340,6 +406,8 @@ pub struct Engine {
     stream_cells: Vec<((i32, i32), f32)>,
     /// The stream's peak (L/s) as last set, and the tick it was set at: it recedes from there.
     stream: (f64, u64),
+    /// M2: the planet game, when this is one.
+    pub planet: Option<PlanetView>,
 }
 
 /// IEEE half-precision bits of x (round to nearest; finite inputs in half range), for GLSL's
@@ -504,7 +572,14 @@ impl Engine {
         let seed = replay.as_ref().map(|r| r.header.seed).unwrap_or(opts.seed);
         let extent =
             replay.as_ref().map(|r| vk::Extent2D { width: r.header.width, height: r.header.height }).unwrap_or(extent);
-        let mut r = Renderer::new(ctx, seed, extent, vsync)?;
+        let global: &'static linger_planet::Global = &crate::worldgen::world(seed).planet.global;
+        let mut probe = crate::flight::Probe::default();
+        let flight = match (&replay, &opts.planet) {
+            (Some(r), _) => r.header.flight.clone(),
+            (None, Some(s)) => Some(Flight::at(global, &mut probe, s.lat, s.lon, s.alt_m, s.heading_deg, s.pitch_deg)),
+            (None, None) => None,
+        };
+        let mut r = Renderer::new(ctx, seed, extent, vsync, flight.is_some())?;
 
         let mut params = Params::default();
         let pp = PlayerParams::register(&mut params);
@@ -562,7 +637,15 @@ impl Engine {
             })
             .collect();
         let shrub_index = shrubs.iter().enumerate().map(|(k, s)| (s.id.clone(), k)).collect();
-        let start_planet_s = replay.as_ref().map(|r| r.header.start_planet_s).unwrap_or_else(|| orbit.default_start());
+        let mut start_planet_s =
+            replay.as_ref().map(|r| r.header.start_planet_s).unwrap_or_else(|| orbit.default_start());
+        if let (Some(f), None) = (&flight, &replay) {
+            // The planet game starts in the middle of the morning where the player is. Decided
+            // before the header is written, so a replay keeps the same clock.
+            let mut o = orbit.clone();
+            orbit_over(&mut o, f.up());
+            start_planet_s = o.time_at_hour(start_planet_s, 9.5);
+        }
         if let Some(rep) = &replay {
             for (k, v) in rep.header.params.as_object().into_iter().flatten() {
                 if let Ok(pv) = params.parse(k, v) {
@@ -580,6 +663,7 @@ impl Engine {
                 height: extent.height,
                 params: params.snapshot(),
                 camera: camera.clone(),
+                flight: flight.clone(),
                 shaders: shader_hashes.clone(),
                 created: now_stamp(),
             };
@@ -622,7 +706,17 @@ impl Engine {
             ReplayDriver { replay: rep, expected, matched: 0, states_matched: 0, mismatched: Vec::new() }
         });
         r.extent = extent;
-        Ok(Self {
+        let planet = flight.map(|flight| PlanetView {
+            flight,
+            probe,
+            globe: Globe::new(global),
+            cut: true,
+            draws: Vec::new(),
+            check: None,
+        });
+        let mut hud = crate::playtest::Hud::new(false);
+        hud.planet = planet.is_some();
+        let mut e = Self {
             r,
             params,
             pp,
@@ -631,7 +725,7 @@ impl Engine {
             scene: Scene::new(seed),
             spawn: camera.clone(),
             camera,
-            hud: crate::playtest::Hud::new(false),
+            hud,
             seed,
             start_planet_s,
             orbit,
@@ -710,7 +804,22 @@ impl Engine {
             coarse_sent: Default::default(),
             spade: Spade::default(),
             stones: crate::stones::Stones::new(seed),
-        })
+            planet,
+        };
+        e.sync_orbit();
+        Ok(e)
+    }
+
+    /// M2: the sky follows the player. The clock and the sun are those of the place they are over.
+    fn sync_orbit(&mut self) {
+        if let Some(pv) = &self.planet {
+            orbit_over(&mut self.orbit, pv.flight.up());
+        }
+    }
+
+    /// The planet's generated layers.
+    pub fn global(&self) -> &'static linger_planet::Global {
+        &crate::worldgen::world(self.seed).planet.global
     }
 
     pub fn frame_index(&self) -> u64 {
@@ -736,6 +845,7 @@ impl Engine {
         if matches!(
             c,
             Change::Camera { .. }
+                | Change::Fly { .. }
                 | Change::Lamp { .. }
                 | Change::Dev { .. }
                 | Change::OverlayRemove { .. }
@@ -792,8 +902,18 @@ impl Engine {
             }
             Change::Input { input } => {
                 self.input = *input;
-                self.camera.apply_look(input.look);
+                match &mut self.planet {
+                    Some(pv) => pv.flight.apply_look(input.look),
+                    None => self.camera.apply_look(input.look),
+                }
                 json!({})
+            }
+            Change::Fly { flight } => {
+                let Some(pv) = &mut self.planet else { bail!("this is the walking game; start with --fly") };
+                pv.flight = flight.clone();
+                pv.cut = true;
+                self.sync_orbit();
+                json!({"flight": flight})
             }
             Change::Camera { camera } => {
                 self.camera = camera.clone();
@@ -931,6 +1051,23 @@ impl Engine {
                 start_frame: f,
             });
         }
+        // --shots: what the player saw, every n frames. Not logged captures, so nothing to match.
+        if let Some(n) = self.opts.shots
+            && f.is_multiple_of(n.max(1))
+        {
+            let dir = self.replay.as_ref().unwrap().replay.dir.join("shots");
+            std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+            self.handle_capture("frame", &json!({"path": dir.join(format!("{f:06}.png")), "width": 960}))?;
+            let rad = dir.join(format!("{f:06}.exr"));
+            self.handle_capture("frame", &json!({"path": rad, "source": "radiance", "width": 960}))?;
+            // Where it was, in the terms fly.goto and env.time take, to stand there again.
+            if let Some(pv) = &self.planet {
+                let (lat, lon, heading) = pv.flight.place();
+                let at = json!({"lat": lat, "lon": lon, "alt_m": pv.flight.alt, "heading_deg": heading,
+                    "pitch_deg": pv.flight.pitch.to_degrees(), "planet_time_s": self.planet_time()});
+                std::fs::write(dir.join(format!("{f:06}.json")), at.to_string())?;
+            }
+        }
         let ticks = target.checked_sub(self.tick).context("replay schedule goes backwards")?;
         let mut tick_entries = tick_entries.into_iter().peekable();
         for _ in 0..ticks {
@@ -944,6 +1081,17 @@ impl Engine {
     }
 
     fn step_tick(&mut self) {
+        if self.planet.is_some() {
+            let p = &self.params;
+            let paces = [p.f32(self.pp.walk) as f64, p.f32(self.pp.brisk) as f64];
+            let eye = p.f32(self.pp.eye) as f64;
+            let (input, g) = (self.input, self.global());
+            let pv = self.planet.as_mut().unwrap();
+            pv.flight.tick(&input, TICK_DT, g, &mut pv.probe, paces, eye);
+            self.sync_orbit();
+            self.tick += 1;
+            return;
+        }
         let input = self.input;
         let before = DVec3::from(self.camera.pos);
         let ground = &self.ground;
@@ -1452,18 +1600,31 @@ impl Engine {
         let sky = self.orbit.sky(pt, &self.weather_now());
         self.last_sky = Some(sky);
         let mut u = self.uniforms(&sky, ticks);
-        let view = [
-            DVec3::from_slice(&u.cam_right.map(f64::from)[..3]),
-            DVec3::from_slice(&u.cam_up.map(f64::from)[..3]),
-            DVec3::from_slice(&u.cam_fwd.map(f64::from)[..3]),
-            DVec3::from(self.camera.pos),
-        ];
+        // The view as kept from frame to frame: in the site's frame when walking there; on the
+        // planet in the planet's own, turned into this frame's local one (east, up, south at
+        // the player) for the shaders.
+        let (view, to_local) = match &self.planet {
+            Some(pv) => {
+                let f = &pv.flight;
+                let (fwd, right) = (f.forward(), f.right());
+                ([right, right.cross(fwd).normalize(), fwd, DVec3::from(f.pos)], f.to_local())
+            }
+            None => (
+                [
+                    DVec3::from_slice(&u.cam_right.map(f64::from)[..3]),
+                    DVec3::from_slice(&u.cam_up.map(f64::from)[..3]),
+                    DVec3::from_slice(&u.cam_fwd.map(f64::from)[..3]),
+                    DVec3::from(self.camera.pos),
+                ],
+                glam::DMat3::IDENTITY,
+            ),
+        };
         let prev = self.prev_view.unwrap_or(view);
         let v4 = |v: DVec3, w: f32| [v.x as f32, v.y as f32, v.z as f32, w];
-        u.prev_right = v4(prev[0], 0.0);
-        u.prev_up = v4(prev[1], 0.0);
-        u.prev_fwd = v4(prev[2], 0.0);
-        u.cam_delta = v4(view[3] - prev[3], 0.0);
+        u.prev_right = v4(to_local * prev[0], 0.0);
+        u.prev_up = v4(to_local * prev[1], 0.0);
+        u.prev_fwd = v4(to_local * prev[2], 0.0);
+        u.cam_delta = v4(to_local * (view[3] - prev[3]), 0.0);
         let mut reference_done = None;
         if let Some(rb) = &mut self.reference {
             let j = probes::jitter(rb.done);
@@ -1479,15 +1640,55 @@ impl Engine {
             u.reference = [0.0, 0.0, n as f32, 0.0];
         }
         let (kernel, copy_history) = self.kernel_job();
-        // Near-field tiles for this frame (R2): decided by the frame counter, so replays match.
-        let (mut uploads, mut patches) = (Vec::new(), Vec::new());
-        for (level, nf) in self.nearfield.iter_mut().enumerate() {
-            nf.update(f, DVec3::from(self.camera.pos));
-            uploads.extend(std::mem::take(&mut nf.uploads).into_iter().map(|(slot, verts)| (level, slot, verts)));
-            patches.extend(std::mem::take(&mut nf.patches).into_iter().map(|(slot, r, verts)| (level, slot, r, verts)));
+        if let Some(pv) = &mut self.planet {
+            // Planet tiles for this frame (M2): decided by the frame counter, so replays match.
+            let e = self.r.extent;
+            let th = (self.params.f32(self.pp.fov).to_radians() * 0.5).tan() as f64;
+            let v = crate::globe::View {
+                cam: DVec3::from(pv.flight.pos),
+                vel: DVec3::from(pv.flight.vel),
+                px_angle: 2.0 * th / e.height as f64,
+                frame: f,
+                cut: pv.cut,
+                coarser: self.params.i32(self.rp.planet_coarser).clamp(0, 4) as u32,
+            };
+            pv.draws = pv.globe.update(&v);
+            if let Some(c) = &mut pv.check
+                && c.idle()
+            {
+                // The one-pixel check (dev): the next shot goes out when the last is done.
+                let tiles = pv.draws.iter().filter(|d| !d.hidden).map(|d| (d.id, d.kind)).collect();
+                c.send(crate::flycheck::Shot {
+                    cam: v.cam,
+                    px_angle: v.px_angle,
+                    frame: f,
+                    alt_m: pv.flight.alt,
+                    tiles,
+                });
+            }
+            for (slot, kind, verts) in pv.globe.uploads.drain(..) {
+                self.r.planet_write(slot, kind, &verts)?;
+            }
+            for (slot, kind) in pv.globe.remesh.drain(..) {
+                self.r.planet_remesh(slot, kind)?;
+            }
+            if pv.cut {
+                self.r.planet_build_now()?;
+            }
+            pv.cut = false;
+        } else {
+            // Near-field tiles for this frame (R2): decided by the frame counter, so replays match.
+            let (mut uploads, mut patches) = (Vec::new(), Vec::new());
+            for (level, nf) in self.nearfield.iter_mut().enumerate() {
+                nf.update(f, DVec3::from(self.camera.pos));
+                uploads.extend(std::mem::take(&mut nf.uploads).into_iter().map(|(slot, verts)| (level, slot, verts)));
+                patches.extend(
+                    std::mem::take(&mut nf.patches).into_iter().map(|(slot, r, verts)| (level, slot, r, verts)),
+                );
+            }
+            self.r.upload_tiles(&uploads)?;
+            self.r.patch_tiles(&patches)?;
         }
-        self.r.upload_tiles(&uploads)?;
-        self.r.patch_tiles(&patches)?;
         let (instances, lights) = self.draw_lists(f);
 
         // Capture jobs due this frame.
@@ -1514,6 +1715,9 @@ impl Engine {
             Some(job)
         };
         let build_ms = ms(t_build);
+        if let Some(pv) = &self.planet {
+            self.hud.status = crate::playtest::flight_status(&pv.flight);
+        }
         let hud = self.hud.lines(self.hour_now(), self.r.frame_index());
         let scale = if self.r.extent.height >= 1200 { 2 } else { 1 };
         self.r.set_hud(&hud, scale);
@@ -1599,6 +1803,33 @@ impl Engine {
     }
 
     fn uniforms(&self, sky: &env::Sky, ticks: u64) -> FrameUniforms {
+        let mut u = self.site_uniforms(sky, ticks);
+        if let Some(pv) = &self.planet {
+            // The planet game: the camera in the local frame at the player, their height above
+            // the sea, and none of the site's weather, sand or water.
+            let f = &pv.flight;
+            let m = f.to_local();
+            let (fwd, right) = (m * f.forward(), m * f.right());
+            let up = right.cross(fwd).normalize();
+            let v3 = |v: DVec3, w: f32| [v.x as f32, v.y as f32, v.z as f32, w];
+            u.cam_right = v3(right, u.cam_right[3]);
+            u.cam_up = v3(up, u.cam_up[3]);
+            u.cam_fwd = v3(fwd, 0.0);
+            u.atmo[0] = ((DVec3::from(f.pos).length() - self.global().radius_m) / 1000.0) as f32;
+            u.ints[2] = 0;
+            u.cam_world = [0.0; 4];
+            u.wind = [1.0, 0.0, 0.0, 0.0];
+            u.sand = [0.0, 0.05, 0.0, 0.0];
+            u.cloud = [1e4, 0.0, 0.0, 0.0];
+            u.cloud2 = [0.0; 4];
+            // A level-0 cell: a quarter of the way round, over the tile's cells.
+            let cell0 = std::f64::consts::FRAC_PI_2 * self.global().radius_m / linger_planet::tile::TILE as f64;
+            u.planet = [1.0, 1.0e8, 4.0e-6, cell0 as f32];
+        }
+        u
+    }
+
+    fn site_uniforms(&self, sky: &env::Sky, ticks: u64) -> FrameUniforms {
         let fwd = self.camera.forward();
         let right = DVec3::new(self.camera.yaw.cos(), 0.0, self.camera.yaw.sin());
         let up = right.cross(fwd).normalize();
@@ -1635,7 +1866,7 @@ impl Engine {
                 self.frame_index() as u32,
                 self.tick as u32,
                 (self.scene.lights.len() + self.camera.lamp as usize).min(renderer::MAX_LIGHTS) as u32,
-                p.i32(rp.sky_samples) as u32,
+                p.i32(if self.planet.is_some() { rp.planet_sky_samples } else { rp.sky_samples }) as u32,
             ],
             eye: [
                 (ticks as f64 * TICK_DT) as f32,
@@ -1680,6 +1911,28 @@ impl Engine {
     }
 
     fn draw_lists(&self, frame: u64) -> (Vec<DrawInstance>, Vec<DrawLight>) {
+        if let Some(pv) = &self.planet {
+            let m = pv.flight.to_local();
+            let rot = Some(glam::DQuat::from_mat3(&m));
+            let cam = DVec3::from(pv.flight.pos);
+            let inst = pv
+                .draws
+                .iter()
+                .map(|d| DrawInstance {
+                    mesh: MeshKey::Planet(d.slot),
+                    material: crate::worldgen::MAT_LAND,
+                    pos: m * (d.centre - cam),
+                    yaw: 0.0,
+                    scale: 1.0,
+                    lean: glam::DVec2::ZERO,
+                    rot,
+                    mask: d.mask,
+                    // Bits 16 up: the tile's level, for the cell size a ray leaves it by.
+                    fade: d.fade | (d.id.level as u32) << 16,
+                })
+                .collect();
+            return (inst, Vec::new());
+        }
         let cam = DVec3::from(self.camera.pos);
         let mut inst = vec![DrawInstance {
             mesh: MeshKey::Ground,
@@ -1826,7 +2079,8 @@ impl Engine {
             let id = self.next_kernel;
             self.next_kernel += 1;
             let mut context = json!({"eye_adapted_cd_m2": self.eye[0], "sun_lux": sun_lux,
-                                     "render.sky_samples": self.params.i32(self.rp.sky_samples)});
+                                     "render.sky_samples": self.params.i32(self.rp.sky_samples),
+                                     "render.planet_sky_samples": self.params.i32(self.rp.planet_sky_samples)});
             if name == "delta_e" {
                 if self.reference_info.is_null() {
                     bail!("no reference yet: run reference.build first, with the camera still");
@@ -2053,6 +2307,10 @@ impl Engine {
         }
         let mut hc = StableHasher::default();
         hc.str(&serde_json::to_string(&self.camera).unwrap_or_default());
+        if let Some(pv) = &self.planet {
+            pv.flight.hash_into(&mut hc);
+            pv.globe.hash_into(&mut hc);
+        }
         let mut hp = StableHasher::default();
         self.params.hash_into(&mut hp);
         let mut ho = StableHasher::default();

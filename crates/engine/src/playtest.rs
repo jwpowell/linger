@@ -187,6 +187,42 @@ impl Engine {
     }
 }
 
+/// The planet game's keys (M2).
+pub const FLY_HELP: &[&str] = &[
+    "click  capture the mouse to look (Esc frees it)",
+    "W / S  fly the way you look, and back     A / D  sideways     Space / Ctrl  up, down",
+    "Shift  full speed: your height above the ground every second (without it, four tenths)",
+    "On the ground you walk (Shift: brisk). Space takes off again.",
+    "[ / ]  time -/+ 30 min (Shift: 5 min)     T  next time of day",
+    "O  back to orbit over this place     M  the map, centred here",
+    "N  write a note     H  hide this help",
+];
+
+fn metres(x: f64) -> String {
+    if x >= 100_000.0 {
+        format!("{:.0} km", x / 1000.0)
+    } else if x >= 1000.0 {
+        format!("{:.1} km", x / 1000.0)
+    } else {
+        format!("{x:.0} m")
+    }
+}
+
+/// The lines under the clock in the planet game: where the player is and how fast they may go.
+pub fn flight_status(f: &crate::flight::Flight) -> Vec<String> {
+    let (lat, lon, heading) = f.place();
+    let ns = if lat >= 0.0 { 'N' } else { 'S' };
+    let ew = if lon >= 0.0 { 'E' } else { 'W' };
+    vec![
+        format!("{:.3} {ns}  {:.3} {ew}   heading {heading:03.0}", lat.abs(), lon.abs()),
+        if f.walking {
+            "on foot".to_string()
+        } else {
+            format!("{} above the ground   up to {}/s", metres(f.alt), metres(f.speed(true)))
+        },
+    ]
+}
+
 /// What the HUD shows: the time, help, the note being typed, and short confirmations.
 pub struct Hud {
     /// Drawn at all: on in the windowed game, off headless unless asked (hud.show).
@@ -199,13 +235,15 @@ pub struct Hud {
     toast: Option<(String, Option<u64>)>,
     /// Lines the game keeps current under the clock (the spade's state).
     pub status: Vec<String>,
+    /// The planet game (M2): its own help, no scenarios.
+    pub planet: bool,
 }
 
 const TOAST_FRAMES: u64 = 240;
 
 impl Hud {
     pub fn new(visible: bool) -> Self {
-        Self { visible, help: true, note: None, toast: None, status: Vec::new() }
+        Self { visible, help: true, note: None, toast: None, status: Vec::new(), planet: false }
     }
 
     pub fn toast(&mut self, text: impl Into<String>) {
@@ -232,7 +270,10 @@ impl Hud {
                 out.push(t.clone());
             }
         }
-        if self.help {
+        if self.help && self.planet {
+            out.push(String::new());
+            out.extend(FLY_HELP.iter().map(|s| s.to_string()));
+        } else if self.help {
             out.push(String::new());
             out.extend(HELP.iter().map(|s| s.to_string()));
             for (i, s) in SCENARIOS.iter().enumerate() {
@@ -262,9 +303,20 @@ pub enum Control {
     Hand,
     /// Bring a storm front in from upwind, or clear it (W5).
     Front,
+    /// The planet game (M2): back up to orbit over the place the player is.
+    Orbit,
 }
 
 impl Control {
+    /// The keys of the planet game: time, help and orbit.
+    pub fn from_fly_key(name: &str, fine: bool) -> Option<Self> {
+        match name {
+            "BracketLeft" | "BracketRight" | "KeyT" | "KeyH" => Self::from_key(name, fine),
+            "KeyO" => Some(Control::Orbit),
+            _ => None,
+        }
+    }
+
     /// From a key name (winit KeyCode spelling: BracketLeft, KeyT, Digit3 ...); `fine` is Shift.
     pub fn from_key(name: &str, fine: bool) -> Option<Self> {
         let step = if fine { 5.0 / 60.0 } else { 0.5 };
@@ -304,6 +356,16 @@ impl Engine {
                 self.set_hour(next.1)?;
             }
             Control::Help => self.hud.help = !self.hud.help,
+            Control::Orbit => {
+                let g = self.global();
+                let Some(pv) = &mut self.planet else { return Ok(()) };
+                let (lat, lon, _) = pv.flight.place();
+                let s = crate::engine::FlyStart { lat, ..crate::engine::FlyStart::orbit(lon) };
+                let f = crate::flight::Flight::at(g, &mut pv.probe, s.lat, s.lon, s.alt_m, s.heading_deg, s.pitch_deg);
+                self.hud.toast("Back in orbit");
+                self.commit(Change::Fly { flight: f })?;
+                self.commit(Change::EyeSettle)?;
+            }
             Control::Spade => {
                 self.spade_use()?;
             }

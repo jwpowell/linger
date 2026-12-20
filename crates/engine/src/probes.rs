@@ -271,6 +271,10 @@ pub fn summarize(run: &KernelRun) -> Value {
                 "p999": opt(quantile(&bins, 0.999, 1e-3)), "max": opt(max),
             })
         }
+        "nan" => json!({
+            "metric": "pixels whose radiance is not finite (NaN or infinity), summed over the frames",
+            "radiance": p[0], "history": p[1], "pixels": p[2], "pass": p[0] == 0.0 && p[1] == 0.0,
+        }),
         "darkness" => {
             let max_ratio = f32::from_bits(bins[KERNEL_BINS - 1] as u32) as f64;
             json!({

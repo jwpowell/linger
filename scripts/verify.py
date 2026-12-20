@@ -13,11 +13,14 @@ Suites (requirement ids from the spec):
                (the PG1 entry probes) are recorded with their pass lines
   determinism  P4/I1: the replay reproduces every capture and state checkpoint, and a second replay
                ends in the same state; base-world generation is pinned by unit tests in check.sh
+  planet       M2: scripted descents at -30 over hills, coast and plain land, with no drawn tile over one
+               pixel from its finest version, no non-finite pixel, 60 fps and no frame over 50 ms; the image change of a
+               detail level (every tile one level coarser) under the ΔE line; the planet session replays
 
 Exit code 0 when every suite that gates passes. Appearance probes that are known to fail before R1/R2
 are reported as "tracked" and do not fail the run (see TRACKED below); everything else gates.
 
-Usage: scripts/verify.py [--quick] [--port N]
+Usage: scripts/verify.py [--quick] [--port N] [--suite planet]   (--suite runs that suite alone)
 """
 import atexit
 import json
@@ -33,6 +36,11 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 QUICK = "--quick" in sys.argv
 PORT = int(sys.argv[sys.argv.index("--port") + 1]) if "--port" in sys.argv else 47813
 ADDR = ("127.0.0.1", PORT)
+ONLY = sys.argv[sys.argv.index("--suite") + 1] if "--suite" in sys.argv else None
+
+# M2: descents from orbit at -30 degrees over three kinds of ground on seed 1 (lat, lon).
+DESCENTS = [("hills", 16, 172), ("coast", 20, 30), ("plain", 0, -60)]
+DELTA_E_MEAN_MAX = 2.0  # probes.rs, the engine's line for a detail level (R3, B11)
 
 # Probe pass lines that are expected to fail until the named milestone lands. They are measured and
 # reported every run but do not fail it. Remove an entry when its milestone claims the pass line.
@@ -121,6 +129,45 @@ def audio_suite(L, out):
     return cases
 
 
+def planet_suite(bin_, out):
+    """M2 done-when lines, in the planet game: one-pixel check and frame times on descents, the
+    image change a detail level makes, and a replay of the session that ends in the same state."""
+    addr = (ADDR[0], ADDR[1] + 1)
+    log = open(os.path.join(out, "planet.log"), "w")
+    game = spawn([bin_, "--fly", "--headless", "--size", "2560x1440", "--link", f"{addr[0]}:{addr[1]}"],
+                 cwd=ROOT, stdout=subprocess.PIPE, stderr=log, text=True)
+    cases = []
+    L = Link(addr)
+    time.sleep(3)
+    for name, lat, lon in (DESCENTS[:1] if QUICK else DESCENTS):
+        r = L.call("script.run", path="scripts/luau/descent.luau", wait=True,
+                   args={"lat": lat, "lon": lon, "pitch": -30})["result"]
+        c, t = r["check"], r["timings"]
+        gpu = t["gpu_ms"]["total"]
+        cases.append({"case": f"descent over {name}", "landed": r["landed"], "seconds": r["seconds"],
+                      "samples": c["samples"], "over_one_px": c["over_one_px"], "max_px": c["max_px"],
+                      "fps": t["fps"], "frames_over_50ms": t["frames_over_50ms"], "gpu_max_ms": gpu["max"],
+                      "starved": r["most"]["starved"], "nan_pixels": r["nan_pixels"],
+                      "pass": r["landed"] and c["samples"] > 1000 and c["over_one_px"] == 0 and r["nan_pixels"] == 0
+                              and t["fps"] >= 59 and t["frames_over_50ms"] == 0})
+    rows = L.call("script.run", path="scripts/luau/planet_lod_ab.luau", wait=True,
+                  args={"alts": [3.0e5, 3.0e3, 30] if QUICK else [3.0e6, 3.0e5, 3.0e4, 3.0e3, 300, 30, 1.65],
+                        "pitches": [-89, -20]})["result"]
+    worst = max(r["coarser"]["mean"] for r in rows)
+    cases.append({"case": "a detail level's image change", "views": len(rows), "worst_mean_delta_e": worst,
+                  "worst_floor": max(r["floor"]["mean"] for r in rows), "pass": worst <= DELTA_E_MEAN_MAX})
+    L.call("quit")
+    end = json.loads(game.communicate(timeout=60)[0])
+    rp = spawn([bin_, "--replay", end["session"]], cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    o, e = rp.communicate()
+    r = json.loads(o) if o.strip().startswith("{") else {"error": e[-2000:]}
+    cases.append({"case": "the planet session replays", "states": [r.get("states_matched"), r.get("states_checked")],
+                  "end": [end["state_hash"]["total"], r.get("state_hash", {}).get("total")],
+                  "pass": not r.get("mismatched") and r.get("states_matched") == r.get("states_checked")
+                          and r.get("state_hash", {}).get("total") == end["state_hash"]["total"]})
+    return cases
+
+
 # Every game this script starts runs in its own process group, killed however the script ends
 # (exception, Ctrl-C, SIGTERM from a timeout), so no headless game is ever left behind.
 CHILDREN = []
@@ -158,10 +205,16 @@ def main():
     commit = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=ROOT, capture_output=True, text=True).stdout.strip()
     dirty = bool(subprocess.run(["git", "status", "--porcelain"], cwd=ROOT, capture_output=True, text=True).stdout.strip())
     bin_ = os.path.join(ROOT, "target", "release", "linger")
+    if ONLY == "planet":
+        cases = planet_suite(bin_, out)
+        json.dump({"stamp": stamp, "commit": commit, "dirty": dirty, "planet": cases},
+                  open(os.path.join(out, "report.json"), "w"), indent=2)
+        print(json.dumps(cases, indent=2))
+        sys.exit(0 if all(c["pass"] for c in cases) else 1)
     log = open(os.path.join(out, "game.log"), "w")
     game = spawn([bin_, "--headless", "--size", "2560x1440", "--link", f"{ADDR[0]}:{ADDR[1]}"],
                             cwd=ROOT, stdout=subprocess.PIPE, stderr=log, text=True)
-    results = {"budget": [], "darkness": [], "appearance": [], "determinism": {}, "audio": []}
+    results = {"budget": [], "darkness": [], "appearance": [], "determinism": {}, "audio": [], "planet": []}
     try:
         L = Link(ADDR)
         time.sleep(3)
@@ -215,6 +268,7 @@ def main():
                     })
         results["audio"] = audio_suite(L, out)
         L.call("quit")
+        results["planet"] = planet_suite(bin_, out)
     except Exception as e:
         game.kill()
         raise SystemExit(f"verify: {e}")
@@ -249,7 +303,7 @@ def main():
             return ok
         return all(c["pass"] for c in results[name])
 
-    suites = {s: suite_pass(s) for s in ("budget", "darkness", "appearance", "determinism", "audio")}
+    suites = {s: suite_pass(s) for s in ("budget", "darkness", "appearance", "determinism", "audio", "planet")}
     tracked = {p: {"milestone": m, "failing_cases": [a["case"] for a in results["appearance"] if not a[p]["pass"]]} for p, m in TRACKED.items()}
     report = {"stamp": stamp, "commit": commit, "dirty": dirty, "quick": QUICK, "suites": suites, "tracked": tracked,
               "results": results, "session": session}
@@ -264,6 +318,9 @@ def main():
     md += ["", "## Appearance", "", "| Case | ΔE mean | ΔE p95 | lum ratio | shimmer p95 | grain σ | grain rms (1,2,4 px) |", "| --- | --- | --- | --- | --- | --- | --- |"]
     md += [f"| {a['case']} | {a['delta_e']['mean']} | {a['delta_e']['p95']} | {a['delta_e']['luminance_ratio']} | {a['shimmer']['p95']} | {a['grain']['sigma']} | {a['grain']['rms']} |" for a in results["appearance"]]
     md += ["", "Tracked (measured, not gating yet): " + ", ".join(f"{p} until {m['milestone']}" for p, m in tracked.items()), ""]
+    md += ["## Planet (M2)", "", "| Case | Result | Numbers |", "| --- | --- | --- |"]
+    md += [f"| {c['case']} | {'pass' if c['pass'] else 'FAIL'} | {json.dumps({k: v for k, v in c.items() if k not in ('case', 'pass')})} |"
+           for c in results["planet"]] + [""]
     d = results["determinism"]
     md += ["## Determinism", "", f"Replay: {d['captures'][0]}/{d['captures'][1]} captures, {d['states'][0]}/{d['states'][1]} states over {d['frames']} frames; "
            f"end state live {d['live_end_state']}, replays {d['replay_end_states'][0]} and {d['replay_end_states'][1]}.", ""]

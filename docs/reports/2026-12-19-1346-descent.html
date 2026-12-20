@@ -1,0 +1,297 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="report-id" content="b57e6cc0">
+<title>Linger report, 2026-12-19 13:46 CST: the descent flies, first numbers (M2)</title>
+<style>
+  :root {
+    --surface: #ffffff; --panel: #f6f6f4; --text: #191919; --text-2: #666666; --rule: #e2e2df;
+    --s1: #257de0; --accent: #f47230; --band: #e9e9e6; --good: #0aac23; --bad: #dc3c3d; --open: #b07a00;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --surface: #191919; --panel: #222220; --text: #efefef; --text-2: #9c9c9c; --rule: #383836;
+      --s1: #338ced; --accent: #e76624; --band: #333331; --good: #0aac23; --bad: #eb6263; --open: #d9a52a;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--surface); color: var(--text);
+         font: 16px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 980px; margin: 0 auto; padding: 32px 24px 64px; }
+  h1 { font-size: 28px; line-height: 1.2; margin: 0 0 4px; }
+  h2 { font-size: 20px; margin: 40px 0 10px; padding-top: 16px; border-top: 1px solid var(--rule); }
+  h3 { font-size: 16px; margin: 20px 0 6px; }
+  p, li { max-width: 72ch; }
+  .meta { color: var(--text-2); font-size: 14px; margin-bottom: 20px; }
+  .tldr { background: var(--panel); border-radius: 10px; padding: 16px 22px; }
+  .tldr ul { margin: 6px 0 0; padding-left: 20px; }
+  .tldr li { margin: 4px 0; }
+  .status { display: grid; grid-template-columns: 26px 1fr; gap: 6px 10px; margin: 12px 0; }
+  .dot { width: 14px; height: 14px; border-radius: 50%; margin-top: 5px; }
+  .dot.met { background: var(--good); } .dot.not { background: var(--bad); } .dot.open { background: var(--open); }
+  .status .why { color: var(--text-2); font-size: 14px; }
+  figure { margin: 18px 0; }
+  figcaption { color: var(--text-2); font-size: 14px; margin-top: 6px; max-width: 80ch; }
+  .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  .pair img, .single img { width: 100%; height: auto; border-radius: 6px; display: block; }
+  .single { max-width: 460px; }
+  .trio { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 12px; }
+  .trio img { width: 100%; height: auto; border-radius: 6px; display: block; }
+  .trio div { font-size: 13px; color: var(--text-2); margin-top: 4px; }
+  .legend.dots span::before { border-radius: 50%; }
+  .chain { display: flex; flex-wrap: wrap; align-items: stretch; gap: 0; margin: 14px 0; }
+  .chain div { background: var(--panel); border-radius: 8px; padding: 10px 12px; flex: 1 1 150px; font-size: 14px; }
+  .chain div b { display: block; font-size: 13px; color: var(--text-2); font-weight: 600; margin-bottom: 2px; }
+  .chain .arrow { flex: 0 0 22px; background: none; padding: 0; display: flex; align-items: center;
+                  justify-content: center; color: var(--text-2); font-size: 18px; }
+  .chain .hot { outline: 2px solid var(--accent); }
+  .chart { width: 100%; height: auto; font: 13px system-ui, sans-serif; }
+  .chart .label { fill: var(--text); } .chart .tick, .chart .note { fill: var(--text-2); font-size: 12px; }
+  .chart .grid { stroke: var(--rule); stroke-width: 1; }
+  .chart .band { fill: var(--band); }
+  .chart .m-real { fill: var(--text-2); } .chart .m-now { fill: var(--text); }
+  .chart .m-try { fill: var(--s1); } .chart .m-diag { fill: var(--accent); }
+  .chart .val { fill: var(--text-2); font-size: 12px; }
+  .chart .d-flow { fill: var(--s1); } .chart .d-div { fill: var(--accent); }
+  .chart .d-flow, .chart .d-div { stroke: var(--surface); stroke-width: 2; }
+  .chart .link { stroke: var(--rule); stroke-width: 2; }
+  .chart .hit:hover circle { stroke: var(--text); stroke-width: 1.5; }
+  .chart .hit:hover rect + rect { stroke: var(--text); stroke-width: 1.5; }
+  .legend { display: flex; gap: 18px; flex-wrap: wrap; font-size: 13px; color: var(--text-2); margin: 4px 0 0; }
+  .legend span::before { content: ""; display: inline-block; width: 12px; height: 12px; border-radius: 3px;
+                         margin-right: 6px; vertical-align: -1px; background: var(--c); }
+  table { border-collapse: collapse; font-size: 14px; margin: 10px 0; }
+  th, td { text-align: left; padding: 6px 12px 6px 0; border-bottom: 1px solid var(--rule); vertical-align: top; }
+  th { color: var(--text-2); font-weight: 600; }
+  ol li, ul li { margin: 6px 0; }
+  .q { background: var(--panel); border-radius: 8px; padding: 12px 16px; margin: 10px 0; }
+  .q b { display: block; }
+  .small { font-size: 14px; color: var(--text-2); }
+  details { margin: 8px 0; } summary { cursor: pointer; color: var(--text-2); font-size: 14px; }
+  .ref { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--text-2); background: var(--band);
+         border: 0; border-radius: 4px; padding: 2px 7px; cursor: pointer; vertical-align: 1px; }
+  .ref:hover { color: var(--text); } .ref.copied::after { content: " copied"; color: var(--good); }
+  .q .ref { margin-right: 8px; } .q b { display: inline; } .q .qt { display: block; margin-bottom: 4px; }
+  @media (max-width: 700px) { .pair, .trio { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<main>
+<h1>The descent flies from orbit to standing; first numbers are in</h1>
+<div class="meta"><button class="ref" data-copy="b57e6cc0" title="Click to copy; paste it in chat to refer to this report">b57e6cc0</button>
+  Report of 2026-12-19, 13:46 CST · Milestone M2 (descent) · Work on branch
+  <code>claude/descent</code>, not merged, not yet a playtest · Written by Claude for Jeremy</div>
+
+<div class="tldr">
+<b>In short</b>
+<ul>
+  <li><b>State:</b> the planet of the map is now drawn in 3D inside the game. An agent can start in orbit, fly
+    down at the speed limit and stand on the ground. You cannot play it yet: there is no playtest build, and the
+    map and the flight are not joined.</li>
+  <li><b>First measurement</b> (one scripted descent, straight down over hills, 2560 x 1440): 15.9 s from orbit to
+    standing; the worst drawn tile was 0.80 pixels from its finest version (limit 1); 60 frames a second with no
+    frame over 50 ms. One descent at one place is not the milestone's proof yet.</li>
+  <li><b>Learned:</b> the way of drawing is settled (decision 0029). What is left is measuring more paths, tuning,
+    and joining it to the map. That is why this is the point to hand the work from Fable to Opus.</li>
+  <li><b>Next:</b> the image-change measure on slanted descents at three places, then the map hand-over and
+    <code>playtest-9</code>. First thing you will see: start in orbit, fly down, land, walk.</li>
+</ul>
+</div>
+
+<h2>Where the milestone stands</h2>
+<p class="small">The done-when lines of M2 in <code>docs/Linger.md</code>. Green: met. Amber: not yet judged. Red: not met.
+None is green yet, because each has been measured on one descent only, or not at all.</p>
+<div class="status">
+  <div class="dot open"></div><div><b>No drawn tile more than one pixel from its finest version; image change between
+    detail levels under the engine's threshold.</b>
+    <div class="why">First half: worst 0.80 px, none over 1 px, in 4,194 points on one descent. Too few points (12
+    moments of the descent) and one path. Second half: not measured yet.</div></div>
+  <div class="dot open"></div><div><b>60 frames a second, no frame over 50 ms, for the whole descent.</b>
+    <div class="why">Held on that descent: longest frame 16.7 ms of 1,014. The graphics card was busy 15.8 ms of
+    each 16.7 ms at the worst 1 % of frames, so there is almost no margin. Measured without a window; not yet
+    with one.</div></div>
+  <div class="dot open"></div><div><b>Flight speed limited by height above ground, and the generator keeps up.</b>
+    <div class="why">The limit is in (your own altitude per second, tested). On that descent no frame had to wait
+    for a tile. Straight down only; a slanted descent covers far more ground and is the harder case.</div></div>
+  <div class="dot open"></div><div><b>The terrain matches the map.</b>
+    <div class="why">Both are drawn from the same tiles, so it should hold by construction. The check that proves it
+    is not written.</div></div>
+  <div class="dot open"></div><div><b>Heightfield down to 1 m; nothing rules out arches and caves.</b>
+    <div class="why">The finest ground has 1.2 m cells, not 1 m (see <button class="ref" data-copy="b57e6cc0#q3" title="Click to copy">b57e6cc0#q3</button>). The ground is ordinary
+    triangle meshes in a ray-traced scene, so overhangs can be added later.</div></div>
+</div>
+
+<h2>The problem, from the top</h2>
+<div class="chain">
+  <div><b>Promise</b>The ground you land on is the ground you saw from orbit.</div>
+  <div class="arrow">→</div>
+  <div><b>Rule</b>A coarser picture of the land is shown only while it is under a pixel from the finest one.</div>
+  <div class="arrow">→</div>
+  <div><b>Mechanism</b>The planet is cut into tiles at 17 levels of detail. A tile is replaced by its four finer
+    children when its cells grow past 3 pixels.</div>
+  <div class="arrow">→</div>
+  <div><b>Side effect</b>The children must be made, sent to the graphics card and faded in before they are
+    needed, while the player falls at their altitude per second.</div>
+  <div class="arrow">→</div>
+  <div class="hot"><b>Why it matters</b>Too late and the land pops; too many tiles and the frame rate or the
+    memory goes.</div>
+</div>
+<p>The six pictures below are one place (16 N 172 E, hills 1,450 m up) at mid-morning, from the running game.
+The look is clay with sun, sky and shadows, as the milestone asks. The relief is soft from high up: these are
+still the rolling hills of M1; ranges are M2.5. Seen and not yet explained: a faint straight band across the
+land in the first picture, and stills that look soft for a moment after a jump (12 km, 600 m).</p>
+<div class="pair">
+  <figure><img src="2026-12-19-1346-descent/1-orbit.jpg" alt="The planet from 14,000 km"><figcaption>14,000 km: the start.</figcaption></figure>
+  <figure><img src="2026-12-19-1346-descent/2-1500km.jpg" alt="From 1,500 km"><figcaption>1,500 km.</figcaption></figure>
+  <figure><img src="2026-12-19-1346-descent/3-120km.jpg" alt="From 120 km"><figcaption>120 km: the air is a thin blue line.</figcaption></figure>
+  <figure><img src="2026-12-19-1346-descent/4-12km.jpg" alt="From 12 km"><figcaption>12 km: airliner height.</figcaption></figure>
+  <figure><img src="2026-12-19-1346-descent/5-600m.jpg" alt="From 600 m"><figcaption>600 m.</figcaption></figure>
+  <figure><img src="2026-12-19-1346-descent/6-ground.jpg" alt="Standing on the ground"><figcaption>Standing, eye height 1.65 m.</figcaption></figure>
+</div>
+
+<h2>What was built, and four faults found on the way</h2>
+<p>The descent is drawn by the game's own renderer from the map's tiles (decision 0029), not by a new program.
+That keeps the sun, the shadows, the sky and the measuring tools that M3 will stand in. The alternatives were a
+simpler ray march over the map's height picture (too slow near the ground, and a second way of making shadows)
+and a separate program (it would copy the tools the milestone is measured with).</p>
+<table>
+<tr><th>Fault seen</th><th>Cause</th><th>Fix</th></tr>
+<tr><td>The planet was a white disc from orbit.</td><td>The eye model adapted to the black of space.</td>
+  <td>In the planet game the eye adapts to what is in the middle of the view.</td></tr>
+<tr><td>Dark hairlines along ridge crests on the ground.</td><td>At a crest the detailed surface already faces
+  away while its coarser mesh is still seen; the renderer turned that light upside down. (Two wrong guesses
+  first: gaps between tiles, then shadows between tiles.)</td><td>The light is turned just far enough to face the
+  viewer.</td></tr>
+<tr><td>A quilt of darker squares on the sea from orbit.</td><td>A flat facet under the curve of the sea is
+  kilometres too low from that far, and the air is lit by height.</td><td>The air's light is reckoned to the
+  ground's own height.</td></tr>
+<tr><td>All memory slots full at 100 m.</td><td>Every tile's children were loaded early, in all directions.</td>
+  <td>Tiles are ordered by where the player will be in half a second.</td></tr>
+</table>
+
+<h2>What we found</h2>
+<p>One scripted descent: start 14,000 km over the hills, hold forward and Shift straight down until standing.
+2560 x 1440, no window, development build.</p>
+<table>
+<tr><th>Measure</th><th>Result</th><th>Against</th></tr>
+<tr><td>Orbit to standing</td><td>15.9 s</td><td>no line; see <button class="ref" data-copy="b57e6cc0#q1" title="Click to copy">b57e6cc0#q1</button></td></tr>
+<tr><td>Worst tile, distance from its finest version</td><td>0.80 px</td><td>limit 1 px</td></tr>
+<tr><td>The same for half, 95 % and 99 % of points</td><td>0.05, 0.10, 0.20 px</td><td>limit 1 px</td></tr>
+<tr><td>Points measured</td><td>4,194 at 12 moments</td><td>too few; the check is slow</td></tr>
+<tr><td>Frame rate; longest frame</td><td>60 a second; 16.7 ms</td><td>60; limit 50 ms</td></tr>
+<tr><td>Graphics card time a frame: typical, worst 1 %, worst</td><td>13.8, 15.8, 16.8 ms</td><td>16.7 ms is a full frame</td></tr>
+<tr><td>Longest wait of a frame for a tile</td><td>0 ms</td><td>the generator kept up</td></tr>
+<tr><td>Tiles made; most drawn at once</td><td>2,240; 1,218</td><td>room for 2,560</td></tr>
+<tr><td>Graphics memory for the ground</td><td>3.6 GB</td><td>the card has 16 GB</td></tr>
+</table>
+<figure>
+<svg class="chart" viewBox="0 0 920 262" role="img" aria-label="Tiles drawn against altitude during the descent">
+<line class="grid" x1="60" x2="900" y1="210.0" y2="210.0"/><text class="tick" x="52" y="214.0" text-anchor="end">0</text>
+<line class="grid" x1="60" x2="900" y1="162.5" y2="162.5"/><text class="tick" x="52" y="166.5" text-anchor="end">350</text>
+<line class="grid" x1="60" x2="900" y1="115.0" y2="115.0"/><text class="tick" x="52" y="119.0" text-anchor="end">700</text>
+<line class="grid" x1="60" x2="900" y1="67.5" y2="67.5"/><text class="tick" x="52" y="71.5" text-anchor="end">1,050</text>
+<line class="grid" x1="60" x2="900" y1="20.0" y2="20.0"/><text class="tick" x="52" y="24.0" text-anchor="end">1,400</text>
+<text class="tick" x="84.0" y="230" text-anchor="middle">10,000 km</text>
+<text class="tick" x="204.0" y="230" text-anchor="middle">1,000 km</text>
+<text class="tick" x="324.0" y="230" text-anchor="middle">100 km</text>
+<text class="tick" x="444.0" y="230" text-anchor="middle">10 km</text>
+<text class="tick" x="564.0" y="230" text-anchor="middle">1 km</text>
+<text class="tick" x="684.0" y="230" text-anchor="middle">100 m</text>
+<text class="tick" x="804.0" y="230" text-anchor="middle">10 m</text>
+<text class="note" x="60" y="252">height above the ground (each step is ten times lower)</text>
+<text class="note" x="60" y="12">tiles drawn</text>
+<polyline fill="none" stroke="var(--s1)" stroke-width="2" points="67.5,206.7 140.7,185.0 214.2,159.5 287.8,137.1 361.3,118.7 434.8,93.2 508.3,69.3 581.7,45.4 655.2,46.7 728.6,47.6 802.1,48.0 876.3,48.0"/>
+<g class="hit"><circle cx="67.5" cy="206.7" r="12" fill="transparent"/><circle cx="67.5" cy="206.7" r="4.5" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"/><title>13,717 km up: 24 tiles drawn, finest level 2, 28 on order</title></g>
+<g class="hit"><circle cx="140.7" cy="185.0" r="12" fill="transparent"/><circle cx="140.7" cy="185.0" r="4.5" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"/><title>3,370 km up: 184 tiles drawn, finest level 4, 24 on order</title></g>
+<g class="hit"><circle cx="214.2" cy="159.5" r="12" fill="transparent"/><circle cx="214.2" cy="159.5" r="4.5" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"/><title>822 km up: 372 tiles drawn, finest level 6, 36 on order</title></g>
+<g class="hit"><circle cx="287.8" cy="137.1" r="12" fill="transparent"/><circle cx="287.8" cy="137.1" r="4.5" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"/><title>200 km up: 537 tiles drawn, finest level 8, 32 on order</title></g>
+<g class="hit"><circle cx="361.3" cy="118.7" r="12" fill="transparent"/><circle cx="361.3" cy="118.7" r="4.5" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"/><title>49 km up: 673 tiles drawn, finest level 11, 44 on order</title></g>
+<g class="hit"><circle cx="434.8" cy="93.2" r="12" fill="transparent"/><circle cx="434.8" cy="93.2" r="4.5" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"/><title>12 km up: 861 tiles drawn, finest level 13, 32 on order</title></g>
+<g class="hit"><circle cx="508.3" cy="69.3" r="12" fill="transparent"/><circle cx="508.3" cy="69.3" r="4.5" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"/><title>3 km up: 1,037 tiles drawn, finest level 15, 24 on order</title></g>
+<g class="hit"><circle cx="581.7" cy="45.4" r="12" fill="transparent"/><circle cx="581.7" cy="45.4" r="4.5" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"/><title>712 m up: 1,213 tiles drawn, finest level 16, 8 on order</title></g>
+<g class="hit"><circle cx="655.2" cy="46.7" r="12" fill="transparent"/><circle cx="655.2" cy="46.7" r="4.5" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"/><title>174 m up: 1,203 tiles drawn, finest level 16, 0 on order</title></g>
+<g class="hit"><circle cx="728.6" cy="47.6" r="12" fill="transparent"/><circle cx="728.6" cy="47.6" r="4.5" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"/><title>42 m up: 1,197 tiles drawn, finest level 16, 0 on order</title></g>
+<g class="hit"><circle cx="802.1" cy="48.0" r="12" fill="transparent"/><circle cx="802.1" cy="48.0" r="4.5" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"/><title>10 m up: 1,194 tiles drawn, finest level 16, 0 on order</title></g>
+<g class="hit"><circle cx="876.3" cy="48.0" r="12" fill="transparent"/><circle cx="876.3" cy="48.0" r="4.5" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"/><title>2 m up: 1,194 tiles drawn, finest level 16, 0 on order</title></g>
+<text class="label" x="69.5" y="172.7">24 in orbit</text>
+<text class="label" x="868.3" y="36.0" text-anchor="end">1,194 standing</text>
+</svg>
+<figcaption>Tiles drawn at once during the descent. Every tenfold drop in height adds nearly 300 tiles, until the
+finest level is reached near 700 m. Tiles are kept all around the player, not only in view, so that turning the
+head never shows coarse ground. Hover a point for its numbers.</figcaption>
+</figure>
+<p>Two things in these numbers are not comfortable. The worst error (0.80 px) came from one tile that was given a
+coarser mesh than its ground asked for, because a memory cap was reached: 20 tiles were treated so. And the
+graphics card has no spare time at this window size. Both are tuning, not design.</p>
+
+<h2>Open questions</h2>
+<div class="q" id="q1">
+  <span class="qt"><button class="ref" data-copy="b57e6cc0#q1" title="Click to copy">b57e6cc0#q1</button><b>Is 16 seconds from orbit to the ground the feel you want?</b></span>
+  At the proposed limit (your own altitude per second, with Shift) the height halves every 0.7 s, so the whole
+  descent is 16 s. Without Shift it is 0.4 altitudes per second: 40 s. The limit is one number. Slower is easier
+  on the generator; faster is harder.
+  <br><br><b>Recommendation:</b> keep it, and judge it in <code>playtest-9</code> with the controls in your hands.
+</div>
+<div class="q" id="q2">
+  <span class="qt"><button class="ref" data-copy="b57e6cc0#q2" title="Click to copy">b57e6cc0#q2</button><b>The sea is a level clay surface you can land and walk on. Good enough for M2?</b></span>
+  Water is not in this milestone. The other choice is to refuse a landing on the sea, which is a rule to invent.
+  <br><br><b>Recommendation:</b> leave it, and say so in the playtest notes.
+</div>
+<div class="q" id="q3">
+  <span class="qt"><button class="ref" data-copy="b57e6cc0#q3" title="Click to copy">b57e6cc0#q3</button><b>The finest ground has 1.2 m cells; the line says "down to 1 m". Accept 1.2 m?</b></span>
+  Detail levels halve, so the choices are 1.2 m or 0.6 m. Going to 0.6 m adds one more level around the player
+  (roughly 50 more full-detail tiles within 250 m). M3's near field goes to centimetres anyway.
+  <br><br><b>Recommendation:</b> accept 1.2 m for M2 and change the line to say so; go to 0.6 m only if walking
+  on it looks faceted in the playtest.
+</div>
+
+<h2>Planned next steps</h2>
+<ol>
+  <li id="n1"><button class="ref" data-copy="b57e6cc0#n1" title="Click to copy">b57e6cc0#n1</button> Measure the image change between detail levels on the descent, and fly slanted
+    descents at three places (hills, a coast, a plain). <i>Shows as:</i> the first done-when line with numbers
+    for both halves, on three paths.</li>
+  <li id="n2"><button class="ref" data-copy="b57e6cc0#n2" title="Click to copy">b57e6cc0#n2</button> Make the check faster so it sees hundreds of moments a descent, and lift the memory
+    cap that coarsened 20 tiles. <i>Shows as:</i> a worst error well under 0.8 px.</li>
+  <li id="n3"><button class="ref" data-copy="b57e6cc0#n3" title="Click to copy">b57e6cc0#n3</button> Buy back graphics time at 2560 x 1440. <i>Shows as:</i> worst frame under 14 ms on the
+    card, in a window.</li>
+  <li id="n4"><button class="ref" data-copy="b57e6cc0#n4" title="Click to copy">b57e6cc0#n4</button> The check that the terrain matches the map at the same points. <i>Shows as:</i> a
+    pass in the gate.</li>
+  <li id="n5"><button class="ref" data-copy="b57e6cc0#n5" title="Click to copy">b57e6cc0#n5</button> Join map and flight: pick a point on the map and fly there; a key to go back.
+    Drive it with real input, then <code>playtest-9</code>. <i>Shows as:</i> you start in orbit, fly down, land
+    and walk.</li>
+</ol>
+<p class="small">Carried over from M1's merge, not started: the frame-rate suite fails on the walking game
+(30 to 50 frames a second), and the dusk shimmer views need re-aiming at the new site.</p>
+
+<h2>Words used here</h2>
+<details><summary>Glossary</summary>
+<ul>
+  <li><b>Tile:</b> a square patch of the planet, 128 x 128 cells, at one level of detail. The same tiles the map draws.</li>
+  <li><b>Level:</b> each level halves the cell size. Level 0 cells are 78 km; level 16, the finest drawn, 1.2 m.</li>
+  <li><b>Finest version:</b> the ground of level 16 at the same spot.</li>
+  <li><b>Mesh:</b> the triangles a tile is drawn with. Flat tiles get fewer triangles; their light still comes from every cell.</li>
+  <li><b>Cross-fade:</b> a tile and its four children are both drawn for a quarter of a second, pixel by pixel more of the children.</li>
+  <li><b>The check:</b> <code>fly.check</code>, which measures drawn tiles against the finest level in pixels.</li>
+  <li><b>Scripted descent:</b> <code>scripts/luau/descent.luau</code>, the same flight every time, reporting numbers.</li>
+  <li><b>Structures:</b> what the graphics card builds from a mesh to trace rays against it.</li>
+</ul>
+</details>
+</main>
+<script>
+// Click an id chip to copy it (report id, or report#q1 for a question) for use in chat.
+function copyText(t) {
+  if (navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(t);
+  const a = document.createElement('textarea'); a.value = t; document.body.appendChild(a); a.select();
+  const ok = document.execCommand('copy'); a.remove();
+  return ok ? Promise.resolve() : Promise.reject();
+}
+document.querySelectorAll('.ref[data-copy]').forEach(el => el.addEventListener('click', () => {
+  copyText(el.dataset.copy).then(() => {
+    el.classList.add('copied'); setTimeout(() => el.classList.remove('copied'), 1200);
+  });
+}));
+</script>
+</body>
+</html>

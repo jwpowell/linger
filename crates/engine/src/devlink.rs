@@ -44,6 +44,19 @@ pub const METHODS: &[(&str, &str)] = &[
     ("overlay.remove", "{seq} Remove one overlay entry"),
     ("overlay.clear", "Remove the whole overlay"),
     ("camera.get", ""),
+    ("fly.goto", "{lat, lon, alt_m?, heading_deg?, pitch_deg?} Planet game: put the player over a place (a jump)"),
+    (
+        "fly.check",
+        "{start?, stop?} Planet game: how far the drawn tiles lie from the finest level, in pixels (M2). start begins a tally, stop ends it (a shot still being measured is left out); either way replies with the tally so far",
+    ),
+    (
+        "fly.ground",
+        "{points: [[lat, lon],...], level?: 10} Planet game: ground elevation (m, negative under the sea) at places",
+    ),
+    (
+        "fly.state",
+        "{reset?} Planet game: where the player is, how high, and the tiles drawn; reset clears the worst-case counters",
+    ),
     ("camera.set", "{pos?, yaw_deg?, pitch_deg?} A dev view; walking returns to the ground"),
     ("view.save", "{name}"),
     ("view.goto", "{name}"),
@@ -96,7 +109,10 @@ pub const METHODS: &[(&str, &str)] = &[
     ("probe.list", "Measurement kernels that are loaded"),
     ("reference.build", "{frames?: 256} Accumulate a supersampled reference image; replies when done"),
     ("hash", "Stable state hashes"),
-    ("script.run", "{source | path, name?, wait?} Run a Luau script; wait replies when it ends"),
+    (
+        "script.run",
+        "{source | path, name?, wait?, args?} Run a Luau script (args: the global ARGS); wait replies when it ends",
+    ),
     ("script.status", "{id}"),
     ("script.list", ""),
     ("script.stop", "{id}"),
@@ -108,6 +124,25 @@ pub const METHODS: &[(&str, &str)] = &[
     ("note.list", "Notes taken this session"),
     ("quit", "Close the game"),
 ];
+
+/// A JSON value as a Luau expression (arrays become sequences from 1).
+fn lua_literal(v: &Value) -> String {
+    match v {
+        Value::Null => "nil".into(),
+        Value::Bool(b) => b.to_string(),
+        // Numbers keep serde_json's shortest round-trip spelling.
+        Value::Number(n) => n.to_string(),
+        Value::String(s) => serde_json::to_string(s).unwrap_or_default(),
+        Value::Array(a) => format!("{{{}}}", a.iter().map(lua_literal).collect::<Vec<_>>().join(", ")),
+        Value::Object(o) => format!(
+            "{{{}}}",
+            o.iter()
+                .map(|(k, v)| format!("[{}] = {}", serde_json::to_string(k).unwrap_or_default(), lua_literal(v)))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    }
+}
 
 fn f64_at(p: &Value, k: &str) -> Option<f64> {
     p.get(k).and_then(|v| v.as_f64())
@@ -246,10 +281,12 @@ impl Engine {
             // Methods that answer later.
             "param.set" | "param.reset" | "scene.place" | "scene.move" | "scene.remove" | "scene.light"
             | "env.time" | "env.weather" | "overlay.remove" | "overlay.clear" | "camera.set" | "view.goto"
-            | "player.lamp" | "eye.settle" | "player.input" | "hud.show" => match self.handle_change(method, &p) {
-                Ok(v) => self.deferred.push((reply, v, received)),
-                Err(e) => reply.err(format!("{e:#}")),
-            },
+            | "player.lamp" | "eye.settle" | "player.input" | "hud.show" | "fly.goto" => {
+                match self.handle_change(method, &p) {
+                    Ok(v) => self.deferred.push((reply, v, received)),
+                    Err(e) => reply.err(format!("{e:#}")),
+                }
+            }
             "audio.clip" => {
                 if self.audio_clip.is_some() {
                     reply.err("a sound clip is already recording");
@@ -308,7 +345,12 @@ impl Engine {
             "hud.key" => {
                 let key = p.get("key").and_then(|v| v.as_str()).unwrap_or_default();
                 let shift = p.get("shift").and_then(|v| v.as_bool()).unwrap_or(false);
-                match crate::playtest::Control::from_key(key, shift) {
+                let c = if self.planet.is_some() {
+                    crate::playtest::Control::from_fly_key(key, shift)
+                } else {
+                    crate::playtest::Control::from_key(key, shift)
+                };
+                match c {
                     Some(c) => match self.control(c) {
                         Ok(()) => reply.ok(json!({"control": format!("{c:?}"), "hour": self.hour_now()})),
                         Err(e) => reply.err(format!("{e:#}")),
@@ -343,10 +385,23 @@ impl Engine {
                         "left" => keys::LEFT,
                         "right" => keys::RIGHT,
                         "brisk" => keys::BRISK,
+                        "up" => keys::UP,
+                        "down" => keys::DOWN,
                         o => bail!("unknown key {o}"),
                     };
                 }
                 Change::Input { input: crate::player::Input { keys: k, look: [0.0, 0.0] } }
+            }
+            "fly.goto" => {
+                let g = self.global();
+                let Some(pv) = &mut self.planet else { bail!("this is the walking game; start with --fly") };
+                let (lat0, lon0, heading0) = pv.flight.place();
+                let lat = f64_at(p, "lat").unwrap_or(lat0);
+                let lon = f64_at(p, "lon").unwrap_or(lon0);
+                let alt = f64_at(p, "alt_m").unwrap_or(pv.flight.alt);
+                let heading = f64_at(p, "heading_deg").unwrap_or(heading0);
+                let pitch = f64_at(p, "pitch_deg").unwrap_or(pv.flight.pitch.to_degrees());
+                Change::Fly { flight: crate::flight::Flight::at(g, &mut pv.probe, lat, lon, alt, heading, pitch) }
             }
             "scene.place" => {
                 let kind: Kind = serde_json::from_value(p.get("kind").cloned().unwrap_or(json!("rock")))?;
@@ -587,6 +642,12 @@ impl Engine {
             ),
             _ => bail!("give source or path"),
         };
+        // `args` reaches the script as the global ARGS. It is written into the source, so the
+        // session log's copy of the script replays with the same arguments.
+        let source = match p.get("args") {
+            Some(a) if !a.is_null() => format!("ARGS = {}\n{source}", lua_literal(a)),
+            _ => source,
+        };
         let id = self.next_script;
         self.next_script += 1;
         let s = Script::new(id, &name, &source, self.r.frame_index()).map_err(|e| anyhow!("{e}"))?;
@@ -771,6 +832,61 @@ impl Engine {
             }
             "overlay.list" => json!(self.scene.overlay),
             "camera.get" => json!(self.camera),
+            "fly.check" => {
+                let flag = |k: &str| p.get(k).and_then(|v| v.as_bool()).unwrap_or(false);
+                let g = self.global();
+                let Some(pv) = &mut self.planet else { bail!("this is the walking game; start with --fly") };
+                if flag("start") {
+                    pv.check = Some(crate::flycheck::Checker::new(g));
+                }
+                let Some(c) = &mut pv.check else { bail!("no tally is running: fly.check start=true") };
+                c.idle();
+                let t = c.total.clone();
+                if flag("stop") {
+                    pv.check = None;
+                }
+                json!({
+                    "shots": t.shots, "samples": t.samples, "over_one_px": t.over_one,
+                    "p50_px": t.quantile(0.5), "p95_px": t.quantile(0.95), "p99_px": t.quantile(0.99),
+                    "max_px": t.worst.as_ref().map_or(0.0, |w| round2(w.px)),
+                    "worst": t.worst,
+                })
+            }
+            "fly.ground" => {
+                let level =
+                    p.get("level").and_then(|v| v.as_u64()).unwrap_or(10).min(crate::globe::MAX_LEVEL as u64) as u8;
+                let pts: Vec<[f64; 2]> =
+                    serde_json::from_value(p.get("points").cloned().context("points is required")?)?;
+                let g = self.global();
+                let Some(pv) = &mut self.planet else { bail!("this is the walking game; start with --fly") };
+                let e: Vec<f64> =
+                    pts.iter().map(|q| round2(pv.probe.elev(g, crate::flight::dir_of(q[0], q[1]), level))).collect();
+                json!({"level": level, "elev_m": e})
+            }
+            "fly.state" => {
+                let reset = p.get("reset").and_then(|v| v.as_bool()).unwrap_or(false);
+                let radius = self.global().radius_m;
+                let structures = self.r.planet_structures();
+                let Some(pv) = &mut self.planet else { bail!("this is the walking game; start with --fly") };
+                let (lat, lon, heading) = pv.flight.place();
+                let st = pv.globe.stats;
+                if reset {
+                    pv.globe.reset_stats();
+                }
+                json!({
+                    "lat": lat, "lon": lon, "heading_deg": round2(heading),
+                    "pitch_deg": round2(pv.flight.pitch.to_degrees()),
+                    "alt_m": pv.flight.alt, "walking": pv.flight.walking,
+                    "ground_m": round2(glam::DVec3::from(pv.flight.pos).length() - pv.flight.alt - radius),
+                    "speed_limit_m_s": pv.flight.speed(true),
+                    "hour": self.hour_now(),
+                    "tiles": {"resident": st.resident, "drawn": st.drawn, "fading": st.fading, "queued": st.queued,
+                              "finest_level": st.finest, "starved": st.starved,
+                              "wait_max_ms": round2(st.wait_max_ms), "build_max_ms": round2(st.build_ms_max),
+                              "built": st.tiles_built, "meshes": st.kinds, "coarsened": st.coarsened, "want": st.want, "idle": st.idle,
+                              "structures": structures.0, "structures_mb": round2(structures.1)},
+                })
+            }
             "view.save" => {
                 let name = s("name").context("name is required")?;
                 self.views.insert(name.clone(), self.camera.clone());
