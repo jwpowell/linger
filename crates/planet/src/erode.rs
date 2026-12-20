@@ -59,7 +59,10 @@ pub struct Eroded {
     pub recv: Vec<u32>,
     /// Which edge neighbour the receiver is (0 to 3, as `cube::neighbours4`).
     pub dir: Vec<u8>,
-    /// Discharge (m³/yr): rain times area, summed downstream; 0 at sea.
+    /// Discharge (m³/yr): the real rain times area, summed downstream; 0 at sea. (The solve cuts
+    /// with rain floored at RAIN_MIN, so deserts still erode; what flows is the real rain, or a
+    /// desert's channels would carry several times their water: the stripe of the dry belt in
+    /// playtest-13.)
     pub q: Vec<f64>,
     /// The base the solve lifted (m).
     pub base: Vec<f32>,
@@ -102,6 +105,8 @@ pub struct Level {
     pub land: Vec<bool>,
     pub base: Vec<f32>,
     pub rain: Vec<f32>,
+    /// Rain before the floor (mm/yr), at the finest level only.
+    pub wet: Vec<f32>,
 }
 
 /// `out[k] = f(k)` on `threads` threads. Each value depends only on k, so the split cannot
@@ -180,7 +185,7 @@ impl Level {
             let s = 1.0 + u * u + v * v;
             (radius * radius * d * d / (s * s.sqrt())) as f32
         });
-        Level { level, ne, n, nbr, len8, area, land: Vec::new(), base: Vec::new(), rain: Vec::new() }
+        Level { level, ne, n, nbr, len8, area, land: Vec::new(), base: Vec::new(), rain: Vec::new(), wet: Vec::new() }
     }
 
     /// The edge (four-neighbour) table, as `cube::neighbours4`.
@@ -210,6 +215,7 @@ fn inputs(g: &Global, lv: &mut Level, threads: usize) {
     });
     let ocean = global::ocean_bodies(&base, &lv.nbr4(), OCEAN_CELLS);
     lv.land = ocean.iter().map(|&o| !o).collect();
+    lv.wet = rain.clone();
     for k in 0..lv.n {
         if lv.land[k] {
             rain[k] = rain[k].max(RAIN_MIN as f32);
@@ -524,8 +530,17 @@ pub fn solve(g: &Global, threads: usize) -> Eroded {
     // The stack and discharge on the edge tree; heights stay.
     sweep(lv, &mut h, &mut w, 0);
     log.handoff = (carved, lowered / land_n.max(1) as f64, stuck, t0.elapsed().as_secs_f64() * 1e3);
+    // What flows: the real rain, summed down the same tree.
+    let nf = lv.ne * lv.ne;
+    let mut q: Vec<f64> =
+        (0..lv.n).map(|c| if lv.land[c] { lv.wet[c] as f64 * 1e-3 * lv.area[c % nf] as f64 } else { 0.0 }).collect();
+    for &c in w.stack.iter().rev() {
+        let r = w.recv[c as usize] as usize;
+        if lv.land[r] {
+            q[r] += q[c as usize];
+        }
+    }
     let mut recv = w.recv;
-    let mut q = w.q;
     for c in 0..lv.n {
         if !lv.land[c] {
             recv[c] = NONE;

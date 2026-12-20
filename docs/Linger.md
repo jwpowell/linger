@@ -142,7 +142,8 @@ one starts:
    10 km cells), not from cuts inside each level's detail; closed hollows at about the real share (1 to 2 % of
    land), not none (Jeremy, 2026-12-19, 6183b601#q1).
 3. Ranges read as ranges: crest lines, valleys between them, and a front where a range meets lowland.
-4. Jeremy pans the map for ten minutes and flies three descents and does not find a place that looks like noise.
+4. Mountains up close. Flying low, and at the map's closest zoom, a range looks as steep as it did from orbit.
+5. Jeremy pans the map for ten minutes and flies three descents and does not find a place that looks like noise.
 
 Held throughout:
 
