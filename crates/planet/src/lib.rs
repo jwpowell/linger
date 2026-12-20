@@ -7,6 +7,7 @@
 pub mod astro;
 pub mod cascade;
 pub mod channel;
+pub mod coarse;
 pub mod cube;
 pub mod det;
 pub mod erode;

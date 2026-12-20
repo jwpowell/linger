@@ -60,6 +60,9 @@ pub struct Global {
     /// Crust and convergence uplift before relief noise and erosion (m): with `relief_noise`, the
     /// base the level-3 erosion solve lifts (decision 0034), with no level-0 routing in it.
     pub base_smooth: Vec<f64>,
+    /// Levels 0 to 3 from the level-3 erosion solve, when the cascade roots there (decision
+    /// 0034, `cascade::ERODED`).
+    pub coarse: Option<crate::coarse::Coarse>,
 }
 
 /// Amplitude of the broad relief noise on the base (m).
@@ -426,7 +429,7 @@ impl Global {
         let biome: Vec<Biome> = (0..n).map(|c| biome_of(temperature[c], precipitation[c], elevation[c])).collect();
         let bed = Self::beds(&elevation, &flow_to, &drain, &roughness);
 
-        Global {
+        let mut g = Global {
             seed,
             radius_m,
             n,
@@ -447,7 +450,15 @@ impl Global {
             biome,
             bed,
             base_smooth,
+            coarse: None,
+        };
+        if crate::cascade::ERODED {
+            // Threads only split per-cell maps (P4); the erosion test checks 1 and 8 agree.
+            let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
+            let e = crate::erode::solve(&g, threads);
+            g.coarse = Some(crate::coarse::build(&g, &e, threads));
         }
+        g
     }
 
     /// Level-0 beds (decision 0033): a land cell's valley cut below it by the cascade's valley

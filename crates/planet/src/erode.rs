@@ -131,7 +131,7 @@ pub fn par_fill<T: Send, F: Fn(usize) -> T + Sync>(out: &mut [T], threads: usize
 /// A level-0 field at a point as a uniform cubic B-spline over the 4 x 4 nearest cell centres:
 /// smooth to the second derivative, so a field that drives erosion leaves no straight lineaments
 /// along level-0 cell rows (0026). `x`, `y` in level-0 lattice units of `face`.
-fn smooth0(face: u8, x: f64, y: f64, f: &[f64]) -> f64 {
+pub fn smooth0(face: u8, x: f64, y: f64, f: &[f64]) -> f64 {
     let (fx, fy) = (x - 0.5, y - 0.5);
     let (qx, qy) = (fx.floor(), fy.floor());
     let b = |t: f64| {

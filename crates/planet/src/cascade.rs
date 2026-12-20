@@ -49,6 +49,14 @@ const GULLY_PERIOD: f64 = 2.0;
 /// Off: both settings tried (VALLEY_K 2 and 6) drained the ground but lost its texture without a
 /// visible network, and kept a seam on coarse cell lines (decision 0033, its outcome).
 const VALLEYS: bool = false;
+
+/// The cascade roots at level 3, the erosion solve (decision 0034); off: at level 0 as before.
+pub const ERODED: bool = false;
+
+/// The level windows are built up from.
+pub fn root_level() -> u8 {
+    if ERODED { crate::coarse::ROOT } else { 0 }
+}
 const VALLEY_FROM: u8 = 2;
 const VALLEY_TO: u8 = 15;
 const VALLEY_K: f64 = 2.0;
@@ -337,6 +345,7 @@ fn parent_span(i0: i64, j0: i64, w: usize, h: usize) -> (i64, i64, usize, usize)
 pub fn window(g: &Global, face: u8, level: u8, i0: i64, j0: i64, w: usize, h: usize) -> Grid {
     // Plan top-down: the rectangle each face needs at each level. Requests on one face at one
     // level merge into one rectangle, so the work never fans out across levels.
+    let r0 = level.min(root_level());
     let mut need: Vec<[Option<Rect>; 6]> = vec![[None; 6]; level as usize + 1];
     for j in j0..j0 + h as i64 {
         for i in i0..i0 + w as i64 {
@@ -344,7 +353,7 @@ pub fn window(g: &Global, face: u8, level: u8, i0: i64, j0: i64, w: usize, h: us
             Rect::add(&mut need[level as usize][c.face as usize], c.i as i64, c.j as i64);
         }
     }
-    for l in (1..=level as usize).rev() {
+    for l in (r0 as usize + 1..=level as usize).rev() {
         for f in 0..6u8 {
             let Some(r) = need[l][f as usize] else { continue };
             let (pi0, pj0, pw, ph) = parent_span(r.i0, r.j0, (r.i1 - r.i0 + 1) as usize, (r.j1 - r.j0 + 1) as usize);
@@ -359,13 +368,13 @@ pub fn window(g: &Global, face: u8, level: u8, i0: i64, j0: i64, w: usize, h: us
     // Build bottom-up.
     let mut grids: [Option<Grid>; 6] = Default::default();
     for f in 0..6u8 {
-        if let Some(r) = need[0][f as usize] {
-            grids[f as usize] = Some(root(g, f, r));
+        if let Some(r) = need[r0 as usize][f as usize] {
+            grids[f as usize] = Some(root(g, f, r0, r));
         }
     }
     // The level above the parent's, whose channels the valleys follow (decision 0033).
     let mut older: [Option<Grid>; 6] = Default::default();
-    for l in 1..=level {
+    for l in r0 + 1..=level {
         let mut next: [Option<Grid>; 6] = Default::default();
         for f in 0..6u8 {
             let Some(r) = need[l as usize][f as usize] else { continue };
@@ -383,9 +392,35 @@ pub fn window(g: &Global, face: u8, level: u8, i0: i64, j0: i64, w: usize, h: us
     gather(&grids, face, level, i0, j0, w, h)
 }
 
-/// Level-0 values of a rectangle inside one face.
-fn root(g: &Global, face: u8, r: Rect) -> Grid {
+/// The values of a rectangle inside one face at the root level or above it: copies of the coarse
+/// levels (decision 0034), or level 0 of the global pass.
+fn root(g: &Global, face: u8, level: u8, r: Rect) -> Grid {
     let (w, h) = ((r.i1 - r.i0 + 1) as usize, (r.j1 - r.j0 + 1) as usize);
+    if let Some(co) = g.coarse.as_ref().filter(|_| ERODED) {
+        let f = &co.levels[level as usize];
+        let mut out = Grid::with_capacity(face, level, r.i0, r.j0, w, h);
+        for j in r.j0..=r.j1 {
+            for i in r.i0..=r.i1 {
+                let k = cube::index(cube::Cell { face, level, i: i as u32, j: j as u32 });
+                let dr = f.drain[k];
+                out.elev.push(f.elev[k]);
+                out.rough.push(f.rough.get(k));
+                out.oct.push([0.0; 2]);
+                out.uplift.push(f.uplift.get(k));
+                out.tsl.push(f.tsl.get(k));
+                out.rain.push(f.rain.get(k));
+                out.plate.push(f.plate[k]);
+                out.river.push(f.river[k]);
+                out.flow.push(if f.river[k] != 0 { f.q[k] } else { 0.0 });
+                out.drain.push(dr);
+                out.q.push(if river::drains(dr) { f.q[k] } else { 0.0 });
+                out.bed.push(0.0);
+                out.cross.push(if river::drains(dr) { co.crossing(g.seed, level, k) } else { Crossing::default() });
+            }
+        }
+        return out;
+    }
+    assert_eq!(level, 0, "without the coarse levels the cascade roots at level 0");
     let mut out = Grid::with_capacity(face, 0, r.i0, r.j0, w, h);
     for j in r.j0..=r.j1 {
         for i in r.i0..=r.i1 {
@@ -561,7 +596,8 @@ fn refine(
         |odd: bool| if odd { [1.0 / 16.0, 10.0 / 16.0, 5.0 / 16.0] } else { [5.0 / 16.0, 10.0 / 16.0, 1.0 / 16.0] };
     let octs: Vec<_> = (0..DIRECT_OCTAVES)
         .map(|k| level as i64 - k as i64)
-        .filter(|&m| m >= 1)
+        // Octaves of the root level and above are in the solved ground already (decision 0034).
+        .filter(|&m| m > root_level() as i64)
         .map(|m| (m as u8, detail_field(seed, m as u8)))
         .collect();
     let nc = cube::cells_per_edge(level) as f64;
