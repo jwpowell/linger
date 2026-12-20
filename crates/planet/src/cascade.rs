@@ -29,7 +29,8 @@ const SURFACE_ROUGHNESS_M: f64 = 2.0;
 /// Gullies (levels GULLY_FROM to GULLY_TO, about 600 m down to 10 m cells): water cuts slopes
 /// into valleys that run downhill, deeper where the slope is steeper (stream power grows with
 /// slope). Each level adds V-shaped valleys across the parent's downhill direction, one per
-/// parent cell, with relief GULLY_K times the drop across that width. Later levels cut the walls
+/// GULLY_PERIOD parent cells, with relief GULLY_K times the drop across one parent cell (deeper
+/// valleys at the wider spacing put sea-floor cells over the promise's line). Later levels cut the walls
 /// the earlier ones made, which branches the valleys. After Phacelle noise (Runevision, 2025):
 /// stripes oriented by a smooth direction field, blended as phasors so neighbours never cancel.
 const GULLY_FROM: u8 = 7;
