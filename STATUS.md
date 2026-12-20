@@ -4,17 +4,18 @@ Updated 2026-12-19.
 
 ## Now
 
-Updated 2026-12-19, session 8 (stopped mid-rung for a reboot).
+Updated 2026-12-19, session 8 (stopped by Jeremy mid-rung).
 - M2.5 (ranges), rung 1: "No grid. No straight line, square or block edge shows in the relief at any zoom or
-  altitude." Branch `claude/no-grid`, WIP commit 036429a (not gated: exact-average and pinned-hash tests fail
-  until the tolerance decision record lands).
-- Probe: `target/fast/relief grid 7` (lattice seam and axis bias by level; real ground 1.00-1.03 / 0.95-1.09).
-  Before: seam 1.5-1.9 at every level, axis up to 1.66 at levels 0-1. Now: seam median 1.03-1.07 (worst places
-  1.1-1.4, mostly rivers), axis max 1.36 at levels 0-1.
-- Done so far: mean correction keeps only the smooth part; detail is gradient noise on the sphere, three newest
-  octaves evaluated per cell (cascade.rs `detail_field`); level-0 routing drawn by drop; inland below-sea hollows are land.
-- Next: look at sessions/no-grid/pair5a.png, pair5b.png (3000 km before/after routing); river block steps
-  (river.rs refine_block banks); then decision record, tests to tolerance, version bump, map_check, descent check.
+  altitude." Branch `claude/no-grid` (worktree .claude/worktrees/no-grid).
+- Done since the WIP commit: exact-average tests rewritten to the rule's tolerance (`cascade::within_a_pixel`:
+  elevation worst cell 1.5 px line, temperature one colour step, biome "parent's class among mixed children");
+  `linger-planet` tests 31/31 passed before the last edit; temporary CASCADE_X/CASCADE_IT switches removed;
+  GENERATOR_VERSION 17; decision 0031 written. The last edit (collapsing the switches at cascade.rs ~610, 664, 685)
+  has NOT been built or gated: run `scripts/check.sh` first (fmt, clippy, workspace tests, pinned hashes).
+- Still failing: the grid probe (`target/fast/relief grid 7`): seam median 1.02-1.13 (line 1.1), worst places 1.2-1.4
+  (rivers), axis max 1.36 at levels 0-1 (line 1.25). Elevation error over the 1.0 pixel line at levels 4 to 6 (1.47).
+- Next: gate, commit; river block steps (river.rs refine_block banks); then map_check, a descent check, Jeremy sees
+  map and descent. Package name is `linger-planet` (cargo -p).
 - Open, carried: verify budget suite and dusk shimmer fail on main as before; 4K coast descent 0.6 ms margin.
 
 ## Before the replan (history)

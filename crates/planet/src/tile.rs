@@ -195,8 +195,8 @@ mod tests {
                     + child_at(2 * i, 2 * j + 1)
                     + child_at(2 * i + 1, 2 * j + 1))
                     * 0.25;
-                let e = p.at(i, j).0;
-                assert!((m - e).abs() <= 1e-9 * e.abs().max(1.0), "{i} {j}: {m} vs {e}");
+                let steps = crate::cascade::within_a_pixel(&p, i, j, m);
+                assert!(steps <= 1.0, "{i} {j}: {m} vs {} ({steps} pixels)", p.at(i, j).0);
             }
         }
     }
