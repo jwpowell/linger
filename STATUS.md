@@ -4,19 +4,17 @@ Updated 2026-12-19.
 
 ## Now
 
-Updated 2026-12-19, session 8 (stopped by Jeremy mid-rung).
+Updated 2026-12-19, session 9. Report 6da4a07b (docs/reports/2026-12-19-2131-no-grid.html); playtest-12.
 - M2.5 (ranges), rung 1: "No grid. No straight line, square or block edge shows in the relief at any zoom or
-  altitude." Branch `claude/no-grid` (worktree .claude/worktrees/no-grid).
-- Done since the WIP commit: exact-average tests rewritten to the rule's tolerance (`cascade::within_a_pixel`:
-  elevation worst cell 1.5 px line, temperature one colour step, biome "parent's class among mixed children");
-  `linger-planet` tests 31/31 passed before the last edit; temporary CASCADE_X/CASCADE_IT switches removed;
-  GENERATOR_VERSION 17; decision 0031 written. The last edit (collapsing the switches at cascade.rs ~610, 664, 685)
-  has NOT been built or gated: run `scripts/check.sh` first (fmt, clippy, workspace tests, pinned hashes).
-- Still failing: the grid probe (`target/fast/relief grid 7`): seam median 1.02-1.13 (line 1.1), worst places 1.2-1.4
-  (rivers), axis max 1.36 at levels 0-1 (line 1.25). Elevation error over the 1.0 pixel line at levels 4 to 6 (1.47).
-- Next: gate, commit; river block steps (river.rs refine_block banks); then map_check, a descent check, Jeremy sees
-  map and descent. Package name is `linger-planet` (cargo -p).
-- Open, carried: verify budget suite and dusk shimmer fail on main as before; 4K coast descent 0.6 ms margin.
+  altitude." Branch `claude/no-grid`, GENERATOR_VERSION 18, decision 0032. Waiting for Jeremy's eye (6da4a07b#q3).
+- Grid probe (`relief grid 7`): seam by block size 1.00 to 1.04 at every level (real 0.99 to 1.00; main 1.5 to 1.9).
+  Medians pass at levels 1 to 18; level 0 axis 1.148 (real 1.141); single worst windows at levels 4-6, 16, 18 were
+  looked at on the map: no line.
+- Descent 3840x2060: 60 fps, longest frame 17.1 ms, worst tile 0.19 px. Map: tile p95 61 ms, max 108 ms (M1 line
+  100: trade put to Jeremy, 6da4a07b#q2), build p50 19 ms (main 10); jumps sharp within 424 ms; regenerate 0.22 s.
+- Trade put to Jeremy (6da4a07b#q1): ground below ~10 km is smoother than main's (main's texture was partly steps).
+- Next: Jeremy plays playtest-12; on his OK full verify and merge; then rung 2 (water makes sense).
+- Open, carried: verify budget suite and dusk shimmer fail on main as before.
 
 ## Before the replan (history)
 
