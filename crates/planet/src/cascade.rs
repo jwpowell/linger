@@ -41,6 +41,37 @@ const GULLY_K: f64 = 0.4;
 /// 14 from 1.06 to 1.04 at two).
 const GULLY_PERIOD: f64 = 2.0;
 
+/// Valleys (decision 0033, M2.5 rung 2): at levels VALLEY_FROM to VALLEY_TO the ground is the
+/// lower of the land surface and a valley along every channel curve of the level two above, on
+/// that channel's bed, so a valley is first drawn about four cells wide. A level's cut is
+/// VALLEY_K times its detail amplitude; beds are carried and never raised, so a channel born
+/// early ends deeper and wider as later levels lift the land around it.
+/// Off: both settings tried (VALLEY_K 2 and 6) drained the ground but lost its texture without a
+/// visible network, and kept a seam on coarse cell lines (decision 0033, its outcome).
+const VALLEYS: bool = false;
+const VALLEY_FROM: u8 = 2;
+const VALLEY_TO: u8 = 15;
+const VALLEY_K: f64 = 2.0;
+/// The flat floor on each side of a channel, in cells of the level drawing it.
+const VALLEY_FLOOR: f64 = 0.75;
+/// Where a valley gives way to the land surface again, in cells of the channel's level: the
+/// valley fades out between half and all of it, inside the 3 x 3 cells searched.
+const VALLEY_REACH: f64 = 1.0;
+/// Least fall of a new channel's bed to the bed it drains to, as a slope.
+const BED_FALL: f64 = 1e-4;
+/// On land each detail octave is at most this share of the drop across its own wavelength, so
+/// noise cannot dig closed hollows into a slope or a plain (decision 0033: hollow area at levels 5
+/// to 11 from 4 to 11% to under 1%).
+const NOISE_SLOPE_K: f64 = 0.25;
+/// Rings of blocks around a window whose drainage is built for un-nesting (decision 0033).
+const UN_RING: i64 = 2;
+const T_UNNEST: u64 = 105;
+
+/// How deep a level cuts its valleys (m), for ground of roughness `rough`.
+pub fn valley_cut(level: u8, rough: f64) -> f64 {
+    VALLEY_K * rough * amplitude(level.max(1))
+}
+
 const T_DETAIL: u64 = 101;
 const T_PLATE: u64 = 104;
 
@@ -77,6 +108,9 @@ pub struct Grid {
     pub drain: Vec<u8>,
     /// Discharge every draining cell carries out (m³/yr), 0 at sea.
     pub q: Vec<f64>,
+    /// Height of the cell's channel where it leaves the cell (m), 0 at sea and below the levels
+    /// valleys are drawn from (decision 0033).
+    pub bed: Vec<f64>,
     /// Where each draining cell's channel leaves it, canonical (`channel`, decision 0025).
     pub cross: Vec<Crossing>,
 }
@@ -116,6 +150,7 @@ impl Grid {
             flow: v(),
             drain: Vec::with_capacity(n),
             q: v(),
+            bed: v(),
             cross: Vec::with_capacity(n),
         }
     }
@@ -132,6 +167,7 @@ impl Grid {
         self.flow.push(o.flow[k]);
         self.drain.push(o.drain[k]);
         self.q.push(o.q[k]);
+        self.bed.push(o.bed[k]);
         self.cross.push(o.cross[k]);
     }
 
@@ -211,6 +247,9 @@ impl Grid {
             h.u64(d as u64);
         }
         h.f64s(&self.q);
+        if VALLEYS {
+            h.f64s(&self.bed);
+        }
         for c in &self.cross {
             h.f64(c.s);
             h.f64(c.lean);
@@ -285,7 +324,7 @@ const SMOOTH_RING: i64 = SMOOTH_BLUR + SMOOTH_ITERS + 1;
 /// Parent cells a child window needs: every parent of a child, the correction's rings, one ring
 /// for the subdivision stencil and one more for the slope at the neighbouring parents (gullies).
 fn parent_span(i0: i64, j0: i64, w: usize, h: usize) -> (i64, i64, usize, usize) {
-    let ring = SMOOTH_RING + 2;
+    let ring = SMOOTH_RING + UN_RING + 2;
     let (pi0, pj0) = ((i0 >> 1) - ring, (j0 >> 1) - ring);
     let (pi1, pj1) = (((i0 + w as i64 - 1) >> 1) + ring, ((j0 + h as i64 - 1) >> 1) + ring);
     (pi0, pj0, (pi1 - pi0 + 1) as usize, (pj1 - pj0 + 1) as usize)
@@ -324,6 +363,8 @@ pub fn window(g: &Global, face: u8, level: u8, i0: i64, j0: i64, w: usize, h: us
             grids[f as usize] = Some(root(g, f, r));
         }
     }
+    // The level above the parent's, whose channels the valleys follow (decision 0033).
+    let mut older: [Option<Grid>; 6] = Default::default();
     for l in 1..=level {
         let mut next: [Option<Grid>; 6] = Default::default();
         for f in 0..6u8 {
@@ -331,9 +372,13 @@ pub fn window(g: &Global, face: u8, level: u8, i0: i64, j0: i64, w: usize, h: us
             let (w, h) = ((r.i1 - r.i0 + 1) as usize, (r.j1 - r.j0 + 1) as usize);
             let (pi0, pj0, pw, ph) = parent_span(r.i0, r.j0, w, h);
             let parent = gather(&grids, f, l - 1, pi0, pj0, pw, ph);
-            next[f as usize] = Some(refine(g, &parent, f, l, r.i0, r.j0, w, h));
+            let grand = (VALLEYS && (VALLEY_FROM..=VALLEY_TO).contains(&l)).then(|| {
+                let (gi0, gj0, gw, gh) = parent_span(pi0, pj0, pw, ph);
+                gather(&older, f, l - 2, gi0, gj0, gw, gh)
+            });
+            next[f as usize] = Some(refine(g, &parent, grand.as_ref(), f, l, r.i0, r.j0, w, h));
         }
-        grids = next;
+        older = std::mem::replace(&mut grids, next);
     }
     gather(&grids, face, level, i0, j0, w, h)
 }
@@ -356,6 +401,7 @@ fn root(g: &Global, face: u8, r: Rect) -> Grid {
             out.flow.push(if g.river[k] != 0 { g.discharge[k] } else { 0.0 });
             out.drain.push(g.drain[k]);
             out.q.push(if g.drain[k] != 0 { g.discharge[k] } else { 0.0 });
+            out.bed.push(if VALLEYS { g.bed[k] } else { 0.0 });
             out.cross.push(if river::drains(g.drain[k]) { river::crossing0(g, k) } else { Crossing::default() });
         }
     }
@@ -399,10 +445,90 @@ fn detail_field(seed: u64, level: u8) -> impl Fn([f64; 3]) -> f64 {
     }
 }
 
+/// A draining cell's channel curves with the height of their beds along them (decision 0033):
+/// the stem falls linearly in its parameter from where it enters (the upstream cell's bed, or its
+/// own bed at a head) to its own bed; a tributary from its upstream cell's bed to the stem's bed
+/// where it joins. Positions in the cell's local frame.
+struct Lines {
+    cv: crate::channel::Curves,
+    /// The stem's bed profile: (parameter, bed) from entry to exit, falling, with a knot at each
+    /// junction no higher than the tributary arriving there.
+    knots: [(f64, f64); 5],
+    n_knots: usize,
+    trib_in: [f64; 3],
+    trib_join: [f64; 3],
+}
+
+impl Lines {
+    /// Draining cell (i, j) of `grid`, on its face with its four neighbours in the grid.
+    fn of(grid: &Grid, seed: u64, i: i64, j: i64) -> Option<Lines> {
+        let cin = grid.cell_in(seed, i, j)?;
+        let cv = cin.curves();
+        let nb_bed = |d: usize| {
+            let (di, dj) = river::STEP[d];
+            grid.bed[grid.index(i + di, j + dj)]
+        };
+        let stem_out = grid.bed[grid.index(i, j)];
+        let stem_in = match cin.main {
+            Some((d, _)) => nb_bed(d).max(stem_out),
+            None => stem_out,
+        };
+        // Junctions in order along the stem.
+        let mut joins: [(f64, usize); 3] = [(0.0, 0); 3];
+        for (n, jn) in joins.iter_mut().enumerate().take(cv.n_tribs) {
+            *jn = (cv.stem.nearest(cv.tribs[n].1.p[3]).0, n);
+        }
+        joins[..cv.n_tribs].sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        let mut l = Lines { cv, knots: [(0.0, stem_in); 5], n_knots: 1, trib_in: [0.0; 3], trib_join: [0.0; 3] };
+        let mut run = stem_in;
+        for &(t, n) in &joins[..cv.n_tribs] {
+            let tin = nb_bed(cv.tribs[n].0).max(stem_out);
+            run = run.min(stem_in + (stem_out - stem_in) * t).min(tin).max(stem_out);
+            l.knots[l.n_knots] = (t, run);
+            l.n_knots += 1;
+            l.trib_in[n] = tin;
+            l.trib_join[n] = run;
+        }
+        l.knots[l.n_knots] = (1.0, stem_out);
+        l.n_knots += 1;
+        Some(l)
+    }
+
+    fn stem_bed(&self, t: f64) -> f64 {
+        for w in self.knots[..self.n_knots].windows(2) {
+            let ((t0, b0), (t1, b1)) = (w[0], w[1]);
+            if t <= t1 {
+                return if t1 > t0 { b0 + (b1 - b0) * ((t - t0) / (t1 - t0)).clamp(0.0, 1.0) } else { b1 };
+            }
+        }
+        self.knots[self.n_knots - 1].1
+    }
+
+    /// Every curve's distance from `q` and the bed at its nearest point.
+    fn each(&self, q: crate::channel::P2, mut f: impl FnMut(f64, f64)) {
+        let (t, d) = self.cv.stem.nearest(q);
+        f(d, self.stem_bed(t));
+        for n in 0..self.cv.n_tribs {
+            let (t, d) = self.cv.tribs[n].1.nearest(q);
+            f(d, self.trib_in[n] + (self.trib_join[n] - self.trib_in[n]) * t);
+        }
+    }
+}
+
 /// One level of refinement for a rectangle inside one face, from its parent cells in the same
 /// face frame (`parent` covers `parent_span`, unfolded across face edges where it crosses them).
 #[allow(clippy::too_many_arguments)]
-fn refine(g: &Global, parent: &Grid, face: u8, level: u8, i0: i64, j0: i64, w: usize, h: usize) -> Grid {
+fn refine(
+    g: &Global,
+    parent: &Grid,
+    grand: Option<&Grid>,
+    face: u8,
+    level: u8,
+    i0: i64,
+    j0: i64,
+    w: usize,
+    h: usize,
+) -> Grid {
     let seed = g.seed;
     let p = |i: i64, j: i64| {
         let i = i.clamp(parent.i0, parent.i0 + parent.w as i64 - 1);
@@ -444,7 +570,7 @@ fn refine(g: &Global, parent: &Grid, face: u8, level: u8, i0: i64, j0: i64, w: u
         let j = j.clamp(parent.j0, parent.j0 + parent.h as i64 - 1);
         parent.index(i, j)
     };
-    let gullies = (GULLY_FROM..=GULLY_TO).contains(&level);
+    let gullies = (GULLY_FROM..=GULLY_TO).contains(&level) && !(VALLEYS && (VALLEY_FROM..=VALLEY_TO).contains(&level));
     // Each parent's valleys, once: their depth, and their phase as unit phasors, at the parent's
     // centre and for each offset a child can lie at from it (-1.25 to 1.25 parent cells per axis,
     // in steps of a half). The phase is linear in position, so a child's phasor is the product of
@@ -523,8 +649,8 @@ fn refine(g: &Global, parent: &Grid, face: u8, level: u8, i0: i64, j0: i64, w: u
     let (bi0, bj0) = (i0 & !1, j0 & !1);
     let bw = ((((i0 + w as i64 - 1) | 1) - bi0 + 1) / 2) as usize;
     let bh = ((((j0 + h as i64 - 1) | 1) - bj0 + 1) / 2) as usize;
-    let (gi0, gj0) = (bi0 - 2 * SMOOTH_RING, bj0 - 2 * SMOOTH_RING);
-    let (gw, gh) = (2 * (bw + 2 * SMOOTH_RING as usize), 2 * (bh + 2 * SMOOTH_RING as usize));
+    let (gi0, gj0) = (bi0 - 2 * (SMOOTH_RING + UN_RING), bj0 - 2 * (SMOOTH_RING + UN_RING));
+    let (gw, gh) = (2 * (bw + 2 * (SMOOTH_RING + UN_RING) as usize), 2 * (bh + 2 * (SMOOTH_RING + UN_RING) as usize));
     // The Chaikin stencil as parent indices: (own parent, across i, across j, diagonal).
     let stencil = |ci: i64, cj: i64| {
         let (pi, pj) = (ci >> 1, cj >> 1);
@@ -572,10 +698,37 @@ fn refine(g: &Global, parent: &Grid, face: u8, level: u8, i0: i64, j0: i64, w: u
         }
         (e, r)
     };
+    // Slope at each parent (m per parent cell, land only), and at a child by the quadratic
+    // B-spline over the nine parents around it, so the noise limit never steps at a block edge.
+    let pslope: Vec<f64> = (0..parent.h as i64)
+        .flat_map(|j| (0..parent.w as i64).map(move |i| (parent.i0 + i, parent.j0 + j)))
+        .map(|(qi, qj)| {
+            let e = |a: i64, b: i64| p(a, b).0.max(0.0);
+            let gx = (e(qi + 1, qj) - e(qi - 1, qj)) * 0.5;
+            let gy = (e(qi, qj + 1) - e(qi, qj - 1)) * 0.5;
+            (gx * gx + gy * gy).sqrt()
+        })
+        .collect();
+    let cslope = |ci: i64, cj: i64| {
+        let (x, y) = ((ci as f64 + 0.5) * 0.5 - 0.5, (cj as f64 + 0.5) * 0.5 - 0.5);
+        let (qx, qy) = ((ci >> 1) as f64, (cj >> 1) as f64);
+        let bs = |t: f64| [0.5 * (0.5 - t) * (0.5 - t), 0.75 - t * t, 0.5 * (0.5 + t) * (0.5 + t)];
+        let (wx, wy) = (bs(x - qx), bs(y - qy));
+        let mut s = 0.0;
+        for k in 0..9 {
+            s += wx[k % 3] * wy[k / 3] * pslope[pk(qx as i64 + (k % 3) as i64 - 1, qy as i64 + (k / 3) as i64 - 1)];
+        }
+        s
+    };
     let mut pre = Vec::with_capacity(gw * gh);
     for cj in gj0..gj0 + gh as i64 {
         for ci in gi0..gi0 + gw as i64 {
             let (sub, rough) = subdiv(ci, cj);
+            // How much of the land's noise limit applies: none at sea, all of it on land, blended
+            // over a band of the level's own detail amplitude so the coast does not step.
+            let band = 2.0 * amplitude(level) * rough.max(1e-6);
+            let on_land = (sub / band + 0.5).clamp(0.0, 1.0);
+            let gc = cslope(ci, cj);
             let k = stencil(ci, cj);
             let d = cube::dir_of(face, -1.0 + (ci as f64 + 0.5) * 2.0 / nc, -1.0 + (cj as f64 + 0.5) * 2.0 / nc);
             // Octave amplitude follows the smooth subdivided roughness, so it never steps at a
@@ -583,7 +736,11 @@ fn refine(g: &Global, parent: &Grid, face: u8, level: u8, i0: i64, j0: i64, w: u
             let mut oct = [0.0; 2];
             let mut sum = 0.0;
             for (m, f) in &octs {
-                let o = amplitude(*m) * rough * f(d);
+                // Each octave at most NOISE_SLOPE_K of the drop across its wavelength (on land).
+                let wave = DETAIL_STEP * (1u64 << (level - m)) as f64 * 0.5;
+                let limit = NOISE_SLOPE_K * gc * wave / amplitude(*m);
+                let r = if VALLEYS { rough + on_land * (rough.min(limit) - rough) } else { rough };
+                let o = amplitude(*m) * r * f(d);
                 sum += o;
                 match level - m {
                     0 => oct[1] = o,
@@ -676,22 +833,38 @@ fn refine(g: &Global, parent: &Grid, face: u8, level: u8, i0: i64, j0: i64, w: u
         let nj = if cj & 1 == 0 { pj - 1 } else { pj + 1 };
         0.5625 * yv(pi, pj) + 0.1875 * yv(ni, pj) + 0.1875 * yv(pi, nj) + 0.0625 * yv(ni, nj)
     };
-    let mut corr = vec![0.0; 4 * bw * bh];
-    for b in 0..bw * bh {
-        let (pi, pj) = ((bi0 >> 1) + (b % bw) as i64, (bj0 >> 1) + (b / bw) as i64);
+    // Over the window's blocks and UN_RING rings beyond (un-nesting reads their ground).
+    let (cbw, cbh) = (bw + 2 * UN_RING as usize, bh + 2 * UN_RING as usize);
+    let (cbi0, cbj0) = ((bi0 >> 1) - UN_RING, (bj0 >> 1) - UN_RING);
+    let mut corr = vec![0.0; 4 * cbw * cbh];
+    for b in 0..cbw * cbh {
+        let (pi, pj) = (cbi0 + (b % cbw) as i64, cbj0 + (b / cbw) as i64);
         let (ci, cj) = (2 * pi, 2 * pj);
         let x = [sy(ci, cj), sy(ci + 1, cj), sy(ci, cj + 1), sy(ci + 1, cj + 1)];
         corr[4 * b..4 * b + 4].copy_from_slice(&x);
     }
     let corrected = |ci: i64, cj: i64| {
-        let b = ((cj - bj0) >> 1) as usize * bw + ((ci - bi0) >> 1) as usize;
+        let b = ((cj >> 1) - cbj0) as usize * cbw + ((ci >> 1) - cbi0) as usize;
         candidate(at(ci, cj)) + corr[4 * b + ((cj & 1) * 2 + (ci & 1)) as usize]
     };
 
-    // Drainage: the block of every draining parent, once (river::drain_block, decision 0025).
-    let drains: Vec<Option<river::DrainBlock>> = (0..bw * bh)
+    // Drainage: the block of every draining parent, once (river::drain_block, decision 0025), over
+    // two rings of blocks beyond the window's: un-nesting below decides for one ring of blocks
+    // and reads the channels of the next.
+    let (rbi0, rbj0) = ((bi0 >> 1) - UN_RING, (bj0 >> 1) - UN_RING);
+    let (rbw, rbh) = (bw + 2 * UN_RING as usize, bh + 2 * UN_RING as usize);
+    let rb = |pi: i64, pj: i64| {
+        let (x, y) = (pi - rbi0, pj - rbj0);
+        (x >= 0 && y >= 0 && x < rbw as i64 && y < rbh as i64).then(|| y as usize * rbw + x as usize)
+    };
+    let np = cube::cells_per_edge(level - 1) as i64;
+    let mut rdrains: Vec<Option<river::DrainBlock>> = (0..rbw * rbh)
         .map(|b| {
-            let (pi, pj) = ((bi0 >> 1) + (b % bw) as i64, (bj0 >> 1) + (b / bw) as i64);
+            let (pi, pj) = (rbi0 + (b % rbw) as i64, rbj0 + (b / rbw) as i64);
+            // Blocks across a face edge are not read: their crossings are in another frame.
+            if pi < 0 || pj < 0 || pi >= np || pj >= np {
+                return None;
+            }
             let pc = pk(pi, pj);
             if !river::drains(parent.drain[pc]) {
                 return None;
@@ -700,6 +873,234 @@ fn refine(g: &Global, parent: &Grid, face: u8, level: u8, i0: i64, j0: i64, w: u
             Some(river::drain_block(seed, face, level, pi, pj, &par))
         })
         .collect();
+    // Valleys (decision 0033): the channels of the level two above, each with its bed line, for
+    // every grandparent cell the children here can lie near (on this face).
+    let valleys_on = grand.is_some();
+    let gp_lines: Vec<Option<Lines>> = match grand {
+        Some(gr) => {
+            let ng = cube::cells_per_edge(level - 2) as i64;
+            (0..gr.h as i64)
+                .flat_map(|j| (0..gr.w as i64).map(move |i| (gr.i0 + i, gr.j0 + j)))
+                .map(|(gi, gj)| {
+                    let inner =
+                        gi > gr.i0 && gj > gr.j0 && gi < gr.i0 + gr.w as i64 - 1 && gj < gr.j0 + gr.h as i64 - 1;
+                    let on = gi >= 0 && gj >= 0 && gi < ng && gj < ng;
+                    if inner && on { Lines::of(gr, seed, gi, gj) } else { None }
+                })
+                .collect()
+        }
+        None => Vec::new(),
+    };
+    // The ground on land: the lower of the land surface and each nearby valley, a flat floor on
+    // the bed then walls rising by the level's cut every half cell, fading back to the land
+    // surface between half and all of VALLEY_REACH from the channel (so the 3 x 3 grandparent
+    // cells searched hold every valley that reaches a child).
+    let ground = |ci: i64, cj: i64| {
+        let land = corrected(ci, cj);
+        if !valleys_on {
+            return land;
+        }
+        let gr = grand.expect("grandparent grid");
+        let me = at(ci, cj);
+        let cut = valley_cut(level, me.rough.max(0.0));
+        let (x, y) = ((ci as f64 + 0.5) * 0.25, (cj as f64 + 0.5) * 0.25);
+        let (gx, gy) = (x.floor() as i64, y.floor() as i64);
+        // Each nearby curve's valley surface and how much of it applies, and the land's least
+        // height above a bed, each divided by its curve's weight so a curve fading out of reach
+        // fades out of this too (continuous as curves come into the cells searched).
+        let mut vs: [(f64, f64); 36] = [(0.0, 0.0); 36];
+        let mut n = 0;
+        let quiet = land - me.noise;
+        let mut above = f64::INFINITY;
+        for dj in -1..=1 {
+            for di in -1..=1 {
+                let (a, b) = (gx + di, gy + dj);
+                if a < gr.i0 || b < gr.j0 || a >= gr.i0 + gr.w as i64 || b >= gr.j0 + gr.h as i64 {
+                    continue;
+                }
+                let Some(l) = &gp_lines[gr.index(a, b)] else { continue };
+                l.each([x - a as f64, y - b as f64], |d, bed| {
+                    let s = ((VALLEY_REACH - d) / (0.5 * VALLEY_REACH)).clamp(0.0, 1.0);
+                    let wgt = s * s * (3.0 - 2.0 * s);
+                    if wgt > 0.0 && n < vs.len() {
+                        vs[n] = (bed + 2.0 * cut * (4.0 * d - VALLEY_FLOOR).max(0.0), wgt);
+                        n += 1;
+                        above = above.min((quiet - bed).max(0.0) / wgt);
+                    }
+                });
+            }
+        }
+        // This level's noise is texture on the slopes between valleys: on land it fades out
+        // where the land comes within two cuts of a bed, so a dip in it never sinks below a bed
+        // the valley downstream then rims (decision 0033: with no noise the valleys drain).
+        let shore = 2.0 * amplitude(level) * me.rough.max(1e-6);
+        let on_land = (quiet / shore + 0.5).clamp(0.0, 1.0);
+        let fade = ((above - cut) / cut.max(1e-6)).clamp(0.0, 1.0);
+        let phi = 1.0 + on_land * (fade - 1.0);
+        let land = quiet + phi * me.noise;
+        let mut e = land;
+        for &(v, wgt) in &vs[..n] {
+            e = e.min(land - wgt * (land - v).max(0.0));
+        }
+        e
+    };
+    // The ground of every child of the two rings of blocks, once.
+    let (rci0, rcj0, rcw, rch) = (2 * rbi0, 2 * rbj0, 2 * rbw, 2 * rbh);
+    let groundv: Vec<f64> = (0..rcw * rch).map(|k| ground(rci0 + (k % rcw) as i64, rcj0 + (k / rcw) as i64)).collect();
+    let gnd = |ci: i64, cj: i64| groundv[(cj - rcj0) as usize * rcw + (ci - rci0) as usize];
+    // Un-nesting (decision 0033): a child off its parent's channel drains to the lowest of the
+    // channel children beside it, whichever block they are in, so catchments are not bound to
+    // the parents' cell lines and divides leave them. Channel children never change, and a side
+    // child only ever drains to one, so no loop can form. Decided for the window's blocks and one
+    // ring beyond, whose choices change the window's inflows.
+    let nch = cube::cells_per_edge(level) as i64;
+    let kid_of = |ci: i64, cj: i64| ((cj & 1) * 2 + (ci & 1)) as usize;
+    let on_channel = |ci: i64, cj: i64| {
+        (ci >= 0 && cj >= 0 && ci < nch && cj < nch)
+            && rb(ci >> 1, cj >> 1).and_then(|b| rdrains[b].as_ref()).is_some_and(|d| d.on[kid_of(ci, cj)])
+    };
+    let mut moves = Vec::new();
+    for pj in rbj0 + 1..rbj0 + rbh as i64 - 1 {
+        for pi in rbi0 + 1..rbi0 + rbw as i64 - 1 {
+            let Some(db) = rb(pi, pj).and_then(|b| rdrains[b].as_ref()).filter(|_| VALLEYS) else { continue };
+            for k in 0..4usize {
+                if db.on[k] {
+                    continue;
+                }
+                let (ci, cj) = (2 * pi + (k & 1) as i64, 2 * pj + (k >> 1) as i64);
+                let mut best: Option<(f64, usize)> = None;
+                for (d, (di, dj)) in river::STEP.iter().enumerate() {
+                    let (ni, nj) = (ci + di, cj + dj);
+                    if on_channel(ni, nj) && best.is_none_or(|b| gnd(ni, nj) < b.0) {
+                        best = Some((gnd(ni, nj), d));
+                    }
+                }
+                if let Some((_, d)) = best
+                    && d != river::out_dir(db.flags[k])
+                {
+                    moves.push((pi, pj, k, d));
+                }
+            }
+        }
+    }
+    let in_mask = |f: u8| (0..4).filter(|&d| river::enters_from(f, d)).fold(0u8, |m, d| m | 1 << d);
+    for &(pi, pj, k, d) in &moves {
+        let (ci, cj) = (2 * pi + (k & 1) as i64, 2 * pj + (k >> 1) as i64);
+        let b = rb(pi, pj).expect("a block in the rings");
+        // The old receiver is in the same block: it loses this inflow.
+        let old = river::out_dir(rdrains[b].as_ref().unwrap().flags[k]);
+        let (oi, oj) = (ci + river::STEP[old].0, cj + river::STEP[old].1);
+        if let Some(ob) = rb(oi >> 1, oj >> 1)
+            && let Some(od) = rdrains[ob].as_mut()
+        {
+            let ok = kid_of(oi, oj);
+            let f = od.flags[ok];
+            od.flags[ok] = river::drain_flags(river::out_dir(f), in_mask(f) & !(1 << river::back(old)));
+        }
+        // The new receiver gains it.
+        let (ni, nj) = (ci + river::STEP[d].0, cj + river::STEP[d].1);
+        let nb = rb(ni >> 1, nj >> 1).expect("a channel child in the rings");
+        let (r_out, q_k) = {
+            let nd = rdrains[nb].as_mut().unwrap();
+            let nk = kid_of(ni, nj);
+            let f = nd.flags[nk];
+            nd.flags[nk] = river::drain_flags(river::out_dir(f), in_mask(f) | 1 << river::back(d));
+            (river::out_dir(f), 0.0)
+        };
+        let db = rdrains[b].as_mut().unwrap();
+        let f = db.flags[k];
+        db.flags[k] = river::drain_flags(d, in_mask(f));
+        let h = det::hash(seed, T_UNNEST, face as i64, level as i64, ci, cj);
+        let lean = 0.5 * crate::channel::dot(crate::channel::outward(r_out), crate::channel::along(d));
+        db.cross[k] =
+            Crossing::clamped(crate::channel::hashed_s(det::unit(h)), lean + 0.3 * (det::unit(det::mix(h)) - 0.5));
+        let qk = db.q[k] + q_k;
+        let nd = rdrains[nb].as_mut().unwrap();
+        nd.q[kid_of(ni, nj)] += qk;
+    }
+    let drains: Vec<Option<&river::DrainBlock>> = (0..bw * bh)
+        .map(|b| {
+            let (pi, pj) = ((bi0 >> 1) + (b % bw) as i64, (bj0 >> 1) + (b / bw) as i64);
+            rdrains[rb(pi, pj).expect("a window block")].as_ref()
+        })
+        .collect();
+    // Beds of this level's cells, for the valleys two levels down: a cell on its parent's
+    // channel takes the parent's bed line nearest its centre (the parent's exit child exactly
+    // the parent's bed), a new head the ground less this level's cut; either at least BED_FALL
+    // of a cell above the bed it drains to. Channel children first (their receivers are in their
+    // own block), then children draining to a channel child in any block, then the rest.
+    let fall = BED_FALL * g.radius_m * std::f64::consts::FRAC_PI_2 / nc;
+    let beds_needed = VALLEYS && level + 2 <= VALLEY_TO;
+    let mut bedv = vec![f64::NAN; rcw * rch];
+    let bi = |ci: i64, cj: i64| (cj - rcj0) as usize * rcw + (ci - rci0) as usize;
+    if beds_needed {
+        let recv_of = |db: &river::DrainBlock, ci: i64, cj: i64| {
+            let (di, dj) = river::STEP[river::out_dir(db.flags[kid_of(ci, cj)])];
+            (ci + di, cj + dj)
+        };
+        for pass in 0..3 {
+            for pj in rbj0..rbj0 + rbh as i64 {
+                for pi in rbi0..rbi0 + rbw as i64 {
+                    let Some(db) = rb(pi, pj).and_then(|b| rdrains[b].as_ref()) else { continue };
+                    if pass > 0
+                        && (pi == rbi0 || pj == rbj0 || pi == rbi0 + rbw as i64 - 1 || pj == rbj0 + rbh as i64 - 1)
+                    {
+                        continue;
+                    }
+                    let pc = pk(pi, pj);
+                    let b_out = parent.bed[pc];
+                    let lines = if pass == 0 { Lines::of(parent, seed, pi, pj) } else { None };
+                    // Channel children along the channel, the exit first.
+                    let mut order: Vec<usize> = (0..4).collect();
+                    let depth = |mut k: usize| {
+                        let mut n = 0;
+                        loop {
+                            let (ci, cj) = (2 * pi + (k & 1) as i64, 2 * pj + (k >> 1) as i64);
+                            let (ri, rj) = recv_of(db, ci, cj);
+                            if (ri >> 1, rj >> 1) != (pi, pj) || n > 4 {
+                                return n;
+                            }
+                            (k, n) = (kid_of(ri, rj), n + 1);
+                        }
+                    };
+                    order.sort_by_key(|&k| (depth(k), k));
+                    for k in order {
+                        let (ci, cj) = (2 * pi + (k & 1) as i64, 2 * pj + (k >> 1) as i64);
+                        let (ri, rj) = recv_of(db, ci, cj);
+                        let inside = (ri >> 1, rj >> 1) == (pi, pj);
+                        let r_bed = if ri >= rci0 && rj >= rcj0 && ri < rci0 + rcw as i64 && rj < rcj0 + rch as i64 {
+                            bedv[bi(ri, rj)]
+                        } else {
+                            f64::NAN
+                        };
+                        let bed = match pass {
+                            0 if db.on[k] && !inside => b_out,
+                            0 if db.on[k] => {
+                                let mut best = (f64::INFINITY, b_out);
+                                if let Some(l) = &lines {
+                                    l.each([0.25 + 0.5 * (k & 1) as f64, 0.25 + 0.5 * (k >> 1) as f64], |d, bd| {
+                                        if d < best.0 {
+                                            best = (d, bd);
+                                        }
+                                    });
+                                }
+                                best.1.max(r_bed + fall)
+                            }
+                            1 | 2 if !db.on[k] && bedv[bi(ci, cj)].is_nan() && !r_bed.is_nan() => {
+                                (gnd(ci, cj) - valley_cut(level, at(ci, cj).rough.max(0.0))).max(r_bed + fall)
+                            }
+                            _ => continue,
+                        };
+                        bedv[bi(ci, cj)] = bed;
+                    }
+                }
+            }
+        }
+    }
+    let child_bed = |ci: i64, cj: i64| {
+        let b = bedv[bi(ci, cj)];
+        if b.is_nan() { 0.0 } else { b }
+    };
     // Rivers: the block of every river parent, once, along its drainage route (river::refine_block, I3).
     let blocks: Vec<Option<river::Block>> = (0..bw * bh)
         .map(|b| {
@@ -708,7 +1109,7 @@ fn refine(g: &Global, parent: &Grid, face: u8, level: u8, i0: i64, j0: i64, w: u
             if !river::is_river(parent.river[pc]) {
                 return None;
             }
-            let route = &drains[b].as_ref().expect("a river cell drains").river;
+            let route = &drains[b].expect("a river cell drains").river;
             let nb = river::STEP.map(|(di, dj)| pk(pi + di, pj + dj));
             let par = river::Parent {
                 elev: parent.elev[pc],
@@ -739,13 +1140,15 @@ fn refine(g: &Global, parent: &Grid, face: u8, level: u8, i0: i64, j0: i64, w: u
             }
             let kid = ((cj - bj) * 2 + (ci - bi)) as usize;
             let (e, rf, fl) = match block_of(ci, cj) {
-                None => (corrected(ci, cj), 0, 0.0),
-                Some(b) if river::is_river(b.flags[kid]) => (b.bed[kid], b.flags[kid], b.flow[kid]),
+                None => (gnd(ci, cj), 0, 0.0),
+                Some(b) if river::is_river(b.flags[kid]) => {
+                    (if VALLEYS { b.bed[kid].min(gnd(ci, cj)) } else { b.bed[kid] }, b.flags[kid], b.flow[kid])
+                }
                 // A bank: its own relief, not raised to make up for the bed. A raise by block was a
                 // step at every block edge along every river (M2.5 rung 1); the bed is at most a
                 // share of the drop to the next river cell below the parent, so the block's mean
                 // stays within a pixel of it (decision 0028).
-                Some(_) => (corrected(ci, cj), 0, 0.0),
+                Some(_) => (gnd(ci, cj), 0, 0.0),
             };
             out.elev.push(e);
             out.rough.push(r);
@@ -753,6 +1156,7 @@ fn refine(g: &Global, parent: &Grid, face: u8, level: u8, i0: i64, j0: i64, w: u
             out.oct.push(if rf != 0 { [0.0; 2] } else { me.oct });
             out.river.push(rf);
             out.flow.push(fl);
+            out.bed.push(child_bed(ci, cj));
             match drains[((cj - bj0) >> 1) as usize * bw + ((ci - bi0) >> 1) as usize] {
                 Some(d) => {
                     out.drain.push(d.flags[kid]);

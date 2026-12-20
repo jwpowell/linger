@@ -53,6 +53,10 @@ pub struct Global {
     /// Local relief proxy for the refinement cascade (m): how rough terrain under this cell is.
     pub roughness: Vec<f64>,
     pub biome: Vec<Biome>,
+    /// Height of each land cell's channel where it leaves the cell (m), 0 at sea: the level-0
+    /// beds the cascade cuts its valleys from (decision 0033). Derived from elevation, flow and
+    /// roughness, so the digest does not repeat it.
+    pub bed: Vec<f64>,
 }
 
 const T_PLATES: u64 = 1;
@@ -354,6 +358,7 @@ impl Global {
             })
             .collect();
         let biome: Vec<Biome> = (0..n).map(|c| biome_of(temperature[c], precipitation[c], elevation[c])).collect();
+        let bed = Self::beds(&elevation, &flow_to, &drain, &roughness);
 
         Global {
             seed,
@@ -374,7 +379,27 @@ impl Global {
             drain,
             roughness,
             biome,
+            bed,
         }
+    }
+
+    /// Level-0 beds (decision 0033): a land cell's valley cut below it by the cascade's valley
+    /// depth at level 0, never closer than BED0_FALL above the bed it drains to, nor above the
+    /// cell; at the sea, sea level. Elevation falls along the flow (the strict fall above), so
+    /// rising order settles each receiver first.
+    fn beds(elevation: &[f64], flow_to: &[u32], drain: &[u8], roughness: &[f64]) -> Vec<f64> {
+        const BED0_FALL: f64 = 0.25;
+        let n = elevation.len();
+        let mut order: Vec<usize> = (0..n).filter(|&c| river::drains(drain[c])).collect();
+        order.sort_by(|&a, &b| elevation[a].total_cmp(&elevation[b]).then(a.cmp(&b)));
+        let mut bed = vec![0.0; n];
+        for c in order {
+            let r = flow_to[c] as usize;
+            let down = if river::drains(drain[r]) { bed[r] } else { 0.0 };
+            let want = elevation[c] - crate::cascade::valley_cut(0, roughness[c]);
+            bed[c] = want.max(down + BED0_FALL).min(elevation[c]);
+        }
+        bed
     }
 
     /// Cells of the ocean: below sea level and in a connected body of at least MIN_OCEAN_CELLS.

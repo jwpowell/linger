@@ -5,8 +5,11 @@
 //! relief gen [seed]       measure generated windows of each kind and print them beside the references
 //! relief grid [seed [levels]]  M2.5 rung 1 probe: lattice seams and axis bias by level over land places;
 //!                         fails where any level shows a grid (GRID_WORST=n prints the n worst places)
+//! relief cross [seed [levels]]  0033 lattice probe of the drainage tree: water crossing the lines of
+//!                         level L-m against lines offset half a cell (near 1: no lattice in the tree)
 //! relief img SEED CELL LEVEL OUT.pgm   a 1024 px hillshade around a level-0 cell
 //! relief hollows SEED CELL OUT.ppm | relief hollows real NAME OUT.ppm   hillshade, hollows in orange
+//!                         (HOLLOW_LEVEL, default 11; HOLLOW_SIDE, default 1024)
 //! relief chan [seed]      Hack's exponent of the carried drainage network (decision 0025)
 //! relief proto [seed ks θ smax g σ]   step 3 design A prototype, young ranges (PROTO_IMG=out.pgm)
 //! relief erode [seed [cell]]  0026 step 1: uplift against river erosion on a level-6 window, beside
@@ -590,7 +593,8 @@ fn hollows_cmd(args: &[String]) {
     let seed: u64 = args[2].parse().unwrap();
     let c: usize = args[3].parse().unwrap();
     let g = Global::generate(seed);
-    let (level, side) = (11u8, 1024usize);
+    let level: u8 = std::env::var("HOLLOW_LEVEL").ok().and_then(|s| s.parse().ok()).unwrap_or(11);
+    let side: usize = std::env::var("HOLLOW_SIDE").ok().and_then(|s| s.parse().ok()).unwrap_or(1024);
     let cell = cube::cell_at(0, c);
     let s = 1i64 << level;
     let (ci, cj) = (cell.i as i64 * s + s / 2, cell.j as i64 * s + s / 2);
@@ -1104,6 +1108,7 @@ fn main() {
         Some("grid") => grid_cmd(&args),
         Some("drain") if args.get(2).is_some_and(|a| a == "real") => drain_real(),
         Some("drain") => drain_cmd(&args),
+        Some("cross") => cross_cmd(&args),
         Some("gen") => generated(args.get(2).and_then(|s| s.parse().ok()).unwrap_or(1)),
         _ => eprintln!("usage: relief dem | relief gen [seed]"),
     }
@@ -1481,5 +1486,72 @@ fn drain_real() {
             quant(h, 0.9),
             quant(h, 1.0)
         );
+    }
+}
+
+/// Decision 0033's lattice probe for the drainage tree: at level L, how often water crosses the
+/// cell lines of level L - m (every 2^m cells) against lines offset by half a coarse cell, for m
+/// 1 to 4, over the grid probe's land places. A nested tree crosses its coarser lines only where
+/// a coarse channel leaves its cell, so the ratio sits well under 1; near 1 the lattice is out of
+/// the tree.
+fn cross_cmd(args: &[String]) {
+    let seed: u64 = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(7);
+    let levels: Vec<u8> =
+        args.get(3).map(|s| s.split(',').map(|x| x.parse().unwrap()).collect()).unwrap_or_else(|| vec![6, 9, 12]);
+    let g = Global::generate(seed);
+    let pl = grid_places(&g, 4);
+    println!("seed {seed}: crossings on the lines of level L-m over crossings on lines offset half a cell");
+    for &level in &levels {
+        let side = 192usize;
+        let n = cube::cells_per_edge(level) as i64;
+        // [m][on/off] = (crossed, pairs)
+        let mut tally = [[(0usize, 0usize); 2]; 5];
+        for &c in &pl {
+            let cell = cube::cell_at(0, c);
+            let s = 1i64 << level;
+            let (ci, cj) = (cell.i as i64 * s + s / 2, cell.j as i64 * s + s / 2);
+            let (i0, j0) = ((ci - side as i64 / 2) & !63, (cj - side as i64 / 2) & !63);
+            let win = cascade::window(&g, cell.face, level, i0, j0, side, side);
+            let drains = |i: i64, j: i64| linger_planet::river::drains(win.drain[win.index(i, j)]);
+            let out_to = |i: i64, j: i64| {
+                let (di, dj) = linger_planet::river::STEP[linger_planet::river::out_dir(win.drain[win.index(i, j)])];
+                (i + di, j + dj)
+            };
+            let on_face = |p: (i64, i64)| p.0 >= 0 && p.1 >= 0 && p.0 < n && p.1 < n;
+            let mut pairs = Vec::new();
+            for j in j0..j0 + side as i64 {
+                for i in i0..i0 + side as i64 {
+                    if i > i0 {
+                        pairs.push(((i - 1, j), (i, j), i));
+                    }
+                    if j > j0 {
+                        pairs.push(((i, j - 1), (i, j), j));
+                    }
+                }
+            }
+            for (a, b, line) in pairs {
+                if !on_face(a) || !on_face(b) || !drains(a.0, a.1) || !drains(b.0, b.1) {
+                    continue;
+                }
+                let crossed = out_to(a.0, a.1) == b || out_to(b.0, b.1) == a;
+                for (m, t) in tally.iter_mut().enumerate().skip(1) {
+                    let p = 1i64 << m;
+                    let r = line.rem_euclid(p);
+                    let slot = if r == 0 {
+                        0
+                    } else if r == p / 2 {
+                        1
+                    } else {
+                        continue;
+                    };
+                    t[slot].0 += crossed as usize;
+                    t[slot].1 += 1;
+                }
+            }
+        }
+        let share = |t: (usize, usize)| t.0 as f64 / t.1.max(1) as f64;
+        let ratios: Vec<String> =
+            (1..=4).map(|m| format!("m={m}: {:.3}", share(tally[m][0]) / share(tally[m][1]).max(1e-9))).collect();
+        println!("level {level:>2}  {}", ratios.join("  "));
     }
 }

@@ -4,15 +4,14 @@ Updated 2026-12-19.
 
 ## Now
 
-Updated 2026-12-19, end of session 9. M2.5 rung 1 (no grid) closed and merged: playtest-12, Jeremy "looks good".
-- M2.5 (ranges), rung 2: "Water makes sense. Valleys join and lead downhill to the sea, and there are no fields of
-  closed hollows. (Closed desert basins arrive in M3.)" Not started; start branch `claude/water` from main.
-- Plan: 1 measure first: closed-hollow share and share of land draining to the sea, per level, seeds 1 and 7
-  (`relief hollows`, real DEM in ../relief/.dem-cache for the reference); 2 pictures of the worst places (map
-  relief and rivers layers); 3 fix the biggest source; 4 map_check, descent check; 5 playtest tag, report.
-- Known on the way: inland land below sea level (seed 7 had one at 47.7 N 9.4 W before generator 18 moved it).
-- Held: tile max 108 ms is the accepted ceiling (6da4a07b#q2); keep `scripts/map_check.sh release` from growing.
-- Open, carried: verify budget suite (walking game) and dusk shimmer fail on main as before.
+Updated 2026-12-19, session 10. M2.5 rung 1 merged to main (c3470d7). Branch `claude/drainage`, not merged.
+- M2.5 rung 2: "Water makes sense. Valleys join and lead downhill to the sea, and there are no fields of closed
+  hollows." Stuck: two designs failed (noise limit and gullies; decision 0033, valleys cut along the tree).
+- Measured: closed hollows 4 to 9 % of land at levels 5 to 10 (real 1.3 %), from the detail noise (`relief drain`).
+  0033 brings them to 0.5 % but the land goes smooth, no network shows, seam 1.20 (line 1.05). Code kept off.
+- Waiting on Jeremy: report 6183b601#q1 (erosion on a finer starting grid, about 10 km, or a looser promise).
+- Next on (a): Fable design for erosion at about 10 km, first visible result a valley network at 400 and 90 km.
+- Held: tile max 108 ms (6da4a07b#q2). Open, carried: verify budget suite and dusk shimmer as before.
 
 ## Before the replan (history)
 
