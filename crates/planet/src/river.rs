@@ -445,25 +445,43 @@ pub fn cell_in(seed: u64, face: u8, level: u8, i: i64, j: i64, p: &DrainParent) 
 /// leaves, so a course that steps across the lattice runs straight through it (within a face;
 /// across a face edge, or into the sea, it leaves square).
 pub fn crossing0(g: &Global, c: usize) -> Crossing {
-    let s_of =
-        |k: usize| Crossing::clamped(channel::hashed_s(det::unit(det::hash(g.seed, T_CROSS, 0, k as i64, 0, 0))), 0.0);
-    let cell = cube::cell_at(0, c);
-    let canon = |x: cube::Cell, d: usize| channel::canonical(x.face, 0, x.i as i64, x.j as i64, d);
-    let out = out_dir(g.drain[c]);
+    let nbr = |k: usize| g.nbr[k].map(|x| x as usize);
+    let q = |k: usize| g.discharge[k];
+    crossing_at(g.seed, 0, c, &nbr, &|k| g.drain[k], &|k| g.river[k], &q)
+}
+
+/// The out crossing of draining cell `c` (dense index) of a whole level held in arrays, as
+/// `crossing0` (decision 0034: level 3 is the root). `nbr` gives a cell's four edge neighbours
+/// (`cube::neighbours4` order), `q` its discharge.
+pub fn crossing_at(
+    seed: u64,
+    level: u8,
+    c: usize,
+    nbr: &dyn Fn(usize) -> [usize; 4],
+    drain: &dyn Fn(usize) -> u8,
+    river: &dyn Fn(usize) -> u8,
+    q: &dyn Fn(usize) -> f64,
+) -> Crossing {
+    let s_of = |k: usize| {
+        Crossing::clamped(channel::hashed_s(det::unit(det::hash(seed, T_CROSS, level as i64, k as i64, 0, 0))), 0.0)
+    };
+    let cell = cube::cell_at(level, c);
+    let canon = |x: cube::Cell, d: usize| channel::canonical(x.face, level, x.i as i64, x.j as i64, d);
+    let out = out_dir(drain(c));
     let sc = s_of(c);
     let x = channel::edge_point(out, sc.flip(canon(cell, out)).s);
-    let q = |k: usize| if drains(g.drain[k]) { g.discharge[k] } else { 0.0 };
-    let rf = |k: usize| if is_river(g.river[k]) { g.discharge[k] } else { 0.0 };
-    let nb = g.nbr[c].map(|k| k as usize);
-    let e = match main_entry(g.drain[c], g.river[c], &nb.map(q), &nb.map(rf)) {
+    let qd = |k: usize| if drains(drain(k)) { q(k) } else { 0.0 };
+    let rf = |k: usize| if is_river(river(k)) { q(k) } else { 0.0 };
+    let nb = nbr(c);
+    let e = match main_entry(drain(c), river(c), &nb.map(qd), &nb.map(rf)) {
         Some(m) => channel::edge_point(m, s_of(nb[m]).flip(canon(cell, m)).s),
         None => [0.5, 0.5],
     };
     let dn = nb[out];
-    let dc = cube::cell_at(0, dn);
+    let dc = cube::cell_at(level, dn);
     let o = channel::outward(out);
-    let xd = if drains(g.drain[dn]) && dc.face == cell.face {
-        let od = out_dir(g.drain[dn]);
+    let xd = if drains(drain(dn)) && dc.face == cell.face {
+        let od = out_dir(drain(dn));
         let p = channel::edge_point(od, s_of(dn).flip(canon(dc, od)).s);
         [o[0] + p[0], o[1] + p[1]]
     } else {

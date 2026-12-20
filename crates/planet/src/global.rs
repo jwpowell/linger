@@ -57,6 +57,17 @@ pub struct Global {
     /// beds the cascade cuts its valleys from (decision 0033). Derived from elevation, flow and
     /// roughness, so the digest does not repeat it.
     pub bed: Vec<f64>,
+    /// Crust and convergence uplift before relief noise and erosion (m): with `relief_noise`, the
+    /// base the level-3 erosion solve lifts (decision 0034), with no level-0 routing in it.
+    pub base_smooth: Vec<f64>,
+}
+
+/// Amplitude of the broad relief noise on the base (m).
+pub const RELIEF_NOISE_M: f64 = 900.0;
+
+/// The broad relief noise on the base, to be scaled by RELIEF_NOISE_M.
+pub fn relief_noise(seed: u64) -> det::FbmSphere {
+    det::FbmSphere::new(seed, T_ELEV, 3.0, 6)
 }
 
 const T_PLATES: u64 = 1;
@@ -122,6 +133,87 @@ fn diffuse(v: &mut [f64], nbr: &[[u32; 4]], iters: usize, keep: f64) {
     }
 }
 
+/// How many plates a seed has.
+fn plate_count(seed: u64) -> usize {
+    12 + (det::mix(seed) % 9) as usize
+}
+
+/// The plate under any direction: nearest of the plate seeds, with a noisy boundary. A function
+/// of the seed and the direction alone, so finer levels draw the same boundaries (decision 0034).
+pub struct Plates {
+    seeds: Vec<[f64; 3]>,
+    warps: Vec<det::FbmSphere>,
+    wf: det::FbmSphere,
+    per_plate: Vec<det::FbmSphere>,
+}
+
+impl Plates {
+    pub fn new(seed: u64) -> Plates {
+        let plates = plate_count(seed);
+        // Boundaries meander: each direction is warped by gradient noise at scales from about
+        // 3,000 km to 200 km before the nearest seed is found, so no boundary, and no range raised
+        // along one, runs as a great-circle arc (M2.5 rung 1: a straight 1,500 km ridge at seed 7,
+        // 20.7 N 136 E). Gradient noise, not value noise: its lattice is not axis-aligned.
+        Plates {
+            seeds: (0..plates).map(|p| det::random_dir(seed, T_PLATES, p as i64)).collect(),
+            warps: (0..3).map(|k| det::FbmSphere::new(seed, T_PLATE_WARP + 50 + k, 2.0, 5)).collect(),
+            wf: det::FbmSphere::new(seed, T_PLATE_WARP, 2.0, 4),
+            per_plate: (0..plates).map(|p| det::FbmSphere::new(seed, T_PLATE_WARP + 100 + p as u64, 3.0, 1)).collect(),
+        }
+    }
+
+    pub fn at(&self, d: [f64; 3]) -> u16 {
+        let w3 = [self.warps[0].at(d), self.warps[1].at(d), self.warps[2].at(d)];
+        let dw = norm(sub(d, scale(w3, -PLATE_WARP)));
+        let w = self.wf.at(d) * 0.25;
+        let mut best = (f64::NEG_INFINITY, 0u16);
+        for (p, s) in self.seeds.iter().enumerate() {
+            let score = dot(dw, *s) + w * self.per_plate[p].at(d);
+            if score > best.0 {
+                best = (score, p as u16);
+            }
+        }
+        best.1
+    }
+}
+
+/// Cells of the ocean: below sea level and in a connected body of at least `min_cells` cells.
+pub fn ocean_bodies(elev: &[f64], nbr: &[[u32; 4]], min_cells: usize) -> Vec<bool> {
+    let n = elev.len();
+    let mut ocean = vec![false; n];
+    let mut seen = vec![false; n];
+    let mut stack = Vec::new();
+    for s in 0..n {
+        if seen[s] || elev[s] >= 0.0 {
+            continue;
+        }
+        let mut body = vec![s];
+        seen[s] = true;
+        stack.push(s);
+        while let Some(c) = stack.pop() {
+            for &k in &nbr[c] {
+                let k = k as usize;
+                if !seen[k] && elev[k] < 0.0 {
+                    seen[k] = true;
+                    body.push(k);
+                    stack.push(k);
+                }
+            }
+        }
+        if body.len() >= min_cells {
+            for c in body {
+                ocean[c] = true;
+            }
+        }
+    }
+    if !ocean.iter().any(|&o| o) {
+        // No ocean: drain to the lowest cell.
+        let c = (0..n).min_by(|&a, &b| elev[a].total_cmp(&elev[b]).then(a.cmp(&b))).unwrap();
+        ocean[c] = true;
+    }
+    ocean
+}
+
 impl Global {
     pub fn generate(seed: u64) -> Global {
         let radius_m = 6_371_000.0;
@@ -132,8 +224,7 @@ impl Global {
         let cell_area = 4.0 * std::f64::consts::PI * radius_m * radius_m / n as f64;
 
         // --- Plates: nearest of P seed points, with a noisy boundary ---
-        let plates = 12 + (det::mix(seed) % 9) as usize;
-        let seeds: Vec<[f64; 3]> = (0..plates).map(|p| det::random_dir(seed, T_PLATES, p as i64)).collect();
+        let plates = plate_count(seed);
         let continental: Vec<bool> =
             (0..plates).map(|p| det::unit(det::hash(seed, T_CONT, p as i64, 0, 0, 0)) < 0.42).collect();
         // Euler poles: angular velocity vectors (rad per unit time), magnitude varies per plate.
@@ -145,30 +236,8 @@ impl Global {
                 )
             })
             .collect();
-        // Boundaries meander: each direction is warped by gradient noise at scales from about
-        // 3,000 km to 200 km before the nearest seed is found, so no boundary, and no range raised
-        // along one, runs as a great-circle arc (M2.5 rung 1: a straight 1,500 km ridge at seed 7,
-        // 20.7 N 136 E). Gradient noise, not value noise: its lattice is not axis-aligned.
-        let warps: Vec<det::FbmSphere> =
-            (0..3).map(|k| det::FbmSphere::new(seed, T_PLATE_WARP + 50 + k, 2.0, 5)).collect();
-        let wf = det::FbmSphere::new(seed, T_PLATE_WARP, 2.0, 4);
-        let per_plate: Vec<det::FbmSphere> =
-            (0..plates).map(|p| det::FbmSphere::new(seed, T_PLATE_WARP + 100 + p as u64, 3.0, 1)).collect();
-        let plate: Vec<u16> = dir
-            .iter()
-            .map(|&d| {
-                let dw = norm(sub(d, scale([warps[0].at(d), warps[1].at(d), warps[2].at(d)], -PLATE_WARP)));
-                let w = wf.at(d) * 0.25;
-                let mut best = (f64::NEG_INFINITY, 0u16);
-                for (p, s) in seeds.iter().enumerate() {
-                    let score = dot(dw, *s) + w * per_plate[p].at(d);
-                    if score > best.0 {
-                        best = (score, p as u16);
-                    }
-                }
-                best.1
-            })
-            .collect();
+        let plates_field = Plates::new(seed);
+        let plate: Vec<u16> = dir.iter().map(|&d| plates_field.at(d)).collect();
 
         // --- Uplift from boundary convergence ---
         let mut uplift = vec![0.0; n];
@@ -203,13 +272,10 @@ impl Global {
         // --- Elevation: crust type, uplift and broad noise ---
         let mut crust: Vec<f64> = plate.iter().map(|&p| if continental[p as usize] { 1.0 } else { 0.0 }).collect();
         diffuse(&mut crust, &nbr, 4, 0.5);
-        let relief = det::FbmSphere::new(seed, T_ELEV, 3.0, 6);
-        let mut elevation: Vec<f64> = (0..n)
-            .map(|c| {
-                let base = -4200.0 + crust[c] * 4700.0; // ocean floor -4200 m, continents +500 m
-                base + uplift[c] + 900.0 * relief.at(dir[c])
-            })
-            .collect();
+        let relief = relief_noise(seed);
+        // Ocean floor -4200 m, continents +500 m, plus convergence uplift.
+        let base_smooth: Vec<f64> = (0..n).map(|c| -4200.0 + crust[c] * 4700.0 + uplift[c]).collect();
+        let mut elevation: Vec<f64> = (0..n).map(|c| base_smooth[c] + RELIEF_NOISE_M * relief.at(dir[c])).collect();
 
         // --- Climate ---
         // Prevailing wind by latitude band (sin latitude = y): trades, westerlies, polar easterlies.
@@ -380,6 +446,7 @@ impl Global {
             roughness,
             biome,
             bed,
+            base_smooth,
         }
     }
 
@@ -404,39 +471,7 @@ impl Global {
 
     /// Cells of the ocean: below sea level and in a connected body of at least MIN_OCEAN_CELLS.
     fn ocean(elev: &[f64], nbr: &[[u32; 4]]) -> Vec<bool> {
-        let n = elev.len();
-        let mut ocean = vec![false; n];
-        let mut seen = vec![false; n];
-        let mut stack = Vec::new();
-        for s in 0..n {
-            if seen[s] || elev[s] >= 0.0 {
-                continue;
-            }
-            let mut body = vec![s];
-            seen[s] = true;
-            stack.push(s);
-            while let Some(c) = stack.pop() {
-                for &k in &nbr[c] {
-                    let k = k as usize;
-                    if !seen[k] && elev[k] < 0.0 {
-                        seen[k] = true;
-                        body.push(k);
-                        stack.push(k);
-                    }
-                }
-            }
-            if body.len() >= MIN_OCEAN_CELLS {
-                for c in body {
-                    ocean[c] = true;
-                }
-            }
-        }
-        if !ocean.iter().any(|&o| o) {
-            // No ocean: drain to the lowest cell.
-            let c = (0..n).min_by(|&a, &b| elev[a].total_cmp(&elev[b]).then(a.cmp(&b))).unwrap();
-            ocean[c] = true;
-        }
-        ocean
+        ocean_bodies(elev, nbr, MIN_OCEAN_CELLS)
     }
 
     /// Priority flood (Barnes et al. 2014) from every ocean cell, then each land cell's
