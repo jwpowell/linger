@@ -141,3 +141,6 @@ Real valleys a few kilometres apart are hundreds of metres deep: they have to be
 starts from, and that ground (level 0, 78 km cells) is too coarse to hold them. This is the second design to
 fail rung 2 (the first: limiting the noise, then gullies), so no third one is started before Jeremy has seen
 it. The code stays behind `VALLEYS` (off; output identical to main) with `relief drain` and `relief cross`.
+
+Jeremy, 2026-12-19 (6183b601#q1): valleys come from a real erosion pass on a finer starting grid, about 10 km
+cells, and closed hollows are held at about the real share rather than none. That is a new decision record.

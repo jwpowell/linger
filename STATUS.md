@@ -9,8 +9,9 @@ Updated 2026-12-19, session 10. M2.5 rung 1 merged to main (c3470d7). Branch `cl
   hollows." Stuck: two designs failed (noise limit and gullies; decision 0033, valleys cut along the tree).
 - Measured: closed hollows 4 to 9 % of land at levels 5 to 10 (real 1.3 %), from the detail noise (`relief drain`).
   0033 brings them to 0.5 % but the land goes smooth, no network shows, seam 1.20 (line 1.05). Code kept off.
-- Waiting on Jeremy: report 6183b601#q1 (erosion on a finer starting grid, about 10 km, or a looser promise).
-- Next on (a): Fable design for erosion at about 10 km, first visible result a valley network at 400 and 90 km.
+- Jeremy chose 6183b601#q1 (a): erosion on a finer starting grid (about 10 km); hollows at about the real share.
+- Next: Fable design for that erosion pass (startup cost measured first); first visible result a valley network
+  on the map at 400 and 90 km. 0033's code stays off; its tree un-nesting and probes may be reused.
 - Held: tile max 108 ms (6da4a07b#q2). Open, carried: verify budget suite and dusk shimmer as before.
 
 ## Before the replan (history)

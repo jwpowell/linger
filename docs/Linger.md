@@ -138,7 +138,9 @@ one starts:
 1. No grid. No straight line, square or block edge shows in the relief at any zoom or altitude. Visible grid
    lines are never acceptable, at this rung or any later one.
 2. Water makes sense. Valleys join and lead downhill to the sea, and there are no fields of closed hollows.
-   (Closed desert basins arrive in M3.)
+   (Closed desert basins arrive in M3.) Valleys come from a real erosion pass on a finer starting grid (about
+   10 km cells), not from cuts inside each level's detail; closed hollows at about the real share (1 to 2 % of
+   land), not none (Jeremy, 2026-12-19, 6183b601#q1).
 3. Ranges read as ranges: crest lines, valleys between them, and a front where a range meets lowland.
 4. Jeremy pans the map for ten minutes and flies three descents and does not find a place that looks like noise.
 
