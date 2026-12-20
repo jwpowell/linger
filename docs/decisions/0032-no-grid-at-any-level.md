@@ -1,6 +1,8 @@
 # 0032 No grid at any level: quartic subdivision, gradient noise and warped plates
 
 Date: 2026-12-19. Status: accepted (Claude; M2.5 rung 1, after decision 0031). Generator version 18.
+Jeremy, playtest-12 (report 6da4a07b): "looks good"; the smoother ground low down (q1) and the slowest map tile
+at 108 ms against M1's 100 ms (q2) accepted, rung 1 closed (q3).
 
 ## Problem
 

@@ -149,6 +149,7 @@ Held throughout:
   line.
 - M1's time budgets (regenerate under 5 s, sharp within 1 s of a jump) may be traded for better ranges. Claude
   states the trade in plain terms and Jeremy decides.
+  Traded so far: the slowest map tile 108 ms against M1's 100 ms line (Jeremy, 2026-12-19, 6da4a07b#q2).
 
 ### M3: Stand there
 

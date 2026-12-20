@@ -4,13 +4,15 @@ Updated 2026-12-19.
 
 ## Now
 
-Updated 2026-12-19, session 9: report 6da4a07b (docs/reports/2026-12-19-2131-no-grid.html), playtest-12.
-- M2.5 rung 1: "No grid. No straight line, square or block edge shows in the relief at any zoom or altitude."
-  Branch `claude/no-grid`, generator 18, decision 0032. Waiting for Jeremy's eye (6da4a07b#q3).
-- Grid probe: seam by block size 1.00-1.04 at every level (real 0.99-1.00, main 1.5-1.9); worst places looked at.
-- Descent 4K: 60 fps, longest frame 17 ms, worst tile 0.19 px. Map tile p95 61 ms, max 108 ms (line 100: 6da4a07b#q2).
-- Ground below ~10 km smoother than main's (6da4a07b#q1).
-- Next: Jeremy plays playtest-12; on his OK verify and merge; then rung 2 (water makes sense).
+Updated 2026-12-19, end of session 9. M2.5 rung 1 (no grid) closed and merged: playtest-12, Jeremy "looks good".
+- M2.5 (ranges), rung 2: "Water makes sense. Valleys join and lead downhill to the sea, and there are no fields of
+  closed hollows. (Closed desert basins arrive in M3.)" Not started; start branch `claude/water` from main.
+- Plan: 1 measure first: closed-hollow share and share of land draining to the sea, per level, seeds 1 and 7
+  (`relief hollows`, real DEM in ../relief/.dem-cache for the reference); 2 pictures of the worst places (map
+  relief and rivers layers); 3 fix the biggest source; 4 map_check, descent check; 5 playtest tag, report.
+- Known on the way: inland land below sea level (seed 7 had one at 47.7 N 9.4 W before generator 18 moved it).
+- Held: tile max 108 ms is the accepted ceiling (6da4a07b#q2); keep `scripts/map_check.sh release` from growing.
+- Open, carried: verify budget suite (walking game) and dusk shimmer fail on main as before.
 
 ## Before the replan (history)
 
@@ -169,6 +171,7 @@ Light, shadows, the eye, sound and the measurement tools are physics-checked and
 
 | ID | Milestone | State | Evidence |
 | --- | --- | --- | --- |
+| M2.5 r1 | No grid | done 2026-12-19 | Playtest `playtest-12`, Jeremy: "looks good" (report 6da4a07b). Seam by block size 1.00 to 1.04 at every level (real ground 0.99 to 1.00, main 1.5 to 1.9); quartic subdivision, gullies blended over 9 parents, gradient noise on the sphere, warped plate boundaries (decision 0032, generator 18). Descent at 3840x2060: 60 fps, longest frame 17.1 ms, worst tile 0.19 px. Map: tile p95 61 ms, max 108 ms (accepted, 6da4a07b#q2); sharp after a jump within 424 ms; regenerate 0.22 s. Ground below ~10 km smoother than main's (accepted, 6da4a07b#q1). |
 | M2 | Descent | done 2026-12-19 | Playtest `playtest-11`, Jeremy: "really nice playtest" (`playtest-9`: "a pretty real feeling"). Orbit to standing in the game renderer (decision 0029). Verify planet suite at 1440p: descents over hills, coast and plain, worst tile 0.27 px from its finest version, 60 fps, no frame over 50 ms, no NaN; a level's image change ΔE 0.25 (line 2.0); the planet session replays (69/69 states). At Jeremy's 3840x2060, headless: 60 fps, longest frame 17.1 ms, worst tile 0.36 px (decision 0030). Speed at most the altitude per second; terrain matches the map (`map::tests::the_descent_draws_the_maps_ground`); 1.2 m cells at the finest level. |
 | M1 | Map | done 2026-12-19 | Playtest `playtest-8`, Jeremy: "i like it". `scripts/map_check.sh release`: flight of 8,184 tiles, latency p95 28 ms, max 61 ms (line 100 ms), no frame with a hole, frame p99 12 ms; jumps sharp within 274 ms worst (line 1 s), top-of-map jumps 2.6 ms; regenerate 180 ms (line 5 s). Promise test (layers averaged up within a pixel of the parent), rivers traced planet to 10 m, determinism bit for bit in any tile order, tiles across face edges: unit tests in check.sh. |
 | T1 | Live link and change log | done 2026-12-12 | `scripts/check-live.sh` at 2560x1440 on the RX 9070 XT. Param, scene, light and time changes were on screen in 15 to 16 ms, and a shader file edit in 282 ms (B14: under 2 s). Replay matched 126 of 126 captured frames and 6 of 6 state checkpoints bit for bit, across a shader hot reload and a Luau script. |
