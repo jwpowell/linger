@@ -327,7 +327,20 @@ const HELP: &[&str] = &[
     "             rainfall, biomes, rivers, channels",
     "PgUp / PgDn  next / previous seed       Enter  type a seed",
     "F  fly down to the middle of the view (M in flight comes back here)",
+    "1-6  places (seed 1): young range 400 km, the same 90 km, its front 90 km, a second young range,",
+    "     an old range, plains (400 km)",
     "N  write a note (saved with a picture of this view)      H  hide this help      Esc  quit",
+];
+
+/// Places a playtest jumps to with the number keys (M2.5 rung 3, seed 1's probe places from
+/// `relief places`): latitude, longitude and the span of the window's height (km).
+const PLACES: [(f64, f64, f64); 6] = [
+    (-31.39, 41.94, 400.0),
+    (-31.39, 41.94, 90.0),
+    (-31.39, 44.0, 90.0),
+    (13.41, 169.81, 400.0),
+    (-34.82, 101.91, 400.0),
+    (45.93, -83.05, 400.0),
 ];
 
 /// Where playtest notes go, in the folder the map runs from (the playtest's frozen copy).
@@ -545,6 +558,26 @@ impl ApplicationHandler for App {
                     }
                     KeyCode::ShiftLeft | KeyCode::ShiftRight => self.shift = down,
                     KeyCode::KeyH if down && !event.repeat => self.help = !self.help,
+                    KeyCode::Digit1
+                    | KeyCode::Digit2
+                    | KeyCode::Digit3
+                    | KeyCode::Digit4
+                    | KeyCode::Digit5
+                    | KeyCode::Digit6
+                        if down && !event.repeat =>
+                    {
+                        let k = match code {
+                            KeyCode::Digit1 => 0,
+                            KeyCode::Digit2 => 1,
+                            KeyCode::Digit3 => 2,
+                            KeyCode::Digit4 => 3,
+                            KeyCode::Digit5 => 4,
+                            _ => 5,
+                        };
+                        let (lat, lon, km) = PLACES[k];
+                        let span = km * 1000.0 * ext.width as f64 / ext.height as f64;
+                        map.view.goto(lat, lon, span, ext.width, rad);
+                    }
                     KeyCode::Enter | KeyCode::NumpadEnter if down && !event.repeat => {
                         self.typing = Some(Typing::Seed(String::new()))
                     }
