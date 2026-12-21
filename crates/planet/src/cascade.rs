@@ -672,12 +672,21 @@ fn refine(g: &Global, parent: &Grid, face: u8, level: u8, i0: i64, j0: i64, w: u
     let pr0 = (gj0 >> 1) - 1;
     let prn = (((gj0 + gh as i64 - 1) >> 1) + 1 - pr0 + 1) as usize;
     let mut rows = Vec::with_capacity(prn * gw);
+    // `pb` per parent once, and each child column's three parent columns (clamped as `pb` clamps).
+    let pbs: Vec<(f64, f64)> = (0..parent.h as i64)
+        .flat_map(|y| (0..parent.w as i64).map(move |x| (parent.i0 + x, parent.j0 + y)))
+        .map(|(i, j)| pb(i, j))
+        .collect();
+    let clamp_i = |i: i64| (i.clamp(parent.i0, parent.i0 + parent.w as i64 - 1) - parent.i0) as usize;
+    let cols: Vec<[usize; 3]> =
+        (gi0..gi0 + gw as i64).map(|ci| std::array::from_fn(|di| clamp_i((ci >> 1) + di as i64 - 1))).collect();
     for pj in pr0..pr0 + prn as i64 {
-        for ci in gi0..gi0 + gw as i64 {
-            let (pi, wx) = (ci >> 1, quartic(ci & 1 == 1));
+        let row = (pj.clamp(parent.j0, parent.j0 + parent.h as i64 - 1) - parent.j0) as usize * parent.w;
+        for (x, ci) in (gi0..gi0 + gw as i64).enumerate() {
+            let wx = quartic(ci & 1 == 1);
             let (mut e, mut r) = (0.0, 0.0);
             for (di, wi) in wx.iter().enumerate() {
-                let (a, ra) = pb(pi + di as i64 - 1, pj);
+                let (a, ra) = pbs[row + cols[x][di]];
                 e += wi * a;
                 r += wi * ra;
             }
@@ -696,12 +705,18 @@ fn refine(g: &Global, parent: &Grid, face: u8, level: u8, i0: i64, j0: i64, w: u
     };
     // Slope at each parent (m per parent cell, land only), and at a child by the quadratic
     // B-spline over the nine parents around it, so the noise limit never steps at a block edge.
-    let pslope: Vec<f64> = (0..parent.h as i64)
-        .flat_map(|j| (0..parent.w as i64).map(move |i| (parent.i0 + i, parent.j0 + j)))
-        .map(|(qi, qj)| {
-            let e = |a: i64, b: i64| p(a, b).0.max(0.0);
-            let gx = (e(qi + 1, qj) - e(qi - 1, qj)) * 0.5;
-            let gy = (e(qi, qj + 1) - e(qi, qj - 1)) * 0.5;
+    // Land heights of the parents, and each parent's neighbours along i and j as indices clamped
+    // to the parent window (what `p` reads at its edge).
+    let land: Vec<f64> = parent.elev.iter().map(|e| e.max(0.0)).collect();
+    let (pw_u, ph_u) = (parent.w, parent.h);
+    let side =
+        |n: usize| -> Vec<(usize, usize)> { (0..n).map(|x| (x.saturating_sub(1), (x + 1).min(n - 1))).collect() };
+    let (nx, ny) = (side(pw_u), side(ph_u));
+    let pslope: Vec<f64> = (0..ph_u)
+        .flat_map(|y| (0..pw_u).map(move |x| (x, y)))
+        .map(|(x, y)| {
+            let gx = (land[y * pw_u + nx[x].1] - land[y * pw_u + nx[x].0]) * 0.5;
+            let gy = (land[ny[y].1 * pw_u + x] - land[ny[y].0 * pw_u + x]) * 0.5;
             (gx * gx + gy * gy).sqrt()
         })
         .collect();
@@ -732,15 +747,24 @@ fn refine(g: &Global, parent: &Grid, face: u8, level: u8, i0: i64, j0: i64, w: u
     // the four. (The window's outermost parents read a clamped neighbour; none is used.)
     let pixel: Vec<[f64; 2]> = if carving || gullies {
         let seen = seen_step(g.radius_m, level - 1);
-        (0..parent.h as i64)
-            .flat_map(|j| (0..parent.w as i64).map(move |i| (parent.i0 + i, parent.j0 + j)))
-            .map(|(qi, qj)| {
-                let e = |a: i64, b: i64| p(a, b).0.max(0.0);
-                let c = e(qi, qj);
-                let mut st = [(1, 0), (-1, 0), (0, 1), (0, -1)].map(|(a, b)| (e(qi + a, qj + b) - c).abs());
+        (0..ph_u)
+            .flat_map(|y| (0..pw_u).map(move |x| (x, y)))
+            .map(|(x, y)| {
+                let c = land[y * pw_u + x];
+                let st = [
+                    land[y * pw_u + nx[x].1],
+                    land[y * pw_u + nx[x].0],
+                    land[ny[y].1 * pw_u + x],
+                    land[ny[y].0 * pw_u + x],
+                ]
+                .map(|e| (e - c).abs());
                 let axes = st[0].min(st[1]).max(st[2].min(st[3]));
-                st.sort_by(f64::total_cmp);
-                [axes.max(seen), st[2].max(seen)]
+                // The second steepest of the four (no NaN, no -0 after abs: a selection gives
+                // the sort's element).
+                let (hi_a, lo_a) = (st[0].max(st[1]), st[0].min(st[1]));
+                let (hi_b, lo_b) = (st[2].max(st[3]), st[2].min(st[3]));
+                let second = hi_a.min(hi_b).max(lo_a.max(lo_b));
+                [axes.max(seen), second.max(seen)]
             })
             .collect()
     } else {
