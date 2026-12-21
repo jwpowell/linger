@@ -672,12 +672,21 @@ fn refine(g: &Global, parent: &Grid, face: u8, level: u8, i0: i64, j0: i64, w: u
     let pr0 = (gj0 >> 1) - 1;
     let prn = (((gj0 + gh as i64 - 1) >> 1) + 1 - pr0 + 1) as usize;
     let mut rows = Vec::with_capacity(prn * gw);
+    // `pb` per parent once, and each child column's three parent columns (clamped as `pb` clamps).
+    let pbs: Vec<(f64, f64)> = (0..parent.h as i64)
+        .flat_map(|y| (0..parent.w as i64).map(move |x| (parent.i0 + x, parent.j0 + y)))
+        .map(|(i, j)| pb(i, j))
+        .collect();
+    let clamp_i = |i: i64| (i.clamp(parent.i0, parent.i0 + parent.w as i64 - 1) - parent.i0) as usize;
+    let cols: Vec<[usize; 3]> =
+        (gi0..gi0 + gw as i64).map(|ci| std::array::from_fn(|di| clamp_i((ci >> 1) + di as i64 - 1))).collect();
     for pj in pr0..pr0 + prn as i64 {
-        for ci in gi0..gi0 + gw as i64 {
-            let (pi, wx) = (ci >> 1, quartic(ci & 1 == 1));
+        let row = (pj.clamp(parent.j0, parent.j0 + parent.h as i64 - 1) - parent.j0) as usize * parent.w;
+        for (x, ci) in (gi0..gi0 + gw as i64).enumerate() {
+            let wx = quartic(ci & 1 == 1);
             let (mut e, mut r) = (0.0, 0.0);
             for (di, wi) in wx.iter().enumerate() {
-                let (a, ra) = pb(pi + di as i64 - 1, pj);
+                let (a, ra) = pbs[row + cols[x][di]];
                 e += wi * a;
                 r += wi * ra;
             }
@@ -696,23 +705,36 @@ fn refine(g: &Global, parent: &Grid, face: u8, level: u8, i0: i64, j0: i64, w: u
     };
     // Slope at each parent (m per parent cell, land only), and at a child by the quadratic
     // B-spline over the nine parents around it, so the noise limit never steps at a block edge.
-    let pslope: Vec<f64> = (0..parent.h as i64)
-        .flat_map(|j| (0..parent.w as i64).map(move |i| (parent.i0 + i, parent.j0 + j)))
-        .map(|(qi, qj)| {
-            let e = |a: i64, b: i64| p(a, b).0.max(0.0);
-            let gx = (e(qi + 1, qj) - e(qi - 1, qj)) * 0.5;
-            let gy = (e(qi, qj + 1) - e(qi, qj - 1)) * 0.5;
+    // Land heights of the parents, and each parent's neighbours along i and j as indices clamped
+    // to the parent window (what `p` reads at its edge).
+    let land: Vec<f64> = parent.elev.iter().map(|e| e.max(0.0)).collect();
+    let (pw_u, ph_u) = (parent.w, parent.h);
+    let side =
+        |n: usize| -> Vec<(usize, usize)> { (0..n).map(|x| (x.saturating_sub(1), (x + 1).min(n - 1))).collect() };
+    let (nx, ny) = (side(pw_u), side(ph_u));
+    let pslope: Vec<f64> = (0..ph_u)
+        .flat_map(|y| (0..pw_u).map(move |x| (x, y)))
+        .map(|(x, y)| {
+            let gx = (land[y * pw_u + nx[x].1] - land[y * pw_u + nx[x].0]) * 0.5;
+            let gy = (land[ny[y].1 * pw_u + x] - land[ny[y].0 * pw_u + x]) * 0.5;
             (gx * gx + gy * gy).sqrt()
         })
         .collect();
+    // The weights by the child's side of its parent (its centre is a quarter cell from the
+    // parent's, exactly), and the nine parents read without clamping: a child's parents and
+    // their neighbours lie inside `parent_span`.
+    let bs = |t: f64| [0.5 * (0.5 - t) * (0.5 - t), 0.75 - t * t, 0.5 * (0.5 + t) * (0.5 + t)];
+    let bs2 = [bs(-0.25), bs(0.25)];
+    let w9: [[f64; 9]; 4] = std::array::from_fn(|s| std::array::from_fn(|k| bs2[s & 1][k % 3] * bs2[s >> 1][k / 3]));
+    let pw = parent.w as i64;
     let cslope = |ci: i64, cj: i64| {
-        let (x, y) = ((ci as f64 + 0.5) * 0.5 - 0.5, (cj as f64 + 0.5) * 0.5 - 0.5);
-        let (qx, qy) = ((ci >> 1) as f64, (cj >> 1) as f64);
-        let bs = |t: f64| [0.5 * (0.5 - t) * (0.5 - t), 0.75 - t * t, 0.5 * (0.5 + t) * (0.5 + t)];
-        let (wx, wy) = (bs(x - qx), bs(y - qy));
+        let (qi, qj) = ((ci >> 1) - 1 - parent.i0, (cj >> 1) - 1 - parent.j0);
+        debug_assert!(qi >= 0 && qj >= 0 && qi + 2 < pw && qj + 2 < parent.h as i64);
+        let base = (qj * pw + qi) as usize;
+        let w = &w9[((cj & 1) * 2 + (ci & 1)) as usize];
         let mut s = 0.0;
         for k in 0..9 {
-            s += wx[k % 3] * wy[k / 3] * pslope[pk(qx as i64 + (k % 3) as i64 - 1, qy as i64 + (k / 3) as i64 - 1)];
+            s += w[k] * pslope[base + (k / 3) * parent.w + k % 3];
         }
         s
     };
@@ -725,43 +747,63 @@ fn refine(g: &Global, parent: &Grid, face: u8, level: u8, i0: i64, j0: i64, w: u
     // the four. (The window's outermost parents read a clamped neighbour; none is used.)
     let pixel: Vec<[f64; 2]> = if carving || gullies {
         let seen = seen_step(g.radius_m, level - 1);
-        (0..parent.h as i64)
-            .flat_map(|j| (0..parent.w as i64).map(move |i| (parent.i0 + i, parent.j0 + j)))
-            .map(|(qi, qj)| {
-                let e = |a: i64, b: i64| p(a, b).0.max(0.0);
-                let c = e(qi, qj);
-                let mut st = [(1, 0), (-1, 0), (0, 1), (0, -1)].map(|(a, b)| (e(qi + a, qj + b) - c).abs());
+        (0..ph_u)
+            .flat_map(|y| (0..pw_u).map(move |x| (x, y)))
+            .map(|(x, y)| {
+                let c = land[y * pw_u + x];
+                let st = [
+                    land[y * pw_u + nx[x].1],
+                    land[y * pw_u + nx[x].0],
+                    land[ny[y].1 * pw_u + x],
+                    land[ny[y].0 * pw_u + x],
+                ]
+                .map(|e| (e - c).abs());
                 let axes = st[0].min(st[1]).max(st[2].min(st[3]));
-                st.sort_by(f64::total_cmp);
-                [axes.max(seen), st[2].max(seen)]
+                // The second steepest of the four (no NaN, no -0 after abs: a selection gives
+                // the sort's element).
+                let (hi_a, lo_a) = (st[0].max(st[1]), st[0].min(st[1]));
+                let (hi_b, lo_b) = (st[2].max(st[3]), st[2].min(st[3]));
+                let second = hi_a.min(hi_b).max(lo_a.max(lo_b));
+                [axes.max(seen), second.max(seen)]
             })
             .collect()
     } else {
         Vec::new()
     };
     let mut pre = Vec::with_capacity(gw * gh);
+    // Per level and octave, what does not change from cell to cell (the same products as per cell).
+    let band_k = 2.0 * amplitude(level);
+    let oct_k: Vec<_> = octs
+        .iter()
+        .map(|(m, f)| {
+            let amp = amplitude(*m);
+            (level - m, DETAIL_STEP * (1u64 << (level - m)) as f64 * 0.5, amp, DETAIL_GAIN * amp, f)
+        })
+        .collect();
+    let face_uv = |c: i64| -1.0 + (c as f64 + 0.5) * 2.0 / nc;
+    let us: Vec<f64> = (gi0..gi0 + gw as i64).map(face_uv).collect();
     for cj in gj0..gj0 + gh as i64 {
+        let fv = face_uv(cj);
         for ci in gi0..gi0 + gw as i64 {
             let (sub, rough) = subdiv(ci, cj);
             // How much of the land's noise limit applies: none at sea, all of it on land, blended
             // over a band of the level's own detail amplitude so the coast does not step.
-            let band = 2.0 * amplitude(level) * rough.max(1e-6);
+            let band = band_k * rough.max(1e-6);
             let on_land = (sub / band + 0.5).clamp(0.0, 1.0);
             let gc = cslope(ci, cj);
             let k = stencil(ci, cj);
-            let d = cube::dir_of(face, -1.0 + (ci as f64 + 0.5) * 2.0 / nc, -1.0 + (cj as f64 + 0.5) * 2.0 / nc);
+            let d = cube::dir_of(face, us[(ci - gi0) as usize], fv);
             // Octave amplitude follows the smooth subdivided roughness, so it never steps at a
             // block edge either.
             let mut oct = [0.0; 2];
             let mut sum = 0.0;
-            for (m, f) in &octs {
+            for &(back, wave, amp, gain, f) in &oct_k {
                 // Each octave at most NOISE_SLOPE_K of the drop across its wavelength (on land).
-                let wave = DETAIL_STEP * (1u64 << (level - m)) as f64 * 0.5;
-                let limit = NOISE_SLOPE_K * gc * wave / amplitude(*m);
+                let limit = NOISE_SLOPE_K * gc * wave / amp;
                 let r = rough + on_land * (rough.min(limit) - rough);
-                let o = DETAIL_GAIN * amplitude(*m) * r * f(d);
+                let o = gain * r * f(d);
                 sum += o;
-                match level - m {
+                match back {
                     0 => oct[1] = o,
                     1 => oct[0] = o,
                     _ => {}
@@ -796,6 +838,11 @@ fn refine(g: &Global, parent: &Grid, face: u8, level: u8, i0: i64, j0: i64, w: u
             }
             let pc = pk(pi, pj);
             if !river::drains(parent.drain[pc]) {
+                return None;
+            }
+            // Beyond the window's blocks (the carve's span) only a river's route is read.
+            let inside = (0..bw as i64).contains(&(pi - (bi0 >> 1))) && (0..bh as i64).contains(&(pj - (bj0 >> 1)));
+            if !inside && !river::is_river(parent.river[pc]) {
                 return None;
             }
             let par = parent.drain_parent(pc, river::STEP.map(|(di, dj)| pk(pi + di, pj + dj)));
@@ -876,9 +923,21 @@ fn refine(g: &Global, parent: &Grid, face: u8, level: u8, i0: i64, j0: i64, w: u
         const N8: [(i64, i64); 8] = [(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (-1, 1), (1, -1), (-1, -1)];
         let mut recv = vec![u32::MAX; n];
         fdir_c = vec![[0.0; 2]; n];
+        // The draw's hash, `det::hash(seed, T_ROUTE, level, face, ci, cj)`, folded up to the column
+        // once (the same arithmetic).
+        let h_face = det::mix(
+            det::mix(det::mix(seed ^ T_ROUTE.wrapping_mul(0xD6E8_FEB8_6659_FD93)) ^ level as u64) ^ face as u64,
+        );
+        let h_col: Vec<u64> = (gi0..gi0 + gw as i64).map(|ci| det::mix(h_face ^ ci as u64)).collect();
+        debug_assert_eq!(
+            det::mix(h_col[1] ^ (gj0 + 1) as u64),
+            det::hash(seed, T_ROUTE, level as i64, face as i64, gi0 + 1, gj0 + 1)
+        );
+        let gwi = gw as i64;
         for cj in gj0 + 1..gj0 + gh as i64 - 1 {
             for ci in gi0 + 1..gi0 + gw as i64 - 1 {
                 let c = (cj - gj0) as usize * gw + (ci - gi0) as usize;
+                let tau = CARVE_TILT * depth[c];
                 let st = stencil(ci, cj);
                 let dp = [
                     0.5625 * pdir[st[0]][0]
@@ -890,8 +949,8 @@ fn refine(g: &Global, parent: &Grid, face: u8, level: u8, i0: i64, j0: i64, w: u
                         + 0.1875 * pdir[st[2]][1]
                         + 0.0625 * pdir[st[3]][1],
                 ];
-                let tau = CARVE_TILT * depth[c];
-                if h0[c] <= 0.0 {
+                let hc = h0[c];
+                if hc <= 0.0 {
                     fdir_c[c] = dp;
                     continue;
                 }
@@ -903,7 +962,7 @@ fn refine(g: &Global, parent: &Grid, face: u8, level: u8, i0: i64, j0: i64, w: u
                     let v = [CARVE_KEEP * dp[0] + ox as f64, CARVE_KEEP * dp[1] + oy as f64];
                     let vm = (v[0] * v[0] + v[1] * v[1]).sqrt();
                     fdir_c[c] = if vm > 0.0 { [v[0] / vm, v[1] / vm] } else { dp };
-                    recv[c] = (c as i64 + oy * gw as i64 + ox) as u32;
+                    recv[c] = (c as i64 + oy * gwi + ox) as u32;
                     continue;
                 }
                 // Water runs on within a quarter turn of the way it ran at the parent (a feature
@@ -911,27 +970,36 @@ fn refine(g: &Global, parent: &Grid, face: u8, level: u8, i0: i64, j0: i64, w: u
                 // by the square of the fall (nearer steepest descent, still no axis bias); over the
                 // least climb where it cannot (grading opens the way).
                 let dm = (dp[0] * dp[0] + dp[1] * dp[1]).sqrt();
+                let back = CARVE_BACK * dm;
                 let mut sc = [0.0f64; 8];
                 let mut sum = 0.0;
                 let mut best = (f64::NEG_INFINITY, 0);
-                for (k, (ox, oy)) in N8.iter().enumerate() {
-                    let nb = (c as i64 + oy * gw as i64 + ox) as usize;
-                    let d = if k < 4 { 1.0 } else { std::f64::consts::SQRT_2 };
-                    let along = (dp[0] * *ox as f64 + dp[1] * *oy as f64) / d;
-                    if dm > 0.2 && along < CARVE_BACK * dm {
+                // Along the axes the step is 1 (x / 1 and x / (1 * 1) are x); on the diagonals
+                // SQRT_2, divided as written.
+                for (k, &(ox, oy)) in N8.iter().enumerate() {
+                    let nb = (c as i64 + oy * gwi + ox) as usize;
+                    let dh = hc - h0[nb];
+                    let raw = dp[0] * ox as f64 + dp[1] * oy as f64;
+                    let (along, s, fall) = if k < 4 {
+                        (raw, dh + tau * raw, dh)
+                    } else {
+                        const D: f64 = std::f64::consts::SQRT_2;
+                        let along = raw / D;
+                        (along, (dh / D + tau * along) / D, dh / (D * D))
+                    };
+                    if dm > 0.2 && along < back {
                         continue;
                     }
-                    let s = ((h0[c] - h0[nb]) / d + tau * along) / d;
                     if s > best.0 {
                         best = (s, k);
                     }
-                    sc[k] = ((h0[c] - h0[nb]) / (d * d)).max(0.0) * (1.0 + CARVE_LEAN * along).max(0.0);
-                    sc[k] *= sc[k];
+                    let a = fall.max(0.0) * (1.0 + CARVE_LEAN * along).max(0.0);
+                    sc[k] = a * a;
                     sum += sc[k];
                 }
                 let mut pick = best.1;
                 if sum > 0.0 {
-                    let mut u = det::unit(det::hash(seed, T_ROUTE, level as i64, face as i64, ci, cj)) * sum;
+                    let mut u = det::unit(det::mix(h_col[(ci - gi0) as usize] ^ cj as u64)) * sum;
                     for (k, s) in sc.iter().enumerate() {
                         if u < *s {
                             pick = k;
@@ -948,8 +1016,7 @@ fn refine(g: &Global, parent: &Grid, face: u8, level: u8, i0: i64, j0: i64, w: u
                 let v = [CARVE_KEEP * dp[0] + ox as f64 / d, CARVE_KEEP * dp[1] + oy as f64 / d];
                 let vm = (v[0] * v[0] + v[1] * v[1]).sqrt();
                 fdir_c[c] = if vm > 0.0 { [v[0] / vm, v[1] / vm] } else { dp };
-                let (ox, oy) = N8[pick];
-                recv[c] = (c as i64 + oy * gw as i64 + ox) as u32;
+                recv[c] = (c as i64 + oy * gwi + ox) as u32;
             }
         }
         let mut a = vec![1.0f32; n];
