@@ -166,9 +166,14 @@ reads s50 0.36 to 0.50 at 30 m with the carve stopped at 150 m and today's gulli
 - **Front at 170 to 180 m**, not 140 to 150. With the prototype's line half of all land was range; real
   continents carry about a quarter to a third. 170 m is the land budget's 70th percentile: range is 27 to 34 % of
   land on seeds 1, 2, 7 (`relief heights`).
-- **The gain is not retuned.** Mean land is 1,120 to 1,340 m (median 810 to 970) against 710 to 850 m without the
-  lift. Lowering the gain lowers the relief with it, and relief is already under real (rung 4), so the heights
-  stay and the trade goes to Jeremy with the playtest.
+- **Thalwegs scaled by 0.4, the budget not** (`THALWEG_SCALE`, generator 22). At the solve's own gain young ranges
+  stood on valley floors of 3 km and more (the 90 km window at the young-range place 3.3 to 7.4 km high, Taiwan 0
+  to 3.9), land's mean was 1.1 to 1.4 km, and the map tinted whole ranges grey-white. The design's "retune the gain"
+  would lower the relief too, since the budget is the solve's roughness; so the budget is read from the solve and
+  only the thalwegs are scaled: land mean 0.82 / 0.69 km, median 0.48 / 0.42 km on seeds 1 / 7 (Earth about 0.84 /
+  0.45), the window 2.0 to 4.6 km. The price is water: hollows at levels 4 to 7 rose from 1.0 to 1.7 % to 2.0 to 3.0
+  % (0.6 gives 1.6 to 2.5 %), because the carve's drainage leaned on the solve's steep thalwegs. A trade put to
+  Jeremy (report of 2026-12-21); the fix is grading that drains whatever the slope beneath, which costs rings.
 - **The root cuts its rivers through the lift.** Donors before receivers by solved height, a receiver lowered to
   just under its donor: hollows at level 3 went from 3.4 % to 0. Lift is blurred twice (`LIFT_BLUR`), budget 16
   times (`BUDGET_BLUR`). Roughness carries down unrelaxed as the budget (`ROUGH_RELAX` removed).
@@ -243,6 +248,14 @@ are drawn at bed plus rest lift while the root holds the mean): inside both line
 - Generation: 2.7 to 2.9 s against 2.66 s (budget smoothing at level 3; less when smoothed at level 1).
 - Memory: one direction per cell in `Grid` (two f32). Nothing kept per planet beyond B.
 - Descent: tiles at flight speed carry the same 1.3 to 1.5 times; to be measured with the descent script.
+
+Measured after the build (cost round, bit-identical: drainage blocks only where read, per-level constants hoisted,
+tables by index): `relief tiletime 1 -31.39 41.94` worst level 39 to 27 ms (main 15); the 4K descent over seed 1's
+hills 59.6 fps, no frame over 50 ms, longest 40 ms (main 16.7, the unchanged build 3 frames over, 54 ms);
+`scripts/map_check.sh release` flight slowest tile 212 to 220 ms against the accepted 108 (main 108), p95 127.
+The 16 parent rings at carving levels keep every ancestor window at 74 cells or more whatever the tile; a tile built
+from nothing costs 1.7 times main's, and the flight builds nearly every tile from nothing (a cache of refined
+windows between tiles helped p95, 141 to 93 ms, and not the slowest). The ceiling against the carve is Jeremy's.
 
 ## Could not make work
 

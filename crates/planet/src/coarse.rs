@@ -21,6 +21,8 @@ pub const ROOT: u8 = erode::LEVEL;
 /// Passes of the 4-neighbour blur (half the cell, an eighth to each neighbour) that make the
 /// root's roughness the carve's relief budget: about 40 km (decision 0035).
 const BUDGET_BLUR: usize = 16;
+/// The solved heights' scale under the root's lift (decision 0035, section 6).
+const THALWEG_SCALE: f64 = 0.4;
 /// Passes that smooth the root's lift, so the cells of a range front do not step.
 const LIFT_BLUR: usize = 2;
 
@@ -123,6 +125,12 @@ pub fn build(g: &Global, e: &Eroded, threads: usize) -> Coarse {
         (1.0 - cascade::CARVE_PHI) * sw * rough[c] * cascade::front(rough[c])
     });
     blur(&mut lift, LIFT_BLUR);
+    // The solve sets the shape of the thalweg surface and, through its roughness, the relief the
+    // levels below cut; their scales are set apart. Thalwegs at the solve's own gain stood young
+    // ranges' valley floors at 3 km and more (a 90 km window 3.3 to 7.4 km high, Taiwan's 0 to 3.9)
+    // and land's mean at 1.1 to 1.4 km; scaled by THALWEG_SCALE the land is near Earth's (mean 0.7
+    // to 0.8 km, median 0.4 to 0.5) while the budget, read above, keeps the relief.
+    let hs: Vec<f64> = hs.iter().map(|&h| if h > 0.0 { h * THALWEG_SCALE } else { h }).collect();
     let bed: Vec<f32> = hs.iter().map(|&h| h as f32).collect();
     let mut hs: Vec<f64> = hs.iter().zip(&lift).map(|(&h, &l)| if h > 0.0 { h + l } else { h }).collect();
     // Where the lift grows downstream (a river into a range, or a valley whose budget rises) the
