@@ -13,6 +13,11 @@
 //! relief shade NAME SPAN_M PX OUT.ppm  a real region (.dem-cache/NAME) shaded as the map shades relief,
 //!                         SPAN_M across at the centre, PX pixels, lit and exaggerated as the centre square
 //!                         of a 2560 x 1440 map window (M2.5 rung 3: reference beside our ranges)
+//! relief scales [seed]  M2.5 rung 3 probe: the structure a 90 km and a 400 km view shows, real ground
+//!                         (.dem-cache/*_z10, *_z8) beside ours (levels 9 and 7): slope by cell size, relief
+//!                         in 5 km windows, valley spacing along transects, flat ground, hollows
+//! relief view SEED LAT LON SPAN_M PX OUT.ppm  our ground shaded as `relief shade` shades real ground
+//! relief heights [seeds]  land heights at the root (share, mean, percentiles, mean relief budget)
 //! relief places [seed]   the land places the probes use, by kind, as lat lon for the map
 //! relief chan [seed]      Hack's exponent of the carried drainage network (decision 0025)
 //! relief erode [seed [lat,lon]]  decision 0034 step 1: the level-3 erosion solve, its stage times,
@@ -355,6 +360,69 @@ fn main() {
             image(&g, c, level, 1024, &args[5]);
         }
         Some("shade") => shade_cmd(&args),
+        Some("heights") => {
+            // The root's land heights by seed: the solve's gain sets them (decision 0034, 0035).
+            for seed in args.get(2).map_or("1,7,77", |s| s.as_str()).split(',') {
+                let g = Global::generate(seed.parse().unwrap());
+                let l3 = &g.coarse.levels[cascade::ROOT as usize];
+                let mut land: Vec<f64> = l3.elev.iter().copied().filter(|&e| e > 0.0).collect();
+                land.sort_by(f64::total_cmp);
+                let q = |f: f64| land[((land.len() - 1) as f64 * f) as usize];
+                let budget = (0..l3.elev.len()).filter(|&k| l3.elev[k] > 0.0).map(|k| l3.rough.get(k)).sum::<f64>();
+                let range =
+                    (0..l3.elev.len()).filter(|&k| l3.elev[k] > 0.0 && cascade::front(l3.rough.get(k)) > 0.6).count();
+                println!(
+                    "seed {seed}: land {:.0} %, mean {:.0} m, p50 {:.0} p90 {:.0} p99 {:.0} max {:.0} m, mean budget {:.0} m, range {:.0} % of land",
+                    100.0 * land.len() as f64 / l3.elev.len() as f64,
+                    land.iter().sum::<f64>() / land.len() as f64,
+                    q(0.5),
+                    q(0.9),
+                    q(0.99),
+                    q(1.0),
+                    budget / land.len() as f64,
+                    100.0 * range as f64 / land.len() as f64
+                );
+                let mut b: Vec<f64> =
+                    (0..l3.elev.len()).filter(|&k| l3.elev[k] > 0.0).map(|k| l3.rough.get(k)).collect();
+                b.sort_by(f64::total_cmp);
+                let bq = |f: f64| b[((b.len() - 1) as f64 * f) as usize];
+                println!(
+                    "  budget p25 {:.0} p50 {:.0} p65 {:.0} p70 {:.0} p75 {:.0} p80 {:.0} p90 {:.0} p99 {:.0} m",
+                    bq(0.25),
+                    bq(0.5),
+                    bq(0.65),
+                    bq(0.7),
+                    bq(0.75),
+                    bq(0.8),
+                    bq(0.9),
+                    bq(0.99)
+                );
+            }
+        }
+        Some("scales") => scales_cmd(&args),
+        Some("tiletime") => {
+            // PROTOTYPE: build time of the tile over a place at each level (best of 5), one thread.
+            let seed: u64 = args[2].parse().unwrap();
+            let (lat, lon): (f64, f64) = (args[3].parse().unwrap(), args[4].parse().unwrap());
+            let g = Global::generate(seed);
+            let (la, lo) = (lat.to_radians(), lon.to_radians());
+            let dir = [la.cos() * lo.cos(), la.sin(), -la.cos() * lo.sin()];
+            let mut line = String::new();
+            let mut worst: f64 = 0.0;
+            for level in 4..=16u8 {
+                let id = linger_planet::tile::TileId::of(cube::cell_of(dir, level));
+                let mut best = f64::INFINITY;
+                for _ in 0..5 {
+                    let t = std::time::Instant::now();
+                    std::hint::black_box(linger_planet::tile::build(&g, id));
+                    best = best.min(t.elapsed().as_secs_f64() * 1e3);
+                }
+                worst = worst.max(best);
+                line += &format!(" {level}:{best:.0}");
+            }
+            println!("tile ms by level{line}  worst {worst:.0}");
+        }
+        Some("view") => view_cmd(&args),
         Some("places") => {
             let g = Global::generate(args.get(2).and_then(|s| s.parse().ok()).unwrap_or(1));
             for (kind, c) in places(&g) {
@@ -1037,6 +1105,11 @@ fn shade_cmd(args: &[String]) {
     };
     let o = -span * 0.5 + m * 0.5;
     let e: Vec<f64> = (0..px * px).map(|k| at(o + (k % px) as f64 * m, o + (k / px) as f64 * m)).collect();
+    shade_heights(&e, px, m, span, &args[5]);
+}
+
+/// Heights `e` (px x px, `m` metres apart) shaded as the map shades a view `span` metres across.
+fn shade_heights(e: &[f64], px: usize, m: f64, span: f64, path: &str) {
     // The map's light and exaggeration (shaders/map.comp, map/view.rs) when SPAN_M is the centre
     // 1440 px square of a 2560 x 1440 map window.
     let ex = (span / 1440.0 / 2.0).sqrt().clamp(1.0, 30.0);
@@ -1065,5 +1138,234 @@ fn shade_cmd(args: &[String]) {
             out[j * px + i] = map_tint(z).map(|c| srgb(c * f));
         }
     }
-    write_ppm(&args[5], px, px, &out);
+    write_ppm(path, px, px, &out);
+}
+
+/// Block means of `f` x `f` cells.
+fn block_mean(h: &[f64], n: usize, f: usize) -> (Vec<f64>, usize) {
+    let m = n / f;
+    let mut o = vec![0.0; m * m];
+    for j in 0..m * f {
+        for i in 0..m * f {
+            o[(j / f) * m + i / f] += h[j * n + i];
+        }
+    }
+    let k = 1.0 / (f * f) as f64;
+    o.iter_mut().for_each(|v| *v *= k);
+    (o, m)
+}
+
+/// Valleys along one transect: minima with a rise of `p` metres or more on both sides.
+fn transect_valleys(v: impl Iterator<Item = f64>, p: f64) -> usize {
+    let (mut dir, mut lo, mut hi, mut count) = (0i32, f64::INFINITY, f64::NEG_INFINITY, 0usize);
+    for x in v {
+        match dir {
+            0 => {
+                lo = lo.min(x);
+                hi = hi.max(x);
+                if hi - x >= p {
+                    (dir, lo) = (-1, x);
+                } else if x - lo >= p {
+                    (dir, hi) = (1, x);
+                }
+            }
+            -1 => {
+                if x < lo {
+                    lo = x;
+                } else if x - lo >= p {
+                    count += 1;
+                    (dir, hi) = (1, x);
+                }
+            }
+            _ => {
+                if x > hi {
+                    hi = x;
+                } else if hi - x >= p {
+                    (dir, lo) = (-1, x);
+                }
+            }
+        }
+    }
+    count
+}
+
+/// Mean distance (km) between valleys at least `p` m deep, along every row and column.
+fn valley_spacing(h: &[f64], n: usize, dx: f64, p: f64) -> f64 {
+    let mut c = 0;
+    for k in 0..n {
+        c += transect_valleys((0..n).map(|i| h[k * n + i]), p);
+        c += transect_valleys((0..n).map(|j| h[j * n + k]), p);
+    }
+    2.0 * (n * n) as f64 * dx / c.max(1) as f64 / 1000.0
+}
+
+fn slope_pcts(h: &[f64], n: usize, dx: f64) -> (f64, f64) {
+    let mut s = Vec::with_capacity(n * n);
+    for j in 1..n - 1 {
+        for i in 1..n - 1 {
+            let gx = (h[j * n + i + 1] - h[j * n + i - 1]) / (2.0 * dx);
+            let gy = (h[(j + 1) * n + i] - h[(j - 1) * n + i]) / (2.0 * dx);
+            s.push((gx * gx + gy * gy).sqrt());
+        }
+    }
+    (quant(&s, 0.5), quant(&s, 0.9))
+}
+
+fn scales_header() {
+    println!(
+        "{:12} {:24} {:>5} | {:>29} | {:>11} | {:>17} | {:>5} {:>5}",
+        "kind", "region", "dx", "slope p50 at 1 2 4 8 16 cells", "rel5 50 90", "valleys km 100 300 m", "flat", "holl"
+    );
+}
+
+/// One row of the structure probe: a square of heights at spacing `dx`.
+fn scales_row(kind: &str, name: &str, h: &[f64], n: usize, dx: f64) {
+    let mut sl = Vec::new();
+    for f in [1usize, 2, 4, 8, 16] {
+        let (b, m) = block_mean(h, n, f);
+        sl.push(slope_pcts(&b, m, dx * f as f64).0);
+    }
+    // Relief in 5 km windows.
+    let wn = ((5000.0 / dx).round() as usize).max(2);
+    let mut rel = Vec::new();
+    for j in (0..n - wn + 1).step_by(wn) {
+        for i in (0..n - wn + 1).step_by(wn) {
+            let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+            for y in j..j + wn {
+                for x in i..i + wn {
+                    lo = lo.min(h[y * n + x]);
+                    hi = hi.max(h[y * n + x]);
+                }
+            }
+            rel.push(hi - lo);
+        }
+    }
+    let land: Vec<bool> = h.iter().map(|&e| e <= 0.0).collect();
+    let d = relief::drain_measure(h, &land, n, n, (0.01 * dx).max(2.0));
+    let mut flat = 0usize;
+    for j in 1..n - 1 {
+        for i in 1..n - 1 {
+            let gx = (h[j * n + i + 1] - h[j * n + i - 1]) / (2.0 * dx);
+            let gy = (h[(j + 1) * n + i] - h[(j - 1) * n + i]) / (2.0 * dx);
+            flat += ((gx * gx + gy * gy).sqrt() < 0.03 && h[j * n + i] > 0.0) as usize;
+        }
+    }
+    println!(
+        "{:12} {:24} {:5.0} | {:5.3} {:5.3} {:5.3} {:5.3} {:5.3} | {:5.0} {:5.0} | {:8.1} {:8.1} | {:5.2} {:5.3}",
+        kind,
+        name,
+        dx,
+        sl[0],
+        sl[1],
+        sl[2],
+        sl[3],
+        sl[4],
+        quant(&rel, 0.5),
+        quant(&rel, 0.9),
+        valley_spacing(h, n, dx, 100.0),
+        valley_spacing(h, n, dx, 300.0),
+        flat as f64 / ((n - 2) * (n - 2)) as f64,
+        d.hollow
+    );
+}
+
+fn load_dem(name: &str) -> Option<(Vec<f64>, usize, f64, String)> {
+    let meta: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(format!(".dem-cache/{name}.json")).ok()?).ok()?;
+    let size = meta["size"].as_u64()? as usize;
+    let sp = meta["spacing_m"].as_f64()?;
+    let bytes = std::fs::read(format!(".dem-cache/{name}.f32")).ok()?;
+    let h = bytes.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f64).collect();
+    Some((h, size, sp, meta["kind"].as_str().unwrap_or("").to_string()))
+}
+
+/// The centre `n` x `n` cells of a square grid.
+fn centre(h: &[f64], size: usize, n: usize) -> Vec<f64> {
+    let o = (size - n) / 2;
+    (0..n * n).map(|k| h[(o + k / n) * size + o + k % n]).collect()
+}
+
+fn scales_cmd(args: &[String]) {
+    let seed: u64 = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(1);
+    let side: usize = 640;
+    for (suffix, level, title) in [("_z10", 9u8, "90 km view"), ("_z8", 7u8, "400 km view")] {
+        println!("{title}: real {suffix} beside ours at level {level}, {side} cells");
+        scales_header();
+        let mut names: Vec<String> = std::fs::read_dir(".dem-cache")
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .filter(|f| f.ends_with(&format!("{suffix}.json")))
+            .map(|f| f.trim_end_matches(".json").to_string())
+            .collect();
+        names.sort();
+        if std::env::var("SCALES_NO_REAL").is_err() {
+            for nm in &names {
+                let Some((h, size, sp, kind)) = load_dem(nm) else { continue };
+                let n = side.min(size);
+                scales_row(&kind, &format!("real {nm}"), &centre(&h, size, n), n, sp);
+            }
+        }
+        let g = Global::generate(seed);
+        let only: Option<Vec<usize>> =
+            std::env::var("SCALES_ONLY").ok().map(|s| s.split(',').map(|x| x.parse().unwrap()).collect());
+        for (kind, c) in places(&g) {
+            if only.as_ref().is_some_and(|o| !o.contains(&c)) {
+                continue;
+            }
+            let cell = cube::cell_at(0, c);
+            let s = 1i64 << level;
+            let (ci, cj) = (cell.i as i64 * s + s / 2, cell.j as i64 * s + s / 2);
+            let win = cascade::window(&g, cell.face, level, ci - side as i64 / 2, cj - side as i64 / 2, side, side);
+            let d = |i: i64, j: i64| cube::Cell { face: cell.face, level, i: i as u32, j: j as u32 }.dir();
+            let dx = linger_planet::det::dot(d(ci, cj), d(ci + 1, cj)).clamp(-1.0, 1.0).acos() * g.radius_m;
+            scales_row(kind, &format!("seed {seed} cell {c}"), &win.elev, side, dx);
+        }
+    }
+}
+
+/// Our ground around a place, shaded as `relief shade` shades real ground (the map's light, tint
+/// and exaggeration), from the level whose cells are nearest the picture's pixels.
+fn view_cmd(args: &[String]) {
+    let seed: u64 = args[2].parse().unwrap();
+    let (lat, lon): (f64, f64) = (args[3].parse().unwrap(), args[4].parse().unwrap());
+    let span: f64 = args[5].parse().unwrap();
+    let px: usize = args[6].parse().unwrap();
+    let g = Global::generate(seed);
+    let (la, lo) = (lat.to_radians(), lon.to_radians());
+    let dir = [la.cos() * lo.cos(), la.sin(), -la.cos() * lo.sin()];
+    let m = span / px as f64;
+    let mut level = 0u8;
+    while level < 14 && g.radius_m * std::f64::consts::FRAC_PI_2 / cube::cells_per_edge(level) as f64 > m * 1.2 {
+        level += 1;
+    }
+    let c = cube::cell_of(dir, level);
+    let d = |i: i64, j: i64| cube::Cell { face: c.face, level, i: i as u32, j: j as u32 }.dir();
+    let (ci, cj) = (c.i as i64, c.j as i64);
+    let dx = linger_planet::det::dot(d(ci, cj), d(ci + 1, cj)).clamp(-1.0, 1.0).acos() * g.radius_m;
+    let side = (span / dx).ceil() as usize + 4;
+    let t = std::time::Instant::now();
+    let win = cascade::window(&g, c.face, level, ci - side as i64 / 2, cj - side as i64 / 2, side, side);
+    eprintln!(
+        "level {level}, {side} cells of {dx:.0} m, {:.2} s, mean roughness {:.0} m, heights {:.0} to {:.0} m",
+        t.elapsed().as_secs_f64(),
+        win.rough.iter().sum::<f64>() / win.rough.len() as f64,
+        win.elev.iter().copied().fold(f64::INFINITY, f64::min),
+        win.elev.iter().copied().fold(f64::NEG_INFINITY, f64::max)
+    );
+    if let Ok(path) = std::env::var("VIEW_HOLLOWS") {
+        let share = hollow_shade(&win.elev, side, dx, &path);
+        eprintln!("hollows deeper than 2 m: {share:.3}");
+    }
+    let at = |x: f64, y: f64| win.sample(ci as f64 + x / dx, cj as f64 + y / dx);
+    let o = -span * 0.5 + m * 0.5;
+    // VIEW_DROP: metres taken off before tinting (PROTOTYPE: the root's lift is not yet in the solve's gain).
+    let drop: f64 = std::env::var("VIEW_DROP").ok().and_then(|s| s.parse().ok()).unwrap_or(0.0);
+    let e: Vec<f64> = (0..px * px)
+        .map(|k| {
+            let v = at(o + (k % px) as f64 * m, o + (k / px) as f64 * m);
+            if v > 0.0 { (v - drop).max(1.0) } else { v }
+        })
+        .collect();
+    shade_heights(&e, px, m, span, &args[7]);
 }

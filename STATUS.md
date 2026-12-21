@@ -4,14 +4,15 @@ Updated 2026-12-20.
 
 ## Now
 
-Updated 2026-12-20, session 13. Rung 2 merged to main (9a6cfbf; verify: all but the known budget suite).
-- M2.5 rung 3: "Ranges read as ranges: crest lines, valleys between them, and a front where a range meets
-  lowland." Branch `claude/ranges`, worktree `.claude/worktrees/ranges`.
-- Reference sheets (real SRTM top, ours below, shaded as the map, `relief shade`): at 90 km ours is swells with
-  no valleys, at 400 km one soft crest, no lowland or front. 30 km windows of young ranges: slope s50 real 0.49 to
-  0.66, ours 0.03 to 0.07; relief 1650 to 1780 m against 145 to 377 m. Below 10 km detail follows the parent slope.
-- Raising the gully and noise dials is not the fix (compounds at fine cells, pits 10x real). Design 0035 by Fable.
-- Next: build 0035 with its first visible result at 90 km; then rungs 1 and 2, promise, map_check, descent.
+Updated 2026-12-21, session 13. Rung 2 merged (9a6cfbf). M2.5 rung 3: "Ranges read as ranges: crest lines,
+valleys between them, and a front where a range meets lowland." Branch `claude/ranges` (worktree ranges).
+- Built decision 0035 (Fable): water routed and carved at levels 4 to 9 under a relief budget, the root lifted to
+  hold the relief below, rivers on beds. At 90 km young ranges now read as dissected ranges (valleys 3-5 km
+  apart); at 400 km a crest, ribs and a front. Hollows L4-9 0.6-1.5 % (line 1.3); river tests pass on beds.
+- Blocking: the promise test fails in the carve band (worst 1.4 to 6.75 px at levels 4-9, line 2): a block that
+  becomes valley floor loses more than the average share the parent holds. Two fixes tried, no gain.
+- Next: Fable round 2 (worktree ranges-design2): each level holds its children's carve mean. Uncommitted WIP in
+  sessions/ranges-wip-2026-12-21.patch. Also open: grid worst places at L5 (seam) and L11/12/18 (axis).
 - Open, carried: axis bias 1.14 to 1.20 at levels 0 to 2; verify budget suite and dusk shimmer as before.
 
 ## Before the replan (history)

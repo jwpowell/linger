@@ -39,8 +39,9 @@ pub const STEPS: [usize; 4] = [1, 2, 4, 8];
 /// Tiles that may have the mesh of a kind at one time (a structure of every vertex is 3.8 MB).
 /// A tile past its kind's count takes the next coarser mesh, and `Stats::coarsened` counts it.
 /// Meshes follow distance (`mesh_for`), so only the ground near the camera needs fine ones.
-/// 3840 x 2060 low over seed 1's hills asks for 360 full and 1,063 half meshes.
-pub const KIND_MAX: [usize; 4] = [512, 1536, SLOTS, SLOTS];
+/// 3840 x 2060 low over seed 1's hills asked for 360 full and 1,063 half meshes (decision 0030);
+/// with the valleys of decision 0035 cut into them, 1,013 full and 495 half: half again over each.
+pub const KIND_MAX: [usize; 4] = [1536, 1536, SLOTS, SLOTS];
 /// A tile's mesh may stray this many pixels from the tile's own samples while the tile is drawn.
 pub const MESH_ERR_PX: f64 = 0.5;
 /// A mesh is made coarser only when the coarser one would stray less than this share of
@@ -889,7 +890,7 @@ mod tests {
     }
 
     /// Meshes follow the camera (M2, 4K low over hills): down to about 20 m over seed 1's hills at
-    /// 3840 x 2060, every drawn tile's mesh is within MESH_ERR_PX of its samples at its distance
+    /// 3840 x 2060 (the camera's floor is read from the ground, which moves with the generator), every drawn tile's mesh is within MESH_ERR_PX of its samples at its distance
     /// once the camera has held still a few frames, no frame builds more structures than it can,
     /// and no slot is both filled and remeshed in one frame.
     #[test]
@@ -897,10 +898,11 @@ mod tests {
         let g: &'static Global = Box::leak(Box::new(Global::generate(1)));
         let r = g.radius_m;
         let mut globe = Globe::new(g);
-        // 16 N 172 E: hills of about 1,450 m.
+        // 16 N 172 E: hills (about 1,840 m since decision 0035 lifted the ranges).
         let dir = crate::flight::dir_of(16.0, 172.0);
+        let floor = crate::flight::Probe::default().ground(g, dir, MAX_LEVEL) + 10.0;
         let px_angle = 2.0 * (32.5f64.to_radians()).tan() / 2060.0;
-        let at = |f: u64| dir * (r + 1460.0 + 2.0e5 * 0.96f64.powi(f as i32));
+        let at = |f: u64| dir * (r + floor + 2.0e5 * 0.96f64.powi(f as i32));
         let v = |f: u64, vel: DVec3| View { cam: at(f), vel, px_angle, frame: f, cut: f == 1, coarser: 0 };
         globe.update(&v(1, DVec3::ZERO));
         globe.uploads.clear();

@@ -19,13 +19,6 @@ const AMP_STEP: f64 = 0.594_603_557_501_360_5;
 /// Detail at level 1 as a fraction of the global roughness.
 const AMP_1: f64 = 0.35;
 
-/// Below the regional scale (finer than level 6, about 1.2 km) relief inherited from the global
-/// pass stops being a good guide to surface roughness: it relaxes by this factor per level toward
-/// SURFACE_ROUGHNESS_M, a bare-ground value. W2 replaces this with roughness set by process and material.
-const ROUGH_RELAX: f64 = 0.8;
-const ROUGH_RELAX_FROM: u8 = 6;
-const SURFACE_ROUGHNESS_M: f64 = 2.0;
-
 /// Gullies (levels GULLY_FROM to GULLY_TO, about 2.4 km down to 10 m cells): water cuts slopes
 /// into valleys that run downhill, deeper where the slope is steeper (stream power grows with
 /// slope). Each level adds V-shaped valleys across the parent's downhill direction, one per
@@ -53,6 +46,96 @@ const NOISE_SLOPE_K: f64 = 0.15;
 /// The detail noise below the root as a share of the fractal amplitude: at full strength it
 /// buried the solved valleys at 400 km under an even crumple (decision 0034, step 3).
 const DETAIL_GAIN: f64 = 0.6;
+
+/// The carve (decision 0035): at levels CARVE_FROM to CARVE_TO (4.9 km to 150 m cells) water is
+/// routed over the children, gathered CARVE_ROUNDS steps upstream, and cuts the ground by a depth
+/// that is a share of the relief budget (the root's roughness, smoothed over about 40 km), so
+/// valleys continue, branch and join below the erosion solve's 10 km.
+pub const CARVE_FROM: u8 = 4;
+pub const CARVE_TO: u8 = 9;
+/// Rounds of gathering: a child knows the cells this many steps upstream.
+const CARVE_ROUNDS: usize = 7;
+/// Cells upstream at which the carve is at full depth: the rounds plus one, so the cut never gets
+/// shallower downstream and a cell that had a way down keeps it.
+const CARVE_FULL: f64 = 8.0;
+/// Carve depth as a share of the budget, for cells of level 4 to 13 at a face's centre (about
+/// 4.9 km down to 10 m); set from real ground's slope by cell size (0035, `relief scales`).
+const CARVE_W: [f64; 10] = [2.55, 2.19, 1.5, 0.9, 0.6, 0.39, 0.24, 0.15, 0.09, 0.06];
+/// The carve's mean as a share of its depth (measured 0.43 to 0.44): ground is raised by this
+/// share everywhere it is cut, so the carve keeps the mean by itself.
+pub const CARVE_PHI: f64 = 0.4;
+/// The inherited way's pull on the routing's least-climb choice, as a share of the depth.
+const CARVE_TILT: f64 = 0.3;
+/// The inherited way's lean in the odds of a receiver.
+const CARVE_LEAN: f64 = 0.5;
+/// Water may run against the parent's way down to this cosine: a quarter turn and a little more.
+const CARVE_BACK: f64 = -0.25;
+/// The parent's way in the way a child hands down, against one for its own receiver.
+const CARVE_KEEP: f64 = 0.5;
+/// Grading passes, and the margin a receiver is set under its donor (a share of the cell size).
+const CARVE_GRADE: usize = 4;
+const CARVE_MARGIN: f64 = 1e-3;
+/// Parent rings the carve reads beyond the correction's. Counted in children from the edge of
+/// what is computed: routing is whole from 1, the gathered count from 1 + CARVE_ROUNDS, the
+/// smoothed cut one further, the graded cut CARVE_GRADE further: 13, so the residual is whole
+/// from the seventh block. The correction takes SMOOTH_RING blocks more (14), and the final
+/// grading CARVE_GRADE children more (16 blocks): nine beyond the correction's seven. With six,
+/// overlapping windows differed in the last bits of about one cell in 17,000 at level 9 (I1).
+const CARVE_RING: i64 = 9;
+/// Parent rings around the window over which the final ground is graded: CARVE_GRADE children
+/// reach in.
+const FIN_RING: i64 = 2;
+/// The promise at carving levels (decision 0035, amendment; decision 0028). A carve cuts valleys
+/// its parent did not show, so a block's mean can sit a large share of the depth off its parent,
+/// and the smooth correction puts back only the smooth part of that. Where the parent is flat (a
+/// wide floor, a broad top) what is left showed as many pixels. So what the smooth correction
+/// would leave of a block's residual is held to CARVE_LEFT of the parent's pixel there, and the
+/// part over it goes back with the smooth part.
+const CARVE_LEFT: f64 = 1.0;
+/// The final grading only lowers ground, after the correction. A block's children may end at most
+/// this many pixels under their parent: a block that would pass it gets the rest back on its
+/// higher cells.
+const CARVE_UNDER: f64 = 1.5;
+/// The same hold at the gully levels below the carve, which have no grading after it.
+const GULLY_LEFT: f64 = 1.5;
+/// The front (0035, section 3): budget under FRONT_LO is lowland, over FRONT_HI range; lowland
+/// keeps FRONT_KEEP of its budget (low hills, not a pool table). The line is the budget's 70th
+/// percentile over land on seeds 1, 7 and 77 (`relief heights`), so about 30 % of land is range,
+/// near the quarter of real continents that is mountains; at 140 m it was half.
+const FRONT_LO: f64 = 170.0;
+const FRONT_HI: f64 = 180.0;
+const FRONT_KEEP: f64 = 0.2;
+
+/// Carve depth as a share of the budget for a cell of `level` at face coordinates (u, v). The
+/// cube's cells shrink to 0.44 of their length toward a corner, so depth is read from the cell's
+/// true size: the level plus 0.75 log2(1 + u² + v²), less the 0.94 the table was set at. With
+/// depth by level the same range came out half as steep at a face centre as near a corner.
+pub fn carve_w(level: u8, u: f64, v: f64) -> f64 {
+    let t = (level as f64 + 0.75 * (1.0 + u * u + v * v).log2() - 0.94).clamp(4.0, 13.0) - 4.0;
+    let (i, f) = (t.floor() as usize, t - t.floor());
+    let next = CARVE_W[(i + 1).min(CARVE_W.len() - 1)];
+    CARVE_W[i] + (next - CARVE_W[i]) * f
+}
+
+/// The front: the share of the budget `b` that is relief, smooth between lowland and range.
+pub fn front(b: f64) -> f64 {
+    let t = ((b - FRONT_LO) / (FRONT_HI - FRONT_LO)).clamp(0.0, 1.0);
+    FRONT_KEEP + (1.0 - FRONT_KEEP) * t * t * (3.0 - 2.0 * t)
+}
+
+/// The height step a viewer can see on flat ground where `level` is drawn a cell to a pixel: a
+/// tenth of the map's shade range at the exaggeration it uses at that scale (`map/view.rs`: the
+/// square root of half the metres per pixel, from 1 to 30). The floor of the promise's pixel.
+pub fn seen_step(radius_m: f64, level: u8) -> f64 {
+    let cell_m = std::f64::consts::FRAC_PI_2 * radius_m / cube::cells_per_edge(level) as f64;
+    0.1 * cell_m / (cell_m / 2.0).sqrt().clamp(1.0, 30.0)
+}
+
+/// Parent rings the carve reads beyond the correction's (children: twice this).
+fn carve_ring(level: u8) -> i64 {
+    if (CARVE_FROM..=CARVE_TO).contains(&level) { CARVE_RING } else { 0 }
+}
+const T_ROUTE: u64 = 105;
 
 const T_DETAIL: u64 = 101;
 const T_PLATE: u64 = 104;
@@ -92,6 +175,12 @@ pub struct Grid {
     pub q: Vec<f64>,
     /// Where each draining cell's channel leaves it, canonical (`channel`, decision 0025).
     pub cross: Vec<Crossing>,
+    /// A river cell's bed (m), 0 elsewhere: the river itself, which falls at every level (0023);
+    /// its cell is drawn this plus the lift the finer levels have yet to cut (decision 0035).
+    pub bed: Vec<f64>,
+    /// The way water runs at the cell (unit vector in the face frame), carried down for the carve
+    /// (decision 0035): a valley is decided at the coarsest level that sees it.
+    pub fdir: Vec<[f64; 2]>,
 }
 
 /// Every layer of one cell. Temperature and biome are derived from the refined fields by the
@@ -130,6 +219,8 @@ impl Grid {
             drain: Vec::with_capacity(n),
             q: v(),
             cross: Vec::with_capacity(n),
+            fdir: Vec::with_capacity(n),
+            bed: v(),
         }
     }
 
@@ -146,6 +237,8 @@ impl Grid {
         self.drain.push(o.drain[k]);
         self.q.push(o.q[k]);
         self.cross.push(o.cross[k]);
+        self.fdir.push(o.fdir[k]);
+        self.bed.push(o.bed[k]);
     }
 
     /// What a drainage block needs of draining cell `k`, whose four neighbours (`river::STEP`
@@ -297,8 +390,8 @@ const SMOOTH_RING: i64 = SMOOTH_BLUR + SMOOTH_ITERS + 1;
 
 /// Parent cells a child window needs: every parent of a child, the correction's rings, one ring
 /// for the subdivision stencil and one more for the slope at the neighbouring parents (gullies).
-fn parent_span(i0: i64, j0: i64, w: usize, h: usize) -> (i64, i64, usize, usize) {
-    let ring = SMOOTH_RING + 2;
+fn parent_span(level: u8, i0: i64, j0: i64, w: usize, h: usize) -> (i64, i64, usize, usize) {
+    let ring = SMOOTH_RING + carve_ring(level) + 2;
     let (pi0, pj0) = ((i0 >> 1) - ring, (j0 >> 1) - ring);
     let (pi1, pj1) = (((i0 + w as i64 - 1) >> 1) + ring, ((j0 + h as i64 - 1) >> 1) + ring);
     (pi0, pj0, (pi1 - pi0 + 1) as usize, (pj1 - pj0 + 1) as usize)
@@ -322,7 +415,8 @@ pub fn window(g: &Global, face: u8, level: u8, i0: i64, j0: i64, w: usize, h: us
     for l in (r0 as usize + 1..=level as usize).rev() {
         for f in 0..6u8 {
             let Some(r) = need[l][f as usize] else { continue };
-            let (pi0, pj0, pw, ph) = parent_span(r.i0, r.j0, (r.i1 - r.i0 + 1) as usize, (r.j1 - r.j0 + 1) as usize);
+            let (pi0, pj0, pw, ph) =
+                parent_span(l as u8, r.i0, r.j0, (r.i1 - r.i0 + 1) as usize, (r.j1 - r.j0 + 1) as usize);
             for pj in pj0..pj0 + ph as i64 {
                 for pi in pi0..pi0 + pw as i64 {
                     let c = cube::wrap(f, l as u8 - 1, pi, pj);
@@ -343,7 +437,7 @@ pub fn window(g: &Global, face: u8, level: u8, i0: i64, j0: i64, w: usize, h: us
         for f in 0..6u8 {
             let Some(r) = need[l as usize][f as usize] else { continue };
             let (w, h) = ((r.i1 - r.i0 + 1) as usize, (r.j1 - r.j0 + 1) as usize);
-            let (pi0, pj0, pw, ph) = parent_span(r.i0, r.j0, w, h);
+            let (pi0, pj0, pw, ph) = parent_span(l, r.i0, r.j0, w, h);
             let parent = gather(&grids, f, l - 1, pi0, pj0, pw, ph);
             next[f as usize] = Some(refine(g, &parent, f, l, r.i0, r.j0, w, h));
         }
@@ -376,6 +470,10 @@ fn root(g: &Global, face: u8, level: u8, r: Rect) -> Grid {
                 out.drain.push(dr);
                 out.q.push(if river::drains(dr) { f.q[k] } else { 0.0 });
                 out.cross.push(if river::drains(dr) { co.crossing(g.seed, level, k) } else { Crossing::default() });
+                out.fdir.push([0.0; 2]);
+                // Above the root a river cell is a summary: its bed is its mean.
+                let bed = if f.bed.is_empty() { f.elev[k] } else { f.bed[k] as f64 };
+                out.bed.push(if river::is_river(f.river[k]) { bed } else { 0.0 });
             }
         }
         out
@@ -465,7 +563,8 @@ fn refine(g: &Global, parent: &Grid, face: u8, level: u8, i0: i64, j0: i64, w: u
         let j = j.clamp(parent.j0, parent.j0 + parent.h as i64 - 1);
         parent.index(i, j)
     };
-    let gullies = (GULLY_FROM..=GULLY_TO).contains(&level);
+    let carving = (CARVE_FROM..=CARVE_TO).contains(&level);
+    let gullies = (GULLY_FROM..=GULLY_TO).contains(&level) && !carving;
     // Each parent's valleys, once: their depth, and their phase as unit phasors, at the parent's
     // centre and for each offset a child can lie at from it (-1.25 to 1.25 parent cells per axis,
     // in steps of a half). The phase is linear in position, so a child's phasor is the product of
@@ -544,8 +643,9 @@ fn refine(g: &Global, parent: &Grid, face: u8, level: u8, i0: i64, j0: i64, w: u
     let (bi0, bj0) = (i0 & !1, j0 & !1);
     let bw = ((((i0 + w as i64 - 1) | 1) - bi0 + 1) / 2) as usize;
     let bh = ((((j0 + h as i64 - 1) | 1) - bj0 + 1) / 2) as usize;
-    let (gi0, gj0) = (bi0 - 2 * SMOOTH_RING, bj0 - 2 * SMOOTH_RING);
-    let (gw, gh) = (2 * (bw + 2 * SMOOTH_RING as usize), 2 * (bh + 2 * SMOOTH_RING as usize));
+    let pre_ring = SMOOTH_RING + carve_ring(level);
+    let (gi0, gj0) = (bi0 - 2 * pre_ring, bj0 - 2 * pre_ring);
+    let (gw, gh) = (2 * (bw + 2 * pre_ring as usize), 2 * (bh + 2 * pre_ring as usize));
     // The Chaikin stencil as parent indices: (own parent, across i, across j, diagonal).
     let stencil = |ci: i64, cj: i64| {
         let (pi, pj) = (ci >> 1, cj >> 1);
@@ -565,6 +665,7 @@ fn refine(g: &Global, parent: &Grid, face: u8, level: u8, i0: i64, j0: i64, w: u
         uplift: f64,
         tsl: f64,
         rain: f64,
+        on_land: f64,
     }
     // The subdivision separably: each parent row filtered along i at every child column, then
     // three of those rows along j.
@@ -615,6 +716,29 @@ fn refine(g: &Global, parent: &Grid, face: u8, level: u8, i0: i64, j0: i64, w: u
         }
         s
     };
+    // The parent's pixel at each parent cell, for the correction at the levels that cut valleys
+    // (CARVE_LEFT, CARVE_UNDER, GULLY_LEFT): a height error shows as a contour moved by the error
+    // over the step to a neighbour, or on flat ground as a change of shade (`seen_step`). Two
+    // readings of the step, land heights only: [0] the smaller step along each axis, the larger
+    // of the two axes: no more than what any crop of the neighbourhood reads (a window's edge or
+    // corner), and a floor under a wall is not given the wall's step; [1] the second steepest of
+    // the four. (The window's outermost parents read a clamped neighbour; none is used.)
+    let pixel: Vec<[f64; 2]> = if carving || gullies {
+        let seen = seen_step(g.radius_m, level - 1);
+        (0..parent.h as i64)
+            .flat_map(|j| (0..parent.w as i64).map(move |i| (parent.i0 + i, parent.j0 + j)))
+            .map(|(qi, qj)| {
+                let e = |a: i64, b: i64| p(a, b).0.max(0.0);
+                let c = e(qi, qj);
+                let mut st = [(1, 0), (-1, 0), (0, 1), (0, -1)].map(|(a, b)| (e(qi + a, qj + b) - c).abs());
+                let axes = st[0].min(st[1]).max(st[2].min(st[3]));
+                st.sort_by(f64::total_cmp);
+                [axes.max(seen), st[2].max(seen)]
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
     let mut pre = Vec::with_capacity(gw * gh);
     for cj in gj0..gj0 + gh as i64 {
         for ci in gi0..gi0 + gw as i64 {
@@ -652,8 +776,254 @@ fn refine(g: &Global, parent: &Grid, face: u8, level: u8, i0: i64, j0: i64, w: u
                 uplift: smooth(&parent.uplift, &k),
                 tsl: smooth(&parent.tsl, &k),
                 rain: smooth(&parent.rain, &k),
+                on_land,
             });
         }
+    }
+
+    // Drainage and rivers over the parents of the window's blocks, or of the whole carve span
+    // when carving: the carve routes river children along the river (decision 0035).
+    let (di0, dj0, dw, dh) = if carving { (gi0 >> 1, gj0 >> 1, gw / 2, gh / 2) } else { (bi0 >> 1, bj0 >> 1, bw, bh) };
+    let dblock = |ci: i64, cj: i64| ((cj >> 1) - dj0) as usize * dw + ((ci >> 1) - di0) as usize;
+    // Drainage: the block of every draining parent, once (river::drain_block, decision 0025).
+    let np = cube::cells_per_edge(level - 1) as i64;
+    let drains: Vec<Option<river::DrainBlock>> = (0..dw * dh)
+        .map(|b| {
+            let (pi, pj) = (di0 + (b % dw) as i64, dj0 + (b / dw) as i64);
+            // Blocks across a face edge are not read: their crossings are in another frame.
+            if pi < 0 || pj < 0 || pi >= np || pj >= np {
+                return None;
+            }
+            let pc = pk(pi, pj);
+            if !river::drains(parent.drain[pc]) {
+                return None;
+            }
+            let par = parent.drain_parent(pc, river::STEP.map(|(di, dj)| pk(pi + di, pj + dj)));
+            Some(river::drain_block(seed, face, level, pi, pj, &par))
+        })
+        .collect();
+    // Rivers: the block of every river parent, once, along its drainage route (river::refine_block, I3).
+    let blocks: Vec<Option<river::Block>> = (0..dw * dh)
+        .map(|b| {
+            let (pi, pj) = (di0 + (b % dw) as i64, dj0 + (b / dw) as i64);
+            // Past a face edge, as for drainage: the carve span reaches over it, its flags do not.
+            if pi < 0 || pj < 0 || pi >= np || pj >= np {
+                return None;
+            }
+            let pc = pk(pi, pj);
+            if !river::is_river(parent.river[pc]) {
+                return None;
+            }
+            let route = &drains[b].as_ref().expect("a river cell drains").river;
+            let nb = river::STEP.map(|(di, dj)| pk(pi + di, pj + dj));
+            let par = river::Parent {
+                // Beds, not cells: the band rule keeps the river itself falling (decision 0035).
+                elev: parent.bed[pc],
+                flags: parent.river[pc],
+                flow: parent.flow[pc],
+                nbr_elev: nb.map(|k| if river::is_river(parent.river[k]) { parent.bed[k] } else { parent.elev[k] }),
+                nbr_flow: nb.map(|k| parent.flow[k]),
+                // The river bit means the same in every face's frame (directions do not).
+                out_is_river: river::is_river(parent.river[nb[river::out_dir(parent.river[pc])]]),
+            };
+            Some(river::refine_block(level, &par, route))
+        })
+        .collect();
+    // The carve (decision 0035). Water is routed over the children as they stand
+    // (subdivision plus noise), leaning on the way it ran at the parent; each child gathers the
+    // cells within `k` steps upstream; ground is lowered by the level's depth where water gathers.
+    let mut fdir_c: Vec<[f64; 2]> = Vec::new();
+    // The carve's depth at each child, kept for the river beds below.
+    let mut depth_c: Vec<f64> = Vec::new();
+    // And its receivers, for grading the final ground.
+    let mut recv_c: Vec<u32> = Vec::new();
+    // A river child: its block's flags, else 0.
+    let river_at =
+        |ci: i64, cj: i64| blocks[dblock(ci, cj)].as_ref().map_or(0, |b| b.flags[((cj & 1) * 2 + (ci & 1)) as usize]);
+    if carving {
+        let n = gw * gh;
+        // The parents' flow directions: carried, or at the root the fall of the solved ground.
+        let pdir: Vec<[f64; 2]> = (0..parent.h as i64)
+            .flat_map(|j| (0..parent.w as i64).map(move |i| (parent.i0 + i, parent.j0 + j)))
+            .map(|(qi, qj)| {
+                if parent.level > ROOT {
+                    return parent.fdir[pk(qi, qj)];
+                }
+                let gx = (p(qi + 1, qj).0 - p(qi - 1, qj).0) * 0.5;
+                let gy = (p(qi, qj + 1).0 - p(qi, qj - 1).0) * 0.5;
+                let g = (gx * gx + gy * gy).sqrt();
+                let mut v = if g > 0.0 { [-gx / g, -gy / g] } else { [0.0; 2] };
+                // The solve's own way out of the cell, read in this face's frame.
+                let fl = parent.drain[pk(qi, qj)];
+                if river::drains(fl) {
+                    let (di, dj) = river::STEP[river::out_dir(fl)];
+                    v = [v[0] + di as f64, v[1] + dj as f64];
+                }
+                let m = (v[0] * v[0] + v[1] * v[1]).sqrt();
+                if m > 0.0 { [v[0] / m, v[1] / m] } else { [0.0; 2] }
+            })
+            .collect();
+        let h0: Vec<f64> = pre.iter().map(|q| q.sub + q.noise).collect();
+        let depth: Vec<f64> = pre
+            .iter()
+            .enumerate()
+            .map(|(k, q)| {
+                let (ci, cj) = (gi0 + (k % gw) as i64, gj0 + (k / gw) as i64);
+                let (u, v) = (-1.0 + (ci as f64 + 0.5) * 2.0 / nc, -1.0 + (cj as f64 + 0.5) * 2.0 / nc);
+                carve_w(level, u, v) * q.rough * front(q.rough) * q.on_land
+            })
+            .collect();
+        const N8: [(i64, i64); 8] = [(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (-1, 1), (1, -1), (-1, -1)];
+        let mut recv = vec![u32::MAX; n];
+        fdir_c = vec![[0.0; 2]; n];
+        for cj in gj0 + 1..gj0 + gh as i64 - 1 {
+            for ci in gi0 + 1..gi0 + gw as i64 - 1 {
+                let c = (cj - gj0) as usize * gw + (ci - gi0) as usize;
+                let st = stencil(ci, cj);
+                let dp = [
+                    0.5625 * pdir[st[0]][0]
+                        + 0.1875 * pdir[st[1]][0]
+                        + 0.1875 * pdir[st[2]][0]
+                        + 0.0625 * pdir[st[3]][0],
+                    0.5625 * pdir[st[0]][1]
+                        + 0.1875 * pdir[st[1]][1]
+                        + 0.1875 * pdir[st[2]][1]
+                        + 0.0625 * pdir[st[3]][1],
+                ];
+                let tau = CARVE_TILT * depth[c];
+                if h0[c] <= 0.0 {
+                    fdir_c[c] = dp;
+                    continue;
+                }
+                // A river child sends its water on along the river: the carve's trunk is the
+                // river's own course, so the river stays in the valley the levels cut.
+                let rf = river_at(ci, cj);
+                if river::is_river(rf) {
+                    let (ox, oy) = river::STEP[river::out_dir(rf)];
+                    let v = [CARVE_KEEP * dp[0] + ox as f64, CARVE_KEEP * dp[1] + oy as f64];
+                    let vm = (v[0] * v[0] + v[1] * v[1]).sqrt();
+                    fdir_c[c] = if vm > 0.0 { [v[0] / vm, v[1] / vm] } else { dp };
+                    recv[c] = (c as i64 + oy * gw as i64 + ox) as u32;
+                    continue;
+                }
+                // Water runs on within a quarter turn of the way it ran at the parent (a feature
+                // is decided at the coarsest level that sees it): downhill where it can, with odds
+                // by the square of the fall (nearer steepest descent, still no axis bias); over the
+                // least climb where it cannot (grading opens the way).
+                let dm = (dp[0] * dp[0] + dp[1] * dp[1]).sqrt();
+                let mut sc = [0.0f64; 8];
+                let mut sum = 0.0;
+                let mut best = (f64::NEG_INFINITY, 0);
+                for (k, (ox, oy)) in N8.iter().enumerate() {
+                    let nb = (c as i64 + oy * gw as i64 + ox) as usize;
+                    let d = if k < 4 { 1.0 } else { std::f64::consts::SQRT_2 };
+                    let along = (dp[0] * *ox as f64 + dp[1] * *oy as f64) / d;
+                    if dm > 0.2 && along < CARVE_BACK * dm {
+                        continue;
+                    }
+                    let s = ((h0[c] - h0[nb]) / d + tau * along) / d;
+                    if s > best.0 {
+                        best = (s, k);
+                    }
+                    sc[k] = ((h0[c] - h0[nb]) / (d * d)).max(0.0) * (1.0 + CARVE_LEAN * along).max(0.0);
+                    sc[k] *= sc[k];
+                    sum += sc[k];
+                }
+                let mut pick = best.1;
+                if sum > 0.0 {
+                    let mut u = det::unit(det::hash(seed, T_ROUTE, level as i64, face as i64, ci, cj)) * sum;
+                    for (k, s) in sc.iter().enumerate() {
+                        if u < *s {
+                            pick = k;
+                            break;
+                        }
+                        u -= s;
+                    }
+                    if sc[pick] <= 0.0 {
+                        pick = (0..8).max_by(|&a, &b| sc[a].total_cmp(&sc[b])).unwrap();
+                    }
+                }
+                let (ox, oy) = N8[pick];
+                let d = if pick < 4 { 1.0 } else { std::f64::consts::SQRT_2 };
+                let v = [CARVE_KEEP * dp[0] + ox as f64 / d, CARVE_KEEP * dp[1] + oy as f64 / d];
+                let vm = (v[0] * v[0] + v[1] * v[1]).sqrt();
+                fdir_c[c] = if vm > 0.0 { [v[0] / vm, v[1] / vm] } else { dp };
+                let (ox, oy) = N8[pick];
+                recv[c] = (c as i64 + oy * gw as i64 + ox) as u32;
+            }
+        }
+        let mut a = vec![1.0f32; n];
+        let mut b = vec![1.0f32; n];
+        for _ in 0..CARVE_ROUNDS {
+            b.fill(1.0);
+            for c in 0..n {
+                let r = recv[c];
+                if r != u32::MAX {
+                    b[r as usize] += a[c];
+                }
+            }
+            std::mem::swap(&mut a, &mut b);
+        }
+        // River children count as full: the river's valley is cut to full depth all along it.
+        for cj in gj0..gj0 + gh as i64 {
+            for ci in gi0..gi0 + gw as i64 {
+                if river::is_river(river_at(ci, cj)) {
+                    let c = (cj - gj0) as usize * gw + (ci - gi0) as usize;
+                    a[c] = a[c].max(CARVE_FULL as f32);
+                }
+            }
+        }
+        let mut cut: Vec<f64> =
+            (0..n).map(|c| depth[c] * ((a[c] as f64 - 1.0) / (CARVE_FULL - 1.0)).min(1.0)).collect();
+        // A valley one cell wide steps at the block edges once it is subdivided (rung 1): one
+        // [1 2 1]/4 pass per axis.
+        {
+            let mut t = cut.clone();
+            for j in 0..gh {
+                for i in 1..gw - 1 {
+                    t[j * gw + i] = 0.25 * cut[j * gw + i - 1] + 0.5 * cut[j * gw + i] + 0.25 * cut[j * gw + i + 1];
+                }
+            }
+            for j in 1..gh - 1 {
+                for i in 0..gw {
+                    cut[j * gw + i] = 0.25 * t[(j - 1) * gw + i] + 0.5 * t[j * gw + i] + 0.25 * t[(j + 1) * gw + i];
+                }
+            }
+        }
+        // Grading: water that gathered does not climb. A receiver is lowered to just under its
+        // donor, a cell per pass (the beads subdivision leaves on a valley floor).
+        let gmargin = CARVE_MARGIN * std::f64::consts::FRAC_PI_2 * g.radius_m / nc;
+        {
+            // Channel floors keep no detail noise: on a floor that falls a metre a cell, noise with the
+            // walls' amplitude dammed the trunks in strings of hollows longer than grading reaches.
+            // It goes in proportion to the cut, so the floor's edge does not step.
+            let mut hc: Vec<f64> = (0..n)
+                .map(|c| {
+                    let quiet = if depth[c] > 0.0 { (cut[c] / depth[c]).clamp(0.0, 1.0) } else { 0.0 };
+                    h0[c] - quiet * pre[c].noise - cut[c] + CARVE_PHI * depth[c]
+                })
+                .collect();
+            for _ in 0..CARVE_GRADE {
+                let prev = hc.clone();
+                for c in 0..n {
+                    let r = recv[c];
+                    if r != u32::MAX && h0[r as usize] > 0.0 && depth[c] > 0.0 {
+                        let lim = prev[c] - gmargin;
+                        if hc[r as usize] > lim {
+                            hc[r as usize] = lim;
+                        }
+                    }
+                }
+            }
+            for c in 0..n {
+                cut[c] = h0[c] - hc[c] + CARVE_PHI * depth[c];
+            }
+        }
+        for (k, q) in pre.iter_mut().enumerate() {
+            q.gully = CARVE_PHI * depth[k] - cut[k];
+        }
+        depth_c = depth;
+        recv_c = recv;
     }
     let at = |ci: i64, cj: i64| &pre[(cj - gj0) as usize * gw + (ci - gi0) as usize];
 
@@ -702,6 +1072,19 @@ fn refine(g: &Global, parent: &Grid, face: u8, level: u8, i0: i64, j0: i64, w: u
         std::mem::swap(&mut low, &mut tmp);
         tmp.copy_from_slice(&low);
     }
+    if carving || gullies {
+        // What the smooth part would leave is held to CARVE_LEFT pixels; the rest joins the target.
+        // The gullies below the carve cut valleys their parent did not show too.
+        for bj in blur..rh - blur {
+            for bi in blur..rw - blur {
+                let b = bj * rw + bi;
+                let hold = if carving { CARVE_LEFT } else { GULLY_LEFT };
+                let tol = hold * pixel[pk((gi0 >> 1) + bi as i64, (gj0 >> 1) + bj as i64)][0];
+                let left = res[b] - low[b];
+                low[b] += left - left.clamp(-tol, tol);
+            }
+        }
+    }
     let mut y = low.clone();
     let mut next = y.clone();
     let iters = SMOOTH_ITERS as usize;
@@ -728,60 +1111,92 @@ fn refine(g: &Global, parent: &Grid, face: u8, level: u8, i0: i64, j0: i64, w: u
         let nj = if cj & 1 == 0 { pj - 1 } else { pj + 1 };
         0.5625 * yv(pi, pj) + 0.1875 * yv(ni, pj) + 0.1875 * yv(pi, nj) + 0.0625 * yv(ni, nj)
     };
-    // Over the window's blocks.
     let (cbi0, cbj0) = (bi0 >> 1, bj0 >> 1);
-    let mut corr = vec![0.0; 4 * bw * bh];
-    for b in 0..bw * bh {
-        let (pi, pj) = (cbi0 + (b % bw) as i64, cbj0 + (b / bw) as i64);
-        let (ci, cj) = (2 * pi, 2 * pj);
-        let x = [sy(ci, cj), sy(ci + 1, cj), sy(ci, cj + 1), sy(ci + 1, cj + 1)];
-        corr[4 * b..4 * b + 4].copy_from_slice(&x);
-    }
-    let gnd = |ci: i64, cj: i64| {
-        let b = ((cj >> 1) - cbj0) as usize * bw + ((ci >> 1) - cbi0) as usize;
-        candidate(at(ci, cj)) + corr[4 * b + ((cj & 1) * 2 + (ci & 1)) as usize]
-    };
 
-    // Drainage: the block of every draining parent, once (river::drain_block, decision 0025).
-    let np = cube::cells_per_edge(level - 1) as i64;
-    let drains: Vec<Option<river::DrainBlock>> = (0..bw * bh)
-        .map(|b| {
-            let (pi, pj) = (cbi0 + (b % bw) as i64, cbj0 + (b / bw) as i64);
-            // Blocks across a face edge are not read: their crossings are in another frame.
-            if pi < 0 || pj < 0 || pi >= np || pj >= np {
-                return None;
+    let block_of = |ci: i64, cj: i64| blocks[dblock(ci, cj)].as_ref();
+    // A river child is drawn at its bed (the band rule's, 0023, run on the parents' beds, so the
+    // river falls at every level) plus the lift the levels below have yet to cut, as every cell's
+    // ground holds the relief its children will carve (decision 0035). Past the carve it is the bed.
+    let drawn = |ci: i64, cj: i64, b: &river::Block| {
+        let kid = ((cj & 1) * 2 + (ci & 1)) as usize;
+        let q = at(ci, cj);
+        let (u, v) = (-1.0 + (ci as f64 + 0.5) * 2.0 / nc, -1.0 + (cj as f64 + 0.5) * 2.0 / nc);
+        let rest: f64 = (level + 1..=CARVE_TO).map(|l| carve_w(l, u, v)).sum();
+        b.bed[kid] + (1.0 - CARVE_PHI) * rest * q.rough * front(q.rough) * q.on_land
+    };
+    // The ground as it leaves the level: ground and correction, or a bed. Carving levels grade it
+    // once more along the carve's receivers over the window and FIN_RING parent rings around it:
+    // the correction is smooth, but where a valley floor falls a metre a cell its slope dams the
+    // floor (decision 0035: closed hollows along trunk floors).
+    let fr = if carving { FIN_RING } else { 0 };
+    let (fi0, fj0) = (2 * (cbi0 - fr), 2 * (cbj0 - fr));
+    let (fw, fh) = (2 * (bw + 2 * fr as usize), 2 * (bh + 2 * fr as usize));
+    let mut fin = vec![0.0; fw * fh];
+    for (k, v) in fin.iter_mut().enumerate() {
+        let (ci, cj) = (fi0 + (k % fw) as i64, fj0 + (k / fw) as i64);
+        let kid = ((cj & 1) * 2 + (ci & 1)) as usize;
+        *v = match block_of(ci, cj) {
+            Some(b) if river::is_river(b.flags[kid]) => drawn(ci, cj, b),
+            _ => candidate(at(ci, cj)) + sy(ci, cj),
+        };
+    }
+    if carving {
+        let before = fin.clone();
+        let gmargin = CARVE_MARGIN * std::f64::consts::FRAC_PI_2 * g.radius_m / nc;
+        let fidx = |c: usize| {
+            let (ci, cj) = (gi0 + (c % gw) as i64, gj0 + (c / gw) as i64);
+            let (x, y) = (ci - fi0, cj - fj0);
+            (x >= 0 && y >= 0 && x < fw as i64 && y < fh as i64).then(|| y as usize * fw + x as usize)
+        };
+        let links: Vec<(usize, usize)> = (0..gw * gh)
+            .filter_map(|c| {
+                let r = recv_c[c];
+                if r == u32::MAX || depth_c[c] <= 0.0 {
+                    return None;
+                }
+                Some((fidx(c)?, fidx(r as usize)?))
+            })
+            .filter(|&(_, r)| fin[r] > 0.0)
+            .collect();
+        for _ in 0..CARVE_GRADE {
+            let prev = fin.clone();
+            for &(c, r) in &links {
+                let lim = prev[c] - gmargin;
+                if fin[r] > lim {
+                    fin[r] = lim;
+                }
             }
-            let pc = pk(pi, pj);
-            if !river::drains(parent.drain[pc]) {
-                return None;
+        }
+        // Grading only lowers, so it moves block means down, a few of them by pixels (a trench
+        // below a deep cell). A land block without river children ends at most CARVE_UNDER pixels
+        // under its parent: what passes that goes back onto the block's own cells by their height
+        // over its lowest, so the graded line stays and the ground beside it stands higher.
+        // (Undoing the grading instead raised the cells water runs to: hollows at level 7 went
+        // from 0.9 to 1.4 % of land; this way 1.0 %.)
+        for bj in 0..bh as i64 {
+            for bi in 0..bw as i64 {
+                let (pi, pj) = (cbi0 + bi, cbj0 + bj);
+                let pc = pk(pi, pj);
+                let kids = [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(a, b)| (2 * pi + a, 2 * pj + b));
+                if parent.elev[pc] <= 0.0 || kids.iter().any(|&(ci, cj)| river::is_river(river_at(ci, cj))) {
+                    continue;
+                }
+                let ks = kids.map(|(ci, cj)| (cj - fj0) as usize * fw + (ci - fi0) as usize);
+                let mean0 = ks.iter().map(|&k| before[k]).sum::<f64>() * 0.25;
+                let lowered = mean0 - ks.iter().map(|&k| fin[k]).sum::<f64>() * 0.25;
+                let room = (CARVE_UNDER * pixel[pc][1] - (parent.elev[pc] - mean0)).max(0.0);
+                if lowered > room {
+                    let lo = ks.iter().map(|&k| fin[k]).fold(f64::INFINITY, f64::min);
+                    let above: f64 = ks.iter().map(|&k| fin[k] - lo).sum();
+                    let back = 4.0 * (lowered - room);
+                    for &k in &ks {
+                        fin[k] += if above > 0.0 { back * (fin[k] - lo) / above } else { back * 0.25 };
+                    }
+                }
             }
-            let par = parent.drain_parent(pc, river::STEP.map(|(di, dj)| pk(pi + di, pj + dj)));
-            Some(river::drain_block(seed, face, level, pi, pj, &par))
-        })
-        .collect();
-    // Rivers: the block of every river parent, once, along its drainage route (river::refine_block, I3).
-    let blocks: Vec<Option<river::Block>> = (0..bw * bh)
-        .map(|b| {
-            let (pi, pj) = ((bi0 >> 1) + (b % bw) as i64, (bj0 >> 1) + (b / bw) as i64);
-            let pc = pk(pi, pj);
-            if !river::is_river(parent.river[pc]) {
-                return None;
-            }
-            let route = &drains[b].as_ref().expect("a river cell drains").river;
-            let nb = river::STEP.map(|(di, dj)| pk(pi + di, pj + dj));
-            let par = river::Parent {
-                elev: parent.elev[pc],
-                flags: parent.river[pc],
-                flow: parent.flow[pc],
-                nbr_elev: nb.map(|k| parent.elev[k]),
-                nbr_flow: nb.map(|k| parent.flow[k]),
-                // The river bit means the same in every face's frame (directions do not).
-                out_is_river: river::is_river(parent.river[nb[river::out_dir(parent.river[pc])]]),
-            };
-            Some(river::refine_block(level, &par, route))
-        })
-        .collect();
-    let block_of = |ci: i64, cj: i64| blocks[((cj - bj0) >> 1) as usize * bw + ((ci - bi0) >> 1) as usize].as_ref();
+        }
+    }
+    let fin_at = |ci: i64, cj: i64| fin[(cj - fj0) as usize * fw + (ci - fi0) as usize];
     let mut out = Grid::with_capacity(face, level, i0, j0, w, h);
     for cj in j0..j0 + h as i64 {
         for ci in i0..i0 + w as i64 {
@@ -792,27 +1207,26 @@ fn refine(g: &Global, parent: &Grid, face: u8, level: u8, i0: i64, j0: i64, w: u
             let pc = pk(ci >> 1, cj >> 1);
             // Roughness follows its parent smoothly; patchiness from cell to cell was white noise in
             // the detail's amplitude, which stepped at block edges a level later (rung 1).
-            let mut r = me.rough.max(0.0);
-            if level > ROUGH_RELAX_FROM {
-                r = SURFACE_ROUGHNESS_M + (r - SURFACE_ROUGHNESS_M) * ROUGH_RELAX;
-            }
+            // It is the carve's relief budget (decision 0035), so it is carried down unrelaxed.
+            let r = me.rough.max(0.0);
             let kid = ((cj - bj) * 2 + (ci - bi)) as usize;
             let (e, rf, fl) = match block_of(ci, cj) {
-                None => (gnd(ci, cj), 0, 0.0),
-                Some(b) if river::is_river(b.flags[kid]) => (b.bed[kid], b.flags[kid], b.flow[kid]),
+                None => (fin_at(ci, cj), 0, 0.0),
+                Some(b) if river::is_river(b.flags[kid]) => (fin_at(ci, cj), b.flags[kid], b.flow[kid]),
                 // A bank: its own relief, not raised to make up for the bed. A raise by block was a
                 // step at every block edge along every river (M2.5 rung 1); the bed is at most a
                 // share of the drop to the next river cell below the parent, so the block's mean
                 // stays within a pixel of it (decision 0028).
-                Some(_) => (gnd(ci, cj), 0, 0.0),
+                Some(_) => (fin_at(ci, cj), 0, 0.0),
             };
             out.elev.push(e);
+            out.bed.push(if rf != 0 { block_of(ci, cj).map_or(0.0, |b| b.bed[kid]) } else { 0.0 });
             out.rough.push(r);
             // A river bed carries no detail of its own (its block sets it), so none is taken out.
             out.oct.push(if rf != 0 { [0.0; 2] } else { me.oct });
             out.river.push(rf);
             out.flow.push(fl);
-            match &drains[((cj - bj0) >> 1) as usize * bw + ((ci - bi0) >> 1) as usize] {
+            match &drains[dblock(ci, cj)] {
                 Some(d) => {
                     out.drain.push(d.flags[kid]);
                     out.q.push(d.q[kid]);
@@ -857,6 +1271,18 @@ fn refine(g: &Global, parent: &Grid, face: u8, level: u8, i0: i64, j0: i64, w: u
                 }
             }
             out.plate.push(best);
+            out.fdir.push(if carving {
+                fdir_c[(cj - gj0) as usize * gw + (ci - gi0) as usize]
+            } else {
+                let st = stencil(ci, cj);
+                let f = |a: usize| {
+                    0.5625 * parent.fdir[st[0]][a]
+                        + 0.1875 * parent.fdir[st[1]][a]
+                        + 0.1875 * parent.fdir[st[2]][a]
+                        + 0.0625 * parent.fdir[st[3]][a]
+                };
+                [f(0), f(1)]
+            });
         }
     }
     out
@@ -1106,12 +1532,15 @@ mod layer_tests {
         v
     }
 
-    pub fn measure(g: &Global, level: u8, places: &[(u8, f64, f64)], side: usize) -> Agreement {
+    /// With `ring` the parent's neighbours past the window are read too, so a pixel is the step to
+    /// the steepest of all four neighbours at the window's edge as inside it.
+    pub fn measure(g: &Global, level: u8, places: &[(u8, f64, f64)], side: usize, ring: bool) -> Agreement {
         let mut a = Agreement::default();
         let n = cube::cells_per_edge(level - 1) as f64;
         for &(face, fu, fv) in places {
             let (pi0, pj0) = ((fu * n) as i64 - side as i64 / 2, (fv * n) as i64 - side as i64 / 2);
-            let parent = window(g, face, level - 1, pi0, pj0, side, side);
+            let r = ring as i64;
+            let parent = window(g, face, level - 1, pi0 - r, pj0 - r, side + 2 * r as usize, side + 2 * r as usize);
             let child = window(g, face, level, 2 * pi0, 2 * pj0, 2 * side, 2 * side);
             let np = cube::cells_per_edge(level - 1) as i64;
             for j in pj0..pj0 + side as i64 {
@@ -1127,6 +1556,15 @@ mod layer_tests {
                     let kl = [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(di, dj)| child.layers(2 * i + di, 2 * j + dj));
                     let em = ks.iter().map(|&k| child.elev[k]).sum::<f64>() * 0.25;
                     let px = within_a_pixel(&parent, i, j, em);
+                    if px > 1.0 && std::env::var("PROMISE_DEBUG").is_ok() {
+                        eprintln!(
+                            "level {level} face {face} ({i},{j}): {px:.2} px, parent {:.1} children mean {em:.1} kids {:?} river {} kids river {:?}",
+                            parent.elev[pk],
+                            ks.map(|k| child.elev[k] as i64),
+                            parent.river[pk] != 0,
+                            ks.map(|k| child.river[k] != 0)
+                        );
+                    }
                     a.elev_pixels = a.elev_pixels.max(px);
                     if px > 1.0 {
                         a.over += 1;
@@ -1178,7 +1616,7 @@ mod layer_tests {
         let pl = places(&g);
         let (mut pm, mut po, mut bm, mut bo, mut eo, mut ec) = (0, 0, 0, 0, 0, 0);
         for level in 1..=MAX_LEVEL {
-            let a = measure(&g, level, &pl, 12);
+            let a = measure(&g, level, &pl, 12, false);
             assert!(a.elev_pixels <= ELEV_PIXELS, "level {level}: elevation off by {} pixels", a.elev_pixels);
             (eo, ec) = (eo + a.over, ec + a.cells);
 
@@ -1196,6 +1634,30 @@ mod layer_tests {
         assert!(po as f64 / pm as f64 >= PLATE_SHARE, "plate plurality {po}/{pm}");
     }
 
+    /// A cell is the same whichever window asks for it, at the carving levels too (I1): the rings
+    /// are counted in `CARVE_RING`. With one ring too few the last bits differed in about one cell
+    /// in 17,000 at level 9.
+    #[test]
+    fn windows_agree_at_carving_levels() {
+        let g = Global::generate(2);
+        let pl = places(&g);
+        for level in [5u8, 7, 9, 10] {
+            let n = cube::cells_per_edge(level) as f64;
+            for (k, &(face, fu, fv)) in pl.iter().enumerate() {
+                let (i0, j0) = ((fu * n) as i64 - 20, (fv * n) as i64 - 20);
+                let a = window(&g, face, level, i0, j0, 40, 40);
+                let (dx, dy) = (3 + (k as i64 * 7) % 23, 5 + (k as i64 * 11) % 19);
+                let b = window(&g, face, level, i0 + dx, j0 + dy, 40, 40);
+                for j in j0 + dy..j0 + 40 {
+                    for i in i0 + dx..i0 + 40 {
+                        let (x, y) = (a.at(i, j).0, b.at(i, j).0);
+                        assert_eq!(x.to_bits(), y.to_bits(), "level {level} face {face} ({i},{j})");
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     #[ignore]
     fn layer_agreement_report() {
@@ -1203,9 +1665,16 @@ mod layer_tests {
             let g = Global::generate(seed);
             let pl = places(&g);
             for level in 1..=MAX_LEVEL {
-                let a = measure(&g, level, &pl, 24);
+                let a = measure(&g, level, &pl, 24, false);
+                // The same with every parent's four neighbours read (the pixel as defined).
+                let b = measure(&g, level, &pl, 24, true);
                 println!(
-                    "seed {seed} level {level:2}: exact {:.1e}  temp max {:.3} mean {:.4}  plate {}/{}  biome {}/{}",
+                    "seed {seed} level {level:2}: elevation worst {:.2} px, {} of {} over a pixel (all neighbours read: {:.2} px, {})  exact {:.1e}  temp max {:.3} mean {:.4}  plate {}/{}  biome {}/{}",
+                    a.elev_pixels,
+                    a.over,
+                    a.cells,
+                    b.elev_pixels,
+                    b.over,
                     a.exact_rel,
                     a.temp_max,
                     a.temp_sum / a.cells as f64,

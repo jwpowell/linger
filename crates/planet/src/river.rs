@@ -497,7 +497,10 @@ pub fn crossing_at(
 /// the erosion solve): from it down to 10 m the course and the fall are as before; at levels 0 to 2
 /// a river is a summary (the largest stream leaving each cell), and every cell of a root river
 /// lies in a river cell there or in the sea (a changed requirement under decision 0028: block
-/// means may rise along a gorge, so never-uphill is not asserted on them).
+/// means may rise along a gorge, so never-uphill is not asserted on them). Since decision 0035 a
+/// river cell is drawn at its bed plus the relief the levels below will still cut, so from the
+/// root down never-uphill is asserted on the bed, the river itself (a changed requirement under
+/// 0028, as above); from level 10 on, past the carve, bed and cell are the same.
 #[cfg(test)]
 pub mod tests {
     use super::*;
@@ -580,7 +583,10 @@ pub mod tests {
             }
             let w = self.w.as_ref().unwrap();
             let k = w.index(c.i as i64, c.j as i64);
-            (w.river[k], w.elev[k])
+            // The river's bed: the river itself. Its cell is drawn the bed plus the relief the levels
+            // below will still cut (decision 0035), so between levels 3 and 9 a cell's mean may
+            // rise along a gorge; the water never does. Past the carve the two are the same.
+            (w.river[k], w.bed[k])
         }
     }
 
@@ -588,7 +594,7 @@ pub mod tests {
         /// Root ancestors visited, in order, each once.
         pub course: Vec<usize>,
         pub steps: usize,
-        /// Smallest fall from one river cell to the next (m); positive means never uphill.
+        /// Smallest fall of the bed from one river cell to the next (m); positive means never uphill.
         pub min_fall: f64,
         pub windows: usize,
     }

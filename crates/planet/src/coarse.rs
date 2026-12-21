@@ -9,6 +9,7 @@
 //! drains to a neighbouring sea cell, if it has one). The outflow grows strictly along a coarse
 //! chain, so the coarse tree has no cycles.
 
+use crate::cascade;
 use crate::channel::{self, Crossing};
 use crate::cube;
 use crate::erode::{self, Eroded, par_fill};
@@ -17,6 +18,11 @@ use crate::river;
 
 /// The level the cascade roots at.
 pub const ROOT: u8 = erode::LEVEL;
+/// Passes of the 4-neighbour blur (half the cell, an eighth to each neighbour) that make the
+/// root's roughness the carve's relief budget: about 40 km (decision 0035).
+const BUDGET_BLUR: usize = 16;
+/// Passes that smooth the root's lift, so the cells of a range front do not step.
+const LIFT_BLUR: usize = 2;
 
 /// A smooth layer: f32 at level 3, where it is large; f64 above it, where each value is the
 /// exact mean of its four children (the sum of four f32 values in f64 is exact).
@@ -54,6 +60,9 @@ pub struct Flat {
     pub river: Vec<u8>,
     /// Discharge each draining cell carries out (m³/yr), 0 at sea.
     pub q: Vec<f64>,
+    /// River beds at the root (m): the solved ground before the lift (decision 0035), which falls
+    /// along every river. Empty above the root.
+    pub bed: Vec<f32>,
     /// Canonical out crossing at levels 0 to 2 (the largest stream's, read on the coarse edge);
     /// empty at level 3, where `crossing` computes it as the cascade does.
     pub cross: Vec<Crossing>,
@@ -96,6 +105,40 @@ pub fn build(g: &Global, e: &Eroded, threads: usize) -> Coarse {
     // --- Level 3 ---
     let hs = root_ground(e, &lv.nbr, threads);
     let rough = roughness(&hs, &nbr4, threads);
+    // Decision 0035: the relief budget is the roughness smoothed over about 40 km, and the root's
+    // ground is the solved (thalweg) height plus the mean of the relief the levels below cut under
+    // their ridges, so a cell's height is the mean of the ground it will hold.
+    let blur = |v: &mut Vec<f64>, passes: usize| {
+        for _ in 0..passes {
+            let prev = v.clone();
+            par_fill(v, threads, |c| 0.5 * prev[c] + 0.125 * nbr4[c].iter().map(|&k| prev[k as usize]).sum::<f64>());
+        }
+    };
+    let mut rough = rough;
+    blur(&mut rough, BUDGET_BLUR);
+    let mut lift = vec![0.0; rough.len()];
+    par_fill(&mut lift, threads, |c| {
+        let (u, v) = cube::cell_at(ROOT, c).uv();
+        let sw: f64 = (cascade::CARVE_FROM..=cascade::CARVE_TO).map(|l| cascade::carve_w(l, u, v)).sum();
+        (1.0 - cascade::CARVE_PHI) * sw * rough[c] * cascade::front(rough[c])
+    });
+    blur(&mut lift, LIFT_BLUR);
+    let bed: Vec<f32> = hs.iter().map(|&h| h as f32).collect();
+    let mut hs: Vec<f64> = hs.iter().zip(&lift).map(|(&h, &l)| if h > 0.0 { h + l } else { h }).collect();
+    // Where the lift grows downstream (a river into a range, or a valley whose budget rises) the
+    // lifted means would dam the river: closed hollows at every level (3 to 5 % of land at levels
+    // 0 to 3). A cell a river runs through is mostly valley, so the river cuts its way: donors
+    // before receivers, a receiver is lowered to just under its donor. No cell goes under its
+    // ground before the lift (each donor stood above its receiver there), so none reaches the sea.
+    let mut order: Vec<u32> = (0..hs.len() as u32).filter(|&c| e.land[c as usize]).collect();
+    order.sort_unstable_by(|&a, &b| e.h[b as usize].total_cmp(&e.h[a as usize]).then(a.cmp(&b)));
+    for &c in &order {
+        let (c, r) = (c as usize, e.recv[c as usize] as usize);
+        if e.land[r] && hs[r] > hs[c] - erode::EPS {
+            hs[r] = hs[c] - erode::EPS;
+        }
+    }
+    let hs = hs;
     let s3 = (1u64 << ROOT) as f64;
     let mut uplift = vec![0f32; n];
     par_fill(&mut uplift, threads, |k| {
@@ -156,6 +199,7 @@ pub fn build(g: &Global, e: &Eroded, threads: usize) -> Coarse {
         drain,
         river: rflags,
         q,
+        bed,
         cross: Vec::new(),
     }];
     // --- Levels 2 to 0: means and pluralities ---
@@ -191,6 +235,7 @@ pub fn build(g: &Global, e: &Eroded, threads: usize) -> Coarse {
             drain: Vec::new(),
             river: Vec::new(),
             q: Vec::new(),
+            bed: Vec::new(),
             cross: Vec::new(),
         });
     }
