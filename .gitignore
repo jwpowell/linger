@@ -8,4 +8,4 @@ __pycache__/
 /WORKLIST.md
 /.claude/worktrees/
 /.claude/settings.local.json
-/.dem-cache/
+/.dem-cache

@@ -4,14 +4,14 @@ Updated 2026-12-20.
 
 ## Now
 
-Updated 2026-12-20, session 12. Branch `claude/drainage`, merging to main (Jeremy's OK after the stripe fix).
-- M2.5 rung 2 closed: Jeremy, rivers "look good"; took 1b701390#q1 (keep the 10 km grid; 5 km later as its own
-  step) and #q2 (close with hollows under the real share).
-- Stripe fixed (his note, channels layer at 40.7 S 28.4 E): the solve's discharge now sums the real rain, not rain
-  floored at 300 mm/yr, so desert cells no longer draw as trunks (generator 20).
-- Next: M2.5 rung 3, "Ranges read as ranges: crest lines, valleys between them, and a front where a range meets
-  lowland." Start branch `claude/ranges` from main; measure first, then the five-line plan.
-- New rung 4 written into docs/Linger.md: mountains up close (as steep flying low and at the closest map zoom).
+Updated 2026-12-20, session 13. Rung 2 merged to main (9a6cfbf; verify: all but the known budget suite).
+- M2.5 rung 3: "Ranges read as ranges: crest lines, valleys between them, and a front where a range meets
+  lowland." Branch `claude/ranges`, worktree `.claude/worktrees/ranges`.
+- Reference sheets (real SRTM top, ours below, shaded as the map, `relief shade`): at 90 km ours is swells with
+  no valleys, at 400 km one soft crest, no lowland or front. 30 km windows of young ranges: slope s50 real 0.49 to
+  0.66, ours 0.03 to 0.07; relief 1650 to 1780 m against 145 to 377 m. Below 10 km detail follows the parent slope.
+- Raising the gully and noise dials is not the fix (compounds at fine cells, pits 10x real). Design 0035 by Fable.
+- Next: build 0035 with its first visible result at 90 km; then rungs 1 and 2, promise, map_check, descent.
 - Open, carried: axis bias 1.14 to 1.20 at levels 0 to 2; verify budget suite and dusk shimmer as before.
 
 ## Before the replan (history)
