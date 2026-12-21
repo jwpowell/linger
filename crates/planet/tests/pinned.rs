@@ -19,7 +19,7 @@ fn check(seed: u64, expected: &[(&str, &str)]) {
 
 #[test]
 fn generator_version_is_pinned() {
-    assert_eq!(GENERATOR_VERSION, 18);
+    assert_eq!(GENERATOR_VERSION, 20);
 }
 
 #[test]
@@ -28,14 +28,14 @@ fn seed_1_is_pinned() {
         1,
         &[
             ("astronomy", "a4737207ae0ee30e"),
-            ("cascade_level_04", "34cfdefefd2eeba1"),
-            ("cascade_level_08", "8e29fde3f2e81f3d"),
-            ("cascade_level_12", "86cca7d2eb349468"),
-            ("cascade_level_16", "bfaa32145030e308"),
-            ("cascade_level_20", "62e5e0478f3ee70c"),
-            ("generator_version", "18"),
-            ("global", "bb251fc5a310c214"),
-            ("tiles", "411e765e76619c7a"),
+            ("cascade_level_04", "6653b660c86c6fa3"),
+            ("cascade_level_08", "a72ebb12388ef69d"),
+            ("cascade_level_12", "95a192fd4808e624"),
+            ("cascade_level_16", "2c36e6f45c316c4c"),
+            ("cascade_level_20", "0620b7b7a6541514"),
+            ("generator_version", "20"),
+            ("global", "eae4a01572420b2d"),
+            ("tiles", "0b6e7472e8a39fb1"),
         ],
     );
 }
@@ -46,14 +46,14 @@ fn seed_77_is_pinned() {
         77,
         &[
             ("astronomy", "25a3f4a4d19345cc"),
-            ("cascade_level_04", "5f7db335088d9556"),
-            ("cascade_level_08", "1aa920ffd148e77e"),
-            ("cascade_level_12", "e87358653fd8a6e0"),
-            ("cascade_level_16", "e3c579645c8c78d2"),
-            ("cascade_level_20", "f5992b4319eb9c29"),
-            ("generator_version", "18"),
-            ("global", "624c45205a966631"),
-            ("tiles", "34f6b548f5d7787a"),
+            ("cascade_level_04", "f2450b6ba85b9bb0"),
+            ("cascade_level_08", "d03ee8d757457604"),
+            ("cascade_level_12", "f9985fe19a4e26ef"),
+            ("cascade_level_16", "c47c7778360320c3"),
+            ("cascade_level_20", "5e4dd03a11338e1e"),
+            ("generator_version", "20"),
+            ("global", "d8252d2ed007e04c"),
+            ("tiles", "7b46548f884db978"),
         ],
     );
 }

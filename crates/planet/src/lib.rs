@@ -7,6 +7,7 @@
 pub mod astro;
 pub mod cascade;
 pub mod channel;
+pub mod coarse;
 pub mod cube;
 pub mod det;
 pub mod erode;
@@ -16,7 +17,6 @@ pub mod relief;
 pub mod river;
 pub mod site;
 pub mod tile;
-pub mod valley;
 pub mod wash;
 
 use std::collections::BTreeMap;
@@ -30,7 +30,7 @@ pub use wash::Wash;
 
 /// Pinned for the life of a save. Bump it whenever generated content changes, and update the
 /// pinned hashes in the same commit.
-pub const GENERATOR_VERSION: u32 = 18;
+pub const GENERATOR_VERSION: u32 = 20;
 
 pub struct Planet {
     pub seed: u64,

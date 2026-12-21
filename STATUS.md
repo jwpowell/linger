@@ -1,18 +1,18 @@
 # Status
 
-Updated 2026-12-19.
+Updated 2026-12-20.
 
 ## Now
 
-Updated 2026-12-19, end of session 9. M2.5 rung 1 (no grid) closed and merged: playtest-12, Jeremy "looks good".
-- M2.5 (ranges), rung 2: "Water makes sense. Valleys join and lead downhill to the sea, and there are no fields of
-  closed hollows. (Closed desert basins arrive in M3.)" Not started; start branch `claude/water` from main.
-- Plan: 1 measure first: closed-hollow share and share of land draining to the sea, per level, seeds 1 and 7
-  (`relief hollows`, real DEM in ../relief/.dem-cache for the reference); 2 pictures of the worst places (map
-  relief and rivers layers); 3 fix the biggest source; 4 map_check, descent check; 5 playtest tag, report.
-- Known on the way: inland land below sea level (seed 7 had one at 47.7 N 9.4 W before generator 18 moved it).
-- Held: tile max 108 ms is the accepted ceiling (6da4a07b#q2); keep `scripts/map_check.sh release` from growing.
-- Open, carried: verify budget suite (walking game) and dusk shimmer fail on main as before.
+Updated 2026-12-20, session 12. Branch `claude/drainage`, merging to main (Jeremy's OK after the stripe fix).
+- M2.5 rung 2 closed: Jeremy, rivers "look good"; took 1b701390#q1 (keep the 10 km grid; 5 km later as its own
+  step) and #q2 (close with hollows under the real share).
+- Stripe fixed (his note, channels layer at 40.7 S 28.4 E): the solve's discharge now sums the real rain, not rain
+  floored at 300 mm/yr, so desert cells no longer draw as trunks (generator 20).
+- Next: M2.5 rung 3, "Ranges read as ranges: crest lines, valleys between them, and a front where a range meets
+  lowland." Start branch `claude/ranges` from main; measure first, then the five-line plan.
+- New rung 4 written into docs/Linger.md: mountains up close (as steep flying low and at the closest map zoom).
+- Open, carried: axis bias 1.14 to 1.20 at levels 0 to 2; verify budget suite and dusk shimmer as before.
 
 ## Before the replan (history)
 
@@ -171,6 +171,7 @@ Light, shadows, the eye, sound and the measurement tools are physics-checked and
 
 | ID | Milestone | State | Evidence |
 | --- | --- | --- | --- |
+| M2.5 r2 | Water makes sense | done 2026-12-20 | Tag `playtest-13`; Jeremy: rivers "look good", 1b701390#q1 and #q2 taken. His stripe note fixed: discharge from the real rain, not the floored rain (generator 20). Global stream-power erosion on 6.3 M cells at 9.8 km, 1.0 to 1.7 s (decision 0034, generator 19, 20 with the stripe fix); the cascade roots there, levels 0 to 2 its means. `relief drain 7`: hollow median 0.0 to 0.1 %, worst 2.4 % (real 1.3 %). `relief grid` seeds 1 and 7: every level's mean seam 1.00 to 1.04. Map check: tile max 109 ms, regenerate 2.7 s. Descent at 16,172: worst tile 0.11 px, 60 fps, no frame over 50 ms. |
 | M2.5 r1 | No grid | done 2026-12-19 | Playtest `playtest-12`, Jeremy: "looks good" (report 6da4a07b). Seam by block size 1.00 to 1.04 at every level (real ground 0.99 to 1.00, main 1.5 to 1.9); quartic subdivision, gullies blended over 9 parents, gradient noise on the sphere, warped plate boundaries (decision 0032, generator 18). Descent at 3840x2060: 60 fps, longest frame 17.1 ms, worst tile 0.19 px. Map: tile p95 61 ms, max 108 ms (accepted, 6da4a07b#q2); sharp after a jump within 424 ms; regenerate 0.22 s. Ground below ~10 km smoother than main's (accepted, 6da4a07b#q1). |
 | M2 | Descent | done 2026-12-19 | Playtest `playtest-11`, Jeremy: "really nice playtest" (`playtest-9`: "a pretty real feeling"). Orbit to standing in the game renderer (decision 0029). Verify planet suite at 1440p: descents over hills, coast and plain, worst tile 0.27 px from its finest version, 60 fps, no frame over 50 ms, no NaN; a level's image change ΔE 0.25 (line 2.0); the planet session replays (69/69 states). At Jeremy's 3840x2060, headless: 60 fps, longest frame 17.1 ms, worst tile 0.36 px (decision 0030). Speed at most the altitude per second; terrain matches the map (`map::tests::the_descent_draws_the_maps_ground`); 1.2 m cells at the finest level. |
 | M1 | Map | done 2026-12-19 | Playtest `playtest-8`, Jeremy: "i like it". `scripts/map_check.sh release`: flight of 8,184 tiles, latency p95 28 ms, max 61 ms (line 100 ms), no frame with a hole, frame p99 12 ms; jumps sharp within 274 ms worst (line 1 s), top-of-map jumps 2.6 ms; regenerate 180 ms (line 5 s). Promise test (layers averaged up within a pixel of the parent), rivers traced planet to 10 m, determinism bit for bit in any tile order, tiles across face edges: unit tests in check.sh. |

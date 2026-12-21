@@ -267,8 +267,8 @@ mod tests {
     #[test]
     fn a_coarse_tile_seen_close_is_caught() {
         let g = Global::generate(1);
-        // Hills, 1600 m up.
-        let dir = crate::flight::dir_of(16.0, 172.0);
+        // Rough hills about 2 km up (the roughest such place on seed 1's solved ground, 0034).
+        let dir = crate::flight::dir_of(10.71, -144.78);
         let c = cube::cell_of(dir.to_array(), 8);
         let id = TileId { face: c.face, level: 8, x: c.i / 128, y: c.j / 128 };
         let b = globe::build(&g, id);

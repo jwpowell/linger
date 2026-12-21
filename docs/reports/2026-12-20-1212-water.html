@@ -1,0 +1,267 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="report-id" content="1b701390">
+<title>Linger report, 2026-12-20 12:12 CST: water makes sense (M2.5 rung 2)</title>
+<style>
+  :root {
+    --surface: #ffffff; --panel: #f6f6f4; --text: #191919; --text-2: #666666; --rule: #e2e2df;
+    --s1: #257de0; --accent: #f47230; --band: #e9e9e6; --good: #0aac23; --bad: #dc3c3d; --open: #b07a00;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --surface: #191919; --panel: #222220; --text: #efefef; --text-2: #9c9c9c; --rule: #383836;
+      --s1: #338ced; --accent: #e76624; --band: #333331; --good: #0aac23; --bad: #eb6263; --open: #d9a52a;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--surface); color: var(--text);
+         font: 16px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 980px; margin: 0 auto; padding: 32px 24px 64px; }
+  h1 { font-size: 28px; line-height: 1.2; margin: 0 0 4px; }
+  h2 { font-size: 20px; margin: 40px 0 10px; padding-top: 16px; border-top: 1px solid var(--rule); }
+  h3 { font-size: 16px; margin: 20px 0 6px; }
+  p, li { max-width: 72ch; }
+  .meta { color: var(--text-2); font-size: 14px; margin-bottom: 20px; }
+  .tldr { background: var(--panel); border-radius: 10px; padding: 16px 22px; }
+  .tldr ul { margin: 6px 0 0; padding-left: 20px; }
+  .tldr li { margin: 4px 0; }
+  .status { display: grid; grid-template-columns: 26px 1fr; gap: 6px 10px; margin: 12px 0; }
+  .dot { width: 14px; height: 14px; border-radius: 50%; margin-top: 5px; }
+  .dot.met { background: var(--good); } .dot.not { background: var(--bad); } .dot.open { background: var(--open); }
+  .status .why { color: var(--text-2); font-size: 14px; }
+  figure { margin: 18px 0; }
+  figcaption { color: var(--text-2); font-size: 14px; margin-top: 6px; max-width: 80ch; }
+  .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  .pair img, .single img { width: 100%; height: auto; border-radius: 6px; display: block; }
+  .single { max-width: 460px; }
+  .trio { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 12px; }
+  .trio img { width: 100%; height: auto; border-radius: 6px; display: block; }
+  .trio div { font-size: 13px; color: var(--text-2); margin-top: 4px; }
+  .legend.dots span::before { border-radius: 50%; }
+  .chain { display: flex; flex-wrap: wrap; align-items: stretch; gap: 0; margin: 14px 0; }
+  .chain div { background: var(--panel); border-radius: 8px; padding: 10px 12px; flex: 1 1 150px; font-size: 14px; }
+  .chain div b { display: block; font-size: 13px; color: var(--text-2); font-weight: 600; margin-bottom: 2px; }
+  .chain .arrow { flex: 0 0 22px; background: none; padding: 0; display: flex; align-items: center;
+                  justify-content: center; color: var(--text-2); font-size: 18px; }
+  .chain .hot { outline: 2px solid var(--accent); }
+  .chart { width: 100%; height: auto; font: 13px system-ui, sans-serif; }
+  .chart .label { fill: var(--text); } .chart .tick, .chart .note { fill: var(--text-2); font-size: 12px; }
+  .chart .grid { stroke: var(--rule); stroke-width: 1; }
+  .chart .band { fill: var(--band); }
+  .chart .m-real { fill: var(--text-2); } .chart .m-now { fill: var(--text); }
+  .chart .m-try { fill: var(--s1); } .chart .m-diag { fill: var(--accent); }
+  .chart .val { fill: var(--text-2); font-size: 12px; paint-order: stroke; stroke: var(--surface); stroke-width: 4px; stroke-linejoin: round; }
+  .chart .d-flow { fill: var(--s1); } .chart .d-div { fill: var(--accent); }
+  .chart .d-flow, .chart .d-div { stroke: var(--surface); stroke-width: 2; }
+  .chart .link { stroke: var(--rule); stroke-width: 2; }
+  .chart .hit:hover circle { stroke: var(--text); stroke-width: 1.5; }
+  .chart .hit:hover rect + rect { stroke: var(--text); stroke-width: 1.5; }
+  .legend { display: flex; gap: 18px; flex-wrap: wrap; font-size: 13px; color: var(--text-2); margin: 4px 0 0; }
+  .legend span::before { content: ""; display: inline-block; width: 12px; height: 12px; border-radius: 3px;
+                         margin-right: 6px; vertical-align: -1px; background: var(--c); }
+  table { border-collapse: collapse; font-size: 14px; margin: 10px 0; }
+  th, td { text-align: left; padding: 6px 12px 6px 0; border-bottom: 1px solid var(--rule); vertical-align: top; }
+  th { color: var(--text-2); font-weight: 600; }
+  ol li, ul li { margin: 6px 0; }
+  .q { background: var(--panel); border-radius: 8px; padding: 12px 16px; margin: 10px 0; }
+  .q b { display: block; }
+  .small { font-size: 14px; color: var(--text-2); }
+  details { margin: 8px 0; } summary { cursor: pointer; color: var(--text-2); font-size: 14px; }
+  .ref { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--text-2); background: var(--band);
+         border: 0; border-radius: 4px; padding: 2px 7px; cursor: pointer; vertical-align: 1px; }
+  .ref:hover { color: var(--text); } .ref.copied::after { content: " copied"; color: var(--good); }
+  .q .ref { margin-right: 8px; } .q b { display: inline; } .q .qt { display: block; margin-bottom: 4px; }
+  @media (max-width: 700px) { .pair, .trio { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<main>
+<h1>Water makes sense: valleys now join and run to the sea, from one erosion pass at 10 km</h1>
+<div class="meta"><button class="ref" data-copy="1b701390" title="Click to copy">1b701390</button>
+  Report of 2026-12-20, 12:12 CST · Milestone M2.5 (ranges), rung 2 · Work on branch <code>claude/drainage</code>,
+  not merged, tagged <code>playtest-13</code> · Written by Claude for Jeremy: one question needs your call</div>
+
+<div class="tldr"><b>In short</b>
+<ul>
+  <li>Rung 2 is ready for your eye. The planet now starts from one erosion pass on a 10 km grid, as you chose in
+    6183b601#q1. On the map at 2,000 and 400 km the valleys branch, join and reach the coast; main showed an even
+    crumple there.</li>
+  <li>The pass first brought back a faint grid on its own 10 km lines (rung 1). That is fixed and measured: the
+    grid measure is back inside real ground's at every level.</li>
+  <li>Not met yet: at 90 km across the view is broad swells with no valleys, and closed hollows are fewer than on
+    real land (about 0 % at the median, up to 2.4 % in places; real land about 1.3 %).</li>
+  <li>One question for you (1b701390#q1): a finer erosion grid would put valleys into the 90 km view, at a cost in
+    start-up time. Next: you play <code>playtest-13</code>.</li>
+</ul></div>
+
+<h2>Where the milestone stands</h2>
+<p class="small">M2.5's rungs and the rules held throughout, from <code>docs/Linger.md</code>. Green: met by its own
+test. Amber: not yet judged. Red: not met.</p>
+<div class="status">
+  <div class="dot met"></div><div><b>1. No grid.</b><div class="why">Merged with playtest-12. Held again here after a
+    regression on the new 10 km lines (below). One smaller reading stays over: at the coarsest three levels (78 to 20
+    km cells) steep slopes face north-south and east-west a little more often than on real land (1.14 to 1.20,
+    real 1.14; main was 1.15 at the coarsest).</div></div>
+  <div class="dot open"></div><div><b>2. Water makes sense: valleys join and lead downhill to the sea, no fields of
+    closed hollows; valleys from a real erosion pass on a grid of about 10 km; hollows at about the real share (1 to
+    2 % of land).</b><div class="why">Network and erosion pass: done, for your eye in playtest-13. Hollows: under the
+    real share, not at it. 90 km view: no valleys; see 1b701390#q1.</div></div>
+  <div class="dot not"></div><div><b>3. Ranges read as ranges: crests, valleys between them, a front.</b>
+    <div class="why">Not started.</div></div>
+  <div class="dot not"></div><div><b>4. You pan the map for ten minutes and fly three descents without finding a
+    place that looks like noise.</b><div class="why">Not started.</div></div>
+  <div class="dot met"></div><div><b>Held: the promise rule.</b><div class="why">All tests pass. A river traced at
+    10 km is the same river down to 10 m, never uphill. The descent: worst drawn tile 0.11 of a pixel from its
+    finest version (limit 1), 60 frames a second, no frame over 50 ms.</div></div>
+  <div class="dot open"></div><div><b>Held: M1's time budgets, which may be traded, with you deciding.</b>
+    <div class="why">Regenerating the planet 2.7 s (line 5 s; main 0.2 s). Slowest map tile 109 ms (main 108,
+    accepted in 6da4a07b#q2). Sharp after a jump within 0.44 s (line 1 s).</div></div>
+</div>
+
+<h2>The problem, from the top</h2>
+<div class="chain">
+  <div><b>Promise</b>The ground you land on is the ground you saw from orbit.</div>
+  <div class="arrow">→</div>
+  <div><b>Rung 2</b>Water has to make sense: valleys join and run downhill to the sea.</div>
+  <div class="arrow">→</div>
+  <div><b>Before</b>Valleys were cut level by level inside small patches of detail, so no valley could know where
+    the sea was. The result was crumpled ground full of closed hollows.</div>
+  <div class="arrow">→</div>
+  <div class="hot"><b>Now</b>One pass of erosion over the whole planet on a 10 km grid (6.3 million cells, 1 to 2
+    s): rain flows downhill to the sea and cuts the valleys. Every finer level adds detail to that ground.</div>
+</div>
+<div class="pair">
+  <figure><img src="2026-12-20-1212-water/map2000-main.jpg" alt="Map 2000 km across, main"><figcaption>Main, 2,000 km
+    across (seed 7, 27.8 N 114.1 E): a range as a soft crumpled blob.</figcaption></figure>
+  <figure><img src="2026-12-20-1212-water/map2000-new.jpg" alt="Map 2000 km across, now"><figcaption>Now, same place:
+    valleys branch, join and run to the sea at the bottom.</figcaption></figure>
+  <figure><img src="2026-12-20-1212-water/map400-main.jpg" alt="Map 400 km across, main"><figcaption>Main, 400 km
+    across: even crumple.</figcaption></figure>
+  <figure><img src="2026-12-20-1212-water/map400-new.jpg" alt="Map 400 km across, now"><figcaption>Now: the valley
+    network, with side valleys running into it.</figcaption></figure>
+  <figure><img src="2026-12-20-1212-water/map90-main.jpg" alt="Map 90 km across, main"><figcaption>Main, 90 km
+    across.</figcaption></figure>
+  <figure><img src="2026-12-20-1212-water/map90-new.jpg" alt="Map 90 km across, now"><figcaption>Now: broad swells.
+    The erosion grid's 10 km cells are only nine across this view, too coarse to draw valleys here.</figcaption></figure>
+</div>
+
+<h2>What was tried</h2>
+<p>The erosion pass first made the ground a little blocky along its own 10 km grid lines: a valley one cell wide,
+spread over finer cells, leaves a bigger step at a cell edge than inside a cell. The measure is how much bigger the
+steps are along those lines than elsewhere (1.00 means no grid). Each dot is one try, read at 5 km cells on the erosion grid's own lines
+(seed 1), where it was worst:</p>
+<svg class="chart" viewBox="0 0 920 270" role="img" aria-label="Seam on the erosion grid lines at 5 km cells for each try">
+<rect class="band" x="361.1" y="20" width="186.7" height="210"><title>Inside the line real ground sets: under 1.05</title></rect>
+<line class="grid" x1="392.2" x2="392.2" y1="20" y2="230"/><text class="tick" x="392.2" y="246" text-anchor="middle">1.00</text>
+<line class="grid" x1="547.8" x2="547.8" y1="20" y2="230"/><text class="tick" x="547.8" y="246" text-anchor="middle">1.05</text>
+<line class="grid" x1="703.3" x2="703.3" y1="20" y2="230"/><text class="tick" x="703.3" y="246" text-anchor="middle">1.10</text>
+<line class="grid" x1="858.9" x2="858.9" y1="20" y2="230"/><text class="tick" x="858.9" y="246" text-anchor="middle">1.15</text>
+<text class="note" x="454.4" y="14" text-anchor="middle">passes (under 1.05)</text>
+<text class="label" x="318" y="39" text-anchor="end">solve as the root, first build</text>
+<g class="hit"><rect x="330" y="21" width="560" height="28" fill="transparent"/><circle class="m-try" cx="852.7" cy="35" r="6" style="stroke:var(--surface);stroke-width:2"/><title>solve as the root, first build: 1.148</title></g>
+<text class="val" x="864.7" y="39">1.148</text>
+<text class="label" x="318" y="69" text-anchor="end">round blur, 1 pass</text>
+<g class="hit"><rect x="330" y="51" width="560" height="28" fill="transparent"/><circle class="m-try" cx="690.9" cy="65" r="6" style="stroke:var(--surface);stroke-width:2"/><title>round blur, 1 pass: 1.096</title></g>
+<text class="val" x="702.9" y="69">1.096</text>
+<text class="label" x="318" y="99" text-anchor="end">round blur, 2 passes</text>
+<g class="hit"><rect x="330" y="81" width="560" height="28" fill="transparent"/><circle class="m-try" cx="619.3" cy="95" r="6" style="stroke:var(--surface);stroke-width:2"/><title>round blur, 2 passes: 1.073</title></g>
+<text class="val" x="631.3" y="99">1.073</text>
+<text class="label" x="318" y="129" text-anchor="end">valley channels as plain drainage</text>
+<g class="hit"><rect x="330" y="111" width="560" height="28" fill="transparent"/><circle class="m-try" cx="728.2" cy="125" r="6" style="stroke:var(--surface);stroke-width:2"/><title>valley channels as plain drainage: 1.108</title></g>
+<text class="val" x="740.2" y="129">1.108</text>
+<text class="label" x="318" y="159" text-anchor="end">separable [1 2 1], 1 pass</text>
+<g class="hit"><rect x="330" y="141" width="560" height="28" fill="transparent"/><circle class="m-try" cx="585.1" cy="155" r="6" style="stroke:var(--surface);stroke-width:2"/><title>separable [1 2 1], 1 pass: 1.062</title></g>
+<text class="val" x="597.1" y="159">1.062</text>
+<text class="label" x="318" y="189" text-anchor="end">separable, 2 passes</text>
+<g class="hit"><rect x="330" y="171" width="560" height="28" fill="transparent"/><circle class="m-try" cx="569.6" cy="185" r="6" style="stroke:var(--surface);stroke-width:2"/><title>separable, 2 passes: 1.057</title></g>
+<text class="val" x="581.6" y="189">1.057</text>
+<text class="label" x="318" y="219" text-anchor="end">separable 1 pass + plain drainage (chosen)</text>
+<g class="hit"><rect x="330" y="201" width="560" height="28" fill="transparent"/><circle class="m-now" cx="457.6" cy="215" r="6" style="stroke:var(--surface);stroke-width:2"/><title>separable 1 pass + plain drainage (chosen): 1.021</title></g>
+<text class="val" x="469.6" y="219">1.021</text>
+</svg>
+<p class="small">Gray band: inside the line set from real ground (real ground itself reads 0.99 to 1.00; main
+read 1.00 to 1.04 at every level). Blue: tries. Black: the chosen setting. Softening the
+erosion grid's finest scale once along each axis, and letting only large rivers cut fixed beds, brings it inside;
+softening more took away valleys for no gain.</p>
+<p>Before that, five settings for the detail added below the erosion grid were tried against closed hollows and
+the look at 400 km (decision 0034, step 3). Full-strength detail buried the valleys under crumple; the chosen one
+is 60 % of it, quieter on valley floors and plains.</p>
+
+<h2>What we found</h2>
+<ul>
+  <li><b>The valleys come from the erosion pass and survive every level below it.</b> On seed 7 closed hollows cover
+    0.0 to 0.1 % of land at the median place at every level from 5 km to 40 m cells (main: 4 to 9 % at 2.4 km to 76 m), and at most
+    2.4 % in the worst place. Real land is about 1.3 %. The line asks for about the real share, so this is under it:
+    real closed ground (desert basins) arrives with M3.</li>
+  <li><b>The 90 km view is limited by the erosion grid, not by the detail.</b> Two tries at making the detail show
+    valleys there gave no gain: detail strong enough to show at 90 km is noise, the very thing rung 4 rejects.</li>
+  <li><b>From the air the haze hides most of it, as on main.</b> 25 km up over the same range, looking toward the
+    horizon: main is even; now valleys show faintly. Making land read from the air is the renderer's part, not this
+    rung's; say if the descent should get its own step.
+    <div class="pair" style="margin-top:8px">
+      <figure><img src="2026-12-20-1212-water/air25-main.jpg" alt="Main, 25 km up"><figcaption>Main, 25 km up.</figcaption></figure>
+      <figure><img src="2026-12-20-1212-water/air25-new.jpg" alt="Now, 25 km up"><figcaption>Now, same view.</figcaption></figure>
+    </div></li>
+  <li><b>Cost:</b> regenerating a planet takes 2.7 s instead of 0.2 s (line 5 s); up to about 300 MB more memory while the planet is open.</li>
+</ul>
+
+<h2>Open questions</h2>
+<div class="q" id="q1">
+  <span class="qt"><button class="ref" data-copy="1b701390#q1" title="Click to copy">1b701390#q1</button><b>Should the erosion grid be finer, so the 90 km view shows valleys too?</b></span>
+  The 10 km grid makes valleys about 20 km apart at the finest, so a 90 km view holds only four or five, too wide to
+  read. A 5 km grid would show them there and make regenerating take about 4.5 to 6.5 s (over M1's 5 s line). A 2.5 km
+  grid would take 20 to 30 s and need a disk cache.
+  <br><br><b>Recommendation:</b> keep 10 km for this rung and fly it in playtest-13. If the 90 km view bothers you in
+  the descent, take the 5 km grid (about 6 s at start-up) as a step of its own.
+</div>
+<div class="q" id="q2">
+  <span class="qt"><button class="ref" data-copy="1b701390#q2" title="Click to copy">1b701390#q2</button><b>If the valleys look right to you in playtest-13, may rung 2 close and merge with
+    hollows under the real share?</b></span>
+  Your line asked for about 1 to 2 % of land in closed hollows, not none. The median place has almost none; a few
+  places reach 2 %. Adding more would mean adding noise back.
+  <br><br><b>Recommendation:</b> yes; real closed basins come with M3's desert basins. If you see a field of hollows,
+  press N where it is.
+</div>
+
+<h2>Planned next steps</h2>
+<ol>
+  <li id="n1">You play playtest-13: start in orbit, M for the map, zoom on a range, F to fly down there. You should see
+    valleys joining toward the sea on the map, and the same valleys under you in the descent.</li>
+  <li id="n2">On your OK: merge to main after the full verify, then rung 3 (ranges read as ranges: crests and fronts).
+    First visible result: a range on the map at 2,000 km with a crest line instead of a blob.</li>
+  <li id="n3">If you choose the finer grid (1b701390#q1): a 5 km erosion grid first, with the 90 km view as its picture.</li>
+</ol>
+
+<h2>Words used here</h2>
+<details><summary>Glossary</summary>
+<ul>
+  <li><b>Erosion pass:</b> a simulation of rain flowing downhill and cutting the land over a long time, run once for
+    the whole planet when it is made.</li>
+  <li><b>Erosion grid (10 km):</b> the cells it runs on. Every finer level of the planet starts from it.</li>
+  <li><b>Closed hollow:</b> a dip with no way out downhill, where water would pond.</li>
+  <li><b>Grid measure (seam):</b> how much bigger the steps in height are along the lines where a grid would sit than
+    elsewhere; 1.00 is no grid.</li>
+  <li><b>Level:</b> one size of cell; each level's cells are half the size of the one above, from 78 km down to
+    centimetres.</li>
+</ul>
+</details>
+</main>
+<script>
+// Click an id chip to copy it (report id, or report#q1 for a question) for use in chat.
+function copyText(t) {
+  if (navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(t);
+  const a = document.createElement('textarea'); a.value = t; document.body.appendChild(a); a.select();
+  const ok = document.execCommand('copy'); a.remove();
+  return ok ? Promise.resolve() : Promise.reject();
+}
+document.querySelectorAll('.ref[data-copy]').forEach(el => el.addEventListener('click', () => {
+  copyText(el.dataset.copy).then(() => {
+    el.classList.add('copied'); setTimeout(() => el.classList.remove('copied'), 1200);
+  });
+}));
+</script>
+</body>
+</html>

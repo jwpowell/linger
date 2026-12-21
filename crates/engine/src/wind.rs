@@ -225,9 +225,15 @@ mod tests {
     #[test]
     fn flux_grows_about_as_ustar_cubed() {
         let mut w = Wind::new(1);
-        w.update(0.0, 12.0, DVec2::X);
+        // A regional wind that moves sand here: how fast that is depends on the site's shelter.
+        let mut s = 12.0;
+        w.update(0.0, s, DVec2::X);
+        while w.ustar_at(0.0, 0.0) < 1.5 * USTAR_THRESHOLD {
+            s *= 1.25;
+            w.update(0.0, s, DVec2::X);
+        }
         let (a, ua) = (w.sand_flux(0.0, 0.0), w.ustar_at(0.0, 0.0));
-        w.update(0.0, 24.0, DVec2::X);
+        w.update(0.0, 2.0 * s, DVec2::X);
         let (b, ub) = (w.sand_flux(0.0, 0.0), w.ustar_at(0.0, 0.0));
         let ratio = b / a;
         // Above threshold the (1 - r)(1 + r)^2 factor sits close to 1, so the ratio is near (ub/ua)^3.

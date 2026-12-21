@@ -26,20 +26,33 @@ const ROUGH_RELAX: f64 = 0.8;
 const ROUGH_RELAX_FROM: u8 = 6;
 const SURFACE_ROUGHNESS_M: f64 = 2.0;
 
-/// Gullies (levels GULLY_FROM to GULLY_TO, about 600 m down to 10 m cells): water cuts slopes
+/// Gullies (levels GULLY_FROM to GULLY_TO, about 2.4 km down to 10 m cells): water cuts slopes
 /// into valleys that run downhill, deeper where the slope is steeper (stream power grows with
 /// slope). Each level adds V-shaped valleys across the parent's downhill direction, one per
-/// GULLY_PERIOD parent cells, with relief GULLY_K times the drop across one parent cell (deeper
-/// valleys at the wider spacing put sea-floor cells over the promise's line). Later levels cut the walls
-/// the earlier ones made, which branches the valleys. After Phacelle noise (Runevision, 2025):
-/// stripes oriented by a smooth direction field, blended as phasors so neighbours never cancel.
-const GULLY_FROM: u8 = 7;
+/// GULLY_PERIOD parent cells, with relief GULLY_K times the drop across one parent cell. On the
+/// solved ground they run down valley walls into the valleys: the side valleys under the solve's
+/// 10 km (decision 0034, step 3: from level 5 at twice the depth of before). Later levels cut the
+/// walls the earlier ones made, which branches the valleys. After Phacelle noise (Runevision,
+/// 2025): stripes oriented by a smooth direction field, blended as phasors so neighbours never
+/// cancel.
+const GULLY_FROM: u8 = 5;
 const GULLY_TO: u8 = 13;
-const GULLY_K: f64 = 0.4;
+const GULLY_K: f64 = 0.8;
 /// Gully spacing in parent cells. One per parent cell is two child cells, the lattice's own
 /// limit: subdivided, such a pattern reads as steps at block edges (M2.5 rung 1, seam at level
 /// 14 from 1.06 to 1.04 at two).
 const GULLY_PERIOD: f64 = 2.0;
+
+/// The level the cascade roots at: the erosion solve (decision 0034). Windows at it or above it
+/// are copies of `coarse`; finer levels refine from it.
+pub const ROOT: u8 = crate::coarse::ROOT;
+/// On land each detail octave is at most this share of the drop across its own wavelength, so
+/// noise cannot dig closed hollows into the solved slopes and floors (decisions 0033 and 0034:
+/// floors and plains go quiet, walls keep texture).
+const NOISE_SLOPE_K: f64 = 0.15;
+/// The detail noise below the root as a share of the fractal amplitude: at full strength it
+/// buried the solved valleys at 400 km under an even crumple (decision 0034, step 3).
+const DETAIL_GAIN: f64 = 0.6;
 
 const T_DETAIL: u64 = 101;
 const T_PLATE: u64 = 104;
@@ -298,6 +311,7 @@ fn parent_span(i0: i64, j0: i64, w: usize, h: usize) -> (i64, i64, usize, usize)
 pub fn window(g: &Global, face: u8, level: u8, i0: i64, j0: i64, w: usize, h: usize) -> Grid {
     // Plan top-down: the rectangle each face needs at each level. Requests on one face at one
     // level merge into one rectangle, so the work never fans out across levels.
+    let r0 = level.min(ROOT);
     let mut need: Vec<[Option<Rect>; 6]> = vec![[None; 6]; level as usize + 1];
     for j in j0..j0 + h as i64 {
         for i in i0..i0 + w as i64 {
@@ -305,7 +319,7 @@ pub fn window(g: &Global, face: u8, level: u8, i0: i64, j0: i64, w: usize, h: us
             Rect::add(&mut need[level as usize][c.face as usize], c.i as i64, c.j as i64);
         }
     }
-    for l in (1..=level as usize).rev() {
+    for l in (r0 as usize + 1..=level as usize).rev() {
         for f in 0..6u8 {
             let Some(r) = need[l][f as usize] else { continue };
             let (pi0, pj0, pw, ph) = parent_span(r.i0, r.j0, (r.i1 - r.i0 + 1) as usize, (r.j1 - r.j0 + 1) as usize);
@@ -320,11 +334,11 @@ pub fn window(g: &Global, face: u8, level: u8, i0: i64, j0: i64, w: usize, h: us
     // Build bottom-up.
     let mut grids: [Option<Grid>; 6] = Default::default();
     for f in 0..6u8 {
-        if let Some(r) = need[0][f as usize] {
-            grids[f as usize] = Some(root(g, f, r));
+        if let Some(r) = need[r0 as usize][f as usize] {
+            grids[f as usize] = Some(root(g, f, r0, r));
         }
     }
-    for l in 1..=level {
+    for l in r0 + 1..=level {
         let mut next: [Option<Grid>; 6] = Default::default();
         for f in 0..6u8 {
             let Some(r) = need[l as usize][f as usize] else { continue };
@@ -338,28 +352,34 @@ pub fn window(g: &Global, face: u8, level: u8, i0: i64, j0: i64, w: usize, h: us
     gather(&grids, face, level, i0, j0, w, h)
 }
 
-/// Level-0 values of a rectangle inside one face.
-fn root(g: &Global, face: u8, r: Rect) -> Grid {
+/// The values of a rectangle inside one face at the root level or above it: copies of the coarse
+/// levels (decision 0034).
+fn root(g: &Global, face: u8, level: u8, r: Rect) -> Grid {
     let (w, h) = ((r.i1 - r.i0 + 1) as usize, (r.j1 - r.j0 + 1) as usize);
-    let mut out = Grid::with_capacity(face, 0, r.i0, r.j0, w, h);
-    for j in r.j0..=r.j1 {
-        for i in r.i0..=r.i1 {
-            let k = cube::index(cube::Cell { face, level: 0, i: i as u32, j: j as u32 });
-            out.elev.push(g.elevation[k]);
-            out.rough.push(g.roughness[k]);
-            out.oct.push([0.0; 2]);
-            out.uplift.push(g.uplift[k]);
-            out.tsl.push(g.temperature_sl[k]);
-            out.rain.push(g.precipitation[k]);
-            out.plate.push(g.plate[k]);
-            out.river.push(g.river[k]);
-            out.flow.push(if g.river[k] != 0 { g.discharge[k] } else { 0.0 });
-            out.drain.push(g.drain[k]);
-            out.q.push(if g.drain[k] != 0 { g.discharge[k] } else { 0.0 });
-            out.cross.push(if river::drains(g.drain[k]) { river::crossing0(g, k) } else { Crossing::default() });
+    {
+        let co = &g.coarse;
+        let f = &co.levels[level as usize];
+        let mut out = Grid::with_capacity(face, level, r.i0, r.j0, w, h);
+        for j in r.j0..=r.j1 {
+            for i in r.i0..=r.i1 {
+                let k = cube::index(cube::Cell { face, level, i: i as u32, j: j as u32 });
+                let dr = f.drain[k];
+                out.elev.push(f.elev[k]);
+                out.rough.push(f.rough.get(k));
+                out.oct.push([0.0; 2]);
+                out.uplift.push(f.uplift.get(k));
+                out.tsl.push(f.tsl.get(k));
+                out.rain.push(f.rain.get(k));
+                out.plate.push(f.plate[k]);
+                out.river.push(f.river[k]);
+                out.flow.push(if f.river[k] != 0 { f.q[k] } else { 0.0 });
+                out.drain.push(dr);
+                out.q.push(if river::drains(dr) { f.q[k] } else { 0.0 });
+                out.cross.push(if river::drains(dr) { co.crossing(g.seed, level, k) } else { Crossing::default() });
+            }
         }
+        out
     }
-    out
 }
 
 /// Standard deviation of `det::grad3`, measured over a million points (det tests).
@@ -435,7 +455,8 @@ fn refine(g: &Global, parent: &Grid, face: u8, level: u8, i0: i64, j0: i64, w: u
         |odd: bool| if odd { [1.0 / 16.0, 10.0 / 16.0, 5.0 / 16.0] } else { [5.0 / 16.0, 10.0 / 16.0, 1.0 / 16.0] };
     let octs: Vec<_> = (0..DIRECT_OCTAVES)
         .map(|k| level as i64 - k as i64)
-        .filter(|&m| m >= 1)
+        // Octaves of the root level and above are in the solved ground already (decision 0034).
+        .filter(|&m| m > ROOT as i64)
         .map(|m| (m as u8, detail_field(seed, m as u8)))
         .collect();
     let nc = cube::cells_per_edge(level) as f64;
@@ -572,10 +593,37 @@ fn refine(g: &Global, parent: &Grid, face: u8, level: u8, i0: i64, j0: i64, w: u
         }
         (e, r)
     };
+    // Slope at each parent (m per parent cell, land only), and at a child by the quadratic
+    // B-spline over the nine parents around it, so the noise limit never steps at a block edge.
+    let pslope: Vec<f64> = (0..parent.h as i64)
+        .flat_map(|j| (0..parent.w as i64).map(move |i| (parent.i0 + i, parent.j0 + j)))
+        .map(|(qi, qj)| {
+            let e = |a: i64, b: i64| p(a, b).0.max(0.0);
+            let gx = (e(qi + 1, qj) - e(qi - 1, qj)) * 0.5;
+            let gy = (e(qi, qj + 1) - e(qi, qj - 1)) * 0.5;
+            (gx * gx + gy * gy).sqrt()
+        })
+        .collect();
+    let cslope = |ci: i64, cj: i64| {
+        let (x, y) = ((ci as f64 + 0.5) * 0.5 - 0.5, (cj as f64 + 0.5) * 0.5 - 0.5);
+        let (qx, qy) = ((ci >> 1) as f64, (cj >> 1) as f64);
+        let bs = |t: f64| [0.5 * (0.5 - t) * (0.5 - t), 0.75 - t * t, 0.5 * (0.5 + t) * (0.5 + t)];
+        let (wx, wy) = (bs(x - qx), bs(y - qy));
+        let mut s = 0.0;
+        for k in 0..9 {
+            s += wx[k % 3] * wy[k / 3] * pslope[pk(qx as i64 + (k % 3) as i64 - 1, qy as i64 + (k / 3) as i64 - 1)];
+        }
+        s
+    };
     let mut pre = Vec::with_capacity(gw * gh);
     for cj in gj0..gj0 + gh as i64 {
         for ci in gi0..gi0 + gw as i64 {
             let (sub, rough) = subdiv(ci, cj);
+            // How much of the land's noise limit applies: none at sea, all of it on land, blended
+            // over a band of the level's own detail amplitude so the coast does not step.
+            let band = 2.0 * amplitude(level) * rough.max(1e-6);
+            let on_land = (sub / band + 0.5).clamp(0.0, 1.0);
+            let gc = cslope(ci, cj);
             let k = stencil(ci, cj);
             let d = cube::dir_of(face, -1.0 + (ci as f64 + 0.5) * 2.0 / nc, -1.0 + (cj as f64 + 0.5) * 2.0 / nc);
             // Octave amplitude follows the smooth subdivided roughness, so it never steps at a
@@ -583,7 +631,11 @@ fn refine(g: &Global, parent: &Grid, face: u8, level: u8, i0: i64, j0: i64, w: u
             let mut oct = [0.0; 2];
             let mut sum = 0.0;
             for (m, f) in &octs {
-                let o = amplitude(*m) * rough * f(d);
+                // Each octave at most NOISE_SLOPE_K of the drop across its wavelength (on land).
+                let wave = DETAIL_STEP * (1u64 << (level - m)) as f64 * 0.5;
+                let limit = NOISE_SLOPE_K * gc * wave / amplitude(*m);
+                let r = rough + on_land * (rough.min(limit) - rough);
+                let o = DETAIL_GAIN * amplitude(*m) * r * f(d);
                 sum += o;
                 match level - m {
                     0 => oct[1] = o,
@@ -676,22 +728,29 @@ fn refine(g: &Global, parent: &Grid, face: u8, level: u8, i0: i64, j0: i64, w: u
         let nj = if cj & 1 == 0 { pj - 1 } else { pj + 1 };
         0.5625 * yv(pi, pj) + 0.1875 * yv(ni, pj) + 0.1875 * yv(pi, nj) + 0.0625 * yv(ni, nj)
     };
+    // Over the window's blocks.
+    let (cbi0, cbj0) = (bi0 >> 1, bj0 >> 1);
     let mut corr = vec![0.0; 4 * bw * bh];
     for b in 0..bw * bh {
-        let (pi, pj) = ((bi0 >> 1) + (b % bw) as i64, (bj0 >> 1) + (b / bw) as i64);
+        let (pi, pj) = (cbi0 + (b % bw) as i64, cbj0 + (b / bw) as i64);
         let (ci, cj) = (2 * pi, 2 * pj);
         let x = [sy(ci, cj), sy(ci + 1, cj), sy(ci, cj + 1), sy(ci + 1, cj + 1)];
         corr[4 * b..4 * b + 4].copy_from_slice(&x);
     }
-    let corrected = |ci: i64, cj: i64| {
-        let b = ((cj - bj0) >> 1) as usize * bw + ((ci - bi0) >> 1) as usize;
+    let gnd = |ci: i64, cj: i64| {
+        let b = ((cj >> 1) - cbj0) as usize * bw + ((ci >> 1) - cbi0) as usize;
         candidate(at(ci, cj)) + corr[4 * b + ((cj & 1) * 2 + (ci & 1)) as usize]
     };
 
     // Drainage: the block of every draining parent, once (river::drain_block, decision 0025).
+    let np = cube::cells_per_edge(level - 1) as i64;
     let drains: Vec<Option<river::DrainBlock>> = (0..bw * bh)
         .map(|b| {
-            let (pi, pj) = ((bi0 >> 1) + (b % bw) as i64, (bj0 >> 1) + (b / bw) as i64);
+            let (pi, pj) = (cbi0 + (b % bw) as i64, cbj0 + (b / bw) as i64);
+            // Blocks across a face edge are not read: their crossings are in another frame.
+            if pi < 0 || pj < 0 || pi >= np || pj >= np {
+                return None;
+            }
             let pc = pk(pi, pj);
             if !river::drains(parent.drain[pc]) {
                 return None;
@@ -739,13 +798,13 @@ fn refine(g: &Global, parent: &Grid, face: u8, level: u8, i0: i64, j0: i64, w: u
             }
             let kid = ((cj - bj) * 2 + (ci - bi)) as usize;
             let (e, rf, fl) = match block_of(ci, cj) {
-                None => (corrected(ci, cj), 0, 0.0),
+                None => (gnd(ci, cj), 0, 0.0),
                 Some(b) if river::is_river(b.flags[kid]) => (b.bed[kid], b.flags[kid], b.flow[kid]),
                 // A bank: its own relief, not raised to make up for the bed. A raise by block was a
                 // step at every block edge along every river (M2.5 rung 1); the bed is at most a
                 // share of the drop to the next river cell below the parent, so the block's mean
                 // stays within a pixel of it (decision 0028).
-                Some(_) => (corrected(ci, cj), 0, 0.0),
+                Some(_) => (gnd(ci, cj), 0, 0.0),
             };
             out.elev.push(e);
             out.rough.push(r);
@@ -753,7 +812,7 @@ fn refine(g: &Global, parent: &Grid, face: u8, level: u8, i0: i64, j0: i64, w: u
             out.oct.push(if rf != 0 { [0.0; 2] } else { me.oct });
             out.river.push(rf);
             out.flow.push(fl);
-            match drains[((cj - bj0) >> 1) as usize * bw + ((ci - bi0) >> 1) as usize] {
+            match &drains[((cj - bj0) >> 1) as usize * bw + ((ci - bi0) >> 1) as usize] {
                 Some(d) => {
                     out.drain.push(d.flags[kid]);
                     out.q.push(d.q[kid]);
