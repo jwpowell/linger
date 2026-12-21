@@ -291,6 +291,58 @@ pub fn drain_measure(h: &[f64], outlet: &[bool], w: usize, ht: usize, depth: f64
 /// The grid measures alone (seam, axis bias) of a w x ht grid of heights, as `measure` has them;
 /// cells with no slope at all (sea set flat) are left out of the axis share. Also the seam ratio
 /// at each block size 2, 4, ... (the seam is their maximum).
+/// Axis bias of walls straight over several cells (M2.5 rung 3): the share of steep ground facing
+/// within 10 degrees of a lattice axis, over the share with no bias (2/9), read on the heights
+/// smoothed over `scales` cells ([1 2 1] passes, 2 s^2 of them per axis, a Gaussian of s cells).
+/// `grid_measure`'s axis reads single cells, where cell-scale roughness hides a wall that runs
+/// straight for kilometres; this reads the wall. Only the window's inside, past the blur's reach.
+pub fn wall_axis(h: &[f64], w: usize, ht: usize, dx: f64, dy: f64, scales: &[usize]) -> Vec<f64> {
+    let mut out = Vec::new();
+    for &s in scales {
+        let passes = 2 * s * s;
+        let mut a = h.to_vec();
+        let mut b = a.clone();
+        for _ in 0..passes {
+            for j in 0..ht {
+                for i in 0..w {
+                    let (l, r) = (i.saturating_sub(1), (i + 1).min(w - 1));
+                    b[j * w + i] = 0.25 * (a[j * w + l] + 2.0 * a[j * w + i] + a[j * w + r]);
+                }
+            }
+            for j in 0..ht {
+                for i in 0..w {
+                    let (u, d) = (j.saturating_sub(1), (j + 1).min(ht - 1));
+                    a[j * w + i] = 0.25 * (b[u * w + i] + 2.0 * b[j * w + i] + b[d * w + i]);
+                }
+            }
+        }
+        let m = (3 * s).min(w / 4).max(1);
+        let at = |i: usize, j: usize| a[j * w + i];
+        let mut g = Vec::new();
+        for j in m..ht - m {
+            for i in m..w - m {
+                let gx = (at(i + 1, j) - at(i - 1, j)) / (2.0 * dx);
+                let gy = (at(i, j + 1) - at(i, j - 1)) / (2.0 * dy);
+                g.push((gx, gy, (gx * gx + gy * gy).sqrt()));
+            }
+        }
+        let mags: Vec<f64> = g.iter().map(|x| x.2).collect();
+        let med = pct(&mags, 0.5);
+        let (mut steep, mut on_axis) = (0usize, 0usize);
+        for &(gx, gy, mg) in &g {
+            if mg > med && mg > 0.0 {
+                steep += 1;
+                let (p, q) = (gx.abs(), gy.abs());
+                if p.min(q) < 0.176_326_980_708_464_97 * p.max(q) {
+                    on_axis += 1;
+                }
+            }
+        }
+        out.push(on_axis as f64 / steep.max(1) as f64 / (2.0 / 9.0));
+    }
+    out
+}
+
 pub fn grid_measure(h: &[f64], w: usize, ht: usize, dx: f64, dy: f64) -> (f64, f64, Vec<f64>) {
     let at = |i: usize, j: usize| h[j * w + i];
     let mut g = Vec::new();

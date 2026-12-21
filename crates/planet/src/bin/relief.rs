@@ -433,6 +433,8 @@ fn main() {
         Some("chan") => channels(args.get(2).and_then(|s| s.parse().ok()).unwrap_or(1)),
         Some("hollows") => hollows_cmd(&args),
         Some("erode") => erode_cmd(&args),
+        Some("walls") if args.get(2).is_some_and(|a| a == "real") => walls_real(),
+        Some("walls") => walls_cmd(&args),
         Some("grid") if args.get(2).is_some_and(|a| a == "real") => grid_real(),
         Some("grid") => grid_cmd(&args),
         Some("drain") if args.get(2).is_some_and(|a| a == "real") => drain_real(),
@@ -576,6 +578,113 @@ fn grid_cmd(args: &[String]) {
 /// The grid probe's own noise: `grid_measure` on real elevation (.dem-cache, or DEM_DIR) cut into
 /// windows of the probe's size (192 cells) at every offset of a 64-cell step. Real ground has no
 /// lattice, so the spread of seam and axis here is what the probe reads on ground with no grid.
+const WALL_SCALES: [usize; 4] = [1, 2, 4, 8];
+
+/// `relief walls [seed [levels]]`: axis bias of walls straight over 1, 2, 4, 8 cells
+/// (`relief::wall_axis`), median and worst over land places, by level; `relief walls real` the
+/// same on the reference DEMs. Unbiased ground reads about 1.
+fn walls_cmd(args: &[String]) {
+    let seed = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(1u64);
+    let levels: Vec<u8> = args
+        .get(3)
+        .map(|s| s.split(',').filter_map(|x| x.parse().ok()).collect())
+        .unwrap_or_else(|| (4..=12).collect());
+    let g = Global::generate(seed);
+    let pl = grid_places(&g, 4);
+    println!("seed {seed}, {} land places; wall axis bias at smoothing 1, 2, 4, 8 cells: median / worst", pl.len());
+    for &level in &levels {
+        let side = 160usize;
+        let mut per: Vec<Vec<f64>> = vec![Vec::new(); WALL_SCALES.len()];
+        let mut worst_at = vec![(0.0f64, 0usize); WALL_SCALES.len()];
+        for &c in &pl {
+            let cell = cube::cell_at(0, c);
+            let s = 1i64 << level;
+            let (ci, cj) = (cell.i as i64 * s + s / 2, cell.j as i64 * s + s / 2);
+            let (i0, j0) = (ci - side as i64 / 2, cj - side as i64 / 2);
+            let win = cascade::window(&g, cell.face, level, i0, j0, side, side);
+            let d = |i: i64, j: i64| cube::Cell { face: cell.face, level, i: i as u32, j: j as u32 }.dir();
+            let ang = |a: [f64; 3], b: [f64; 3]| linger_planet::det::dot(a, b).clamp(-1.0, 1.0).acos();
+            let dx = ang(d(ci, cj), d(ci + 1, cj)) * g.radius_m;
+            let dy = ang(d(ci, cj), d(ci, cj + 1)) * g.radius_m;
+            let h: Vec<f64> = win.elev.iter().map(|&e| e.max(0.0)).collect();
+            if h.iter().filter(|&&x| x > 0.0).count() < side * side / 2 {
+                continue;
+            }
+            for (k, a) in relief::wall_axis(&h, side, side, dx, dy, &WALL_SCALES).into_iter().enumerate() {
+                per[k].push(a);
+                if a > worst_at[k].0 {
+                    worst_at[k] = (a, c);
+                }
+            }
+        }
+        let cell_m = g.radius_m * (std::f64::consts::FRAC_PI_2 / cube::cells_per_edge(level) as f64);
+        let cols: Vec<String> = per
+            .iter_mut()
+            .zip(&worst_at)
+            .map(|(v, w)| {
+                v.sort_by(f64::total_cmp);
+                let (la, lo) = lat_lon(g.dir[w.1]);
+                format!("{:.2}/{:.2} ({la:.1},{lo:.1})", v[v.len() / 2], w.0)
+            })
+            .collect();
+        println!("{level:>3} {cell_m:>7.0} m  {}", cols.join("  "));
+    }
+}
+
+fn walls_real() {
+    let dir = std::env::var("DEM_DIR").unwrap_or_else(|_| ".dem-cache".into());
+    let side = 160usize;
+    let mut names: Vec<_> = std::fs::read_dir(&dir)
+        .expect("DEM_DIR or .dem-cache")
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "json"))
+        .collect();
+    names.sort();
+    println!("real DEMs: wall axis bias at smoothing 1, 2, 4, 8 cells, median / worst over windows");
+    for p in names {
+        let meta: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
+        let size = meta["size"].as_u64().unwrap() as usize;
+        let sp = meta["spacing_m"].as_f64().unwrap();
+        let bytes = std::fs::read(p.with_extension("f32")).unwrap();
+        let h: Vec<f64> = bytes.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f64).collect();
+        let mut per: Vec<Vec<f64>> = vec![Vec::new(); WALL_SCALES.len()];
+        let mut j0 = 0;
+        while j0 + side <= size {
+            let mut i0 = 0;
+            while i0 + side <= size {
+                let win: Vec<f64> = (0..side)
+                    .flat_map(|j| (0..side).map(move |i| (i, j)))
+                    .map(|(i, j)| h[(j0 + j) * size + i0 + i].max(0.0))
+                    .collect();
+                if win.iter().filter(|&&x| x > 0.0).count() >= side * side / 2 {
+                    for (k, a) in relief::wall_axis(&win, side, side, sp, sp, &WALL_SCALES).into_iter().enumerate() {
+                        per[k].push(a);
+                    }
+                }
+                i0 += side;
+            }
+            j0 += side;
+        }
+        if per[0].is_empty() {
+            continue;
+        }
+        let cols: Vec<String> = per
+            .iter_mut()
+            .map(|v| {
+                v.sort_by(f64::total_cmp);
+                format!("{:.2}/{:.2}", v[v.len() / 2], v[v.len() - 1])
+            })
+            .collect();
+        println!(
+            "{:24} {sp:>6.0} m {:3} windows  {}",
+            p.file_stem().unwrap().to_string_lossy(),
+            per[0].len(),
+            cols.join("  ")
+        );
+    }
+}
+
 fn grid_real() {
     let dir = std::env::var("DEM_DIR").unwrap_or_else(|_| ".dem-cache".into());
     let side = 192usize;

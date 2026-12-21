@@ -262,6 +262,11 @@ are drawn at bed plus rest lift while the root holds the mean): inside both line
   checked.
 - Rivers and cube face edges (hash and direction by canonical address) are designed, not built.
 
+- **Walls on the lattice's axes.** At 90 km some valley walls run exactly north-south or east-west for a few
+  kilometres. `relief grid` reads single cells and passes; `relief walls` reads the heights smoothed over 1 to 8
+  cells: real ranges 0.90 to 1.07 at the median (1.0 unbiased), ours 1.03 to 1.34, highest at levels 5 to 7
+  smoothed over 4 to 8 cells (1.13 to 1.26). The eight-neighbour routing leaves its axes in the walls. Not fixed.
+
 ## Proof
 
 - New, rung 3 as numbers (`relief scales`, seeds 1, 7, 77, young-range places): slope p50 at 120 m at least
