@@ -1,0 +1,261 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="report-id" content="60175ed1">
+<title>Linger report, 2026-12-21 09:31 CST: ranges read as ranges (M2.5 rung 3)</title>
+<style>
+  :root {
+    --surface: #ffffff; --panel: #f6f6f4; --text: #191919; --text-2: #666666; --rule: #e2e2df;
+    --s1: #257de0; --accent: #f47230; --band: #e9e9e6; --good: #0aac23; --bad: #dc3c3d; --open: #b07a00;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --surface: #191919; --panel: #222220; --text: #efefef; --text-2: #9c9c9c; --rule: #383836;
+      --s1: #338ced; --accent: #e76624; --band: #333331; --good: #0aac23; --bad: #eb6263; --open: #d9a52a;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--surface); color: var(--text);
+         font: 16px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 980px; margin: 0 auto; padding: 32px 24px 64px; }
+  h1 { font-size: 28px; line-height: 1.2; margin: 0 0 4px; }
+  h2 { font-size: 20px; margin: 40px 0 10px; padding-top: 16px; border-top: 1px solid var(--rule); }
+  h3 { font-size: 16px; margin: 20px 0 6px; }
+  p, li { max-width: 72ch; }
+  .meta { color: var(--text-2); font-size: 14px; margin-bottom: 20px; }
+  .tldr { background: var(--panel); border-radius: 10px; padding: 16px 22px; }
+  .tldr ul { margin: 6px 0 0; padding-left: 20px; }
+  .tldr li { margin: 4px 0; }
+  .status { display: grid; grid-template-columns: 26px 1fr; gap: 6px 10px; margin: 12px 0; }
+  .dot { width: 14px; height: 14px; border-radius: 50%; margin-top: 5px; }
+  .dot.met { background: var(--good); } .dot.not { background: var(--bad); } .dot.open { background: var(--open); }
+  .status .why { color: var(--text-2); font-size: 14px; }
+  figure { margin: 18px 0; }
+  figcaption { color: var(--text-2); font-size: 14px; margin-top: 6px; max-width: 80ch; }
+  .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  .pair img, .single img { width: 100%; height: auto; border-radius: 6px; display: block; }
+  .single { max-width: 460px; }
+  .trio { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 12px; }
+  .trio img { width: 100%; height: auto; border-radius: 6px; display: block; }
+  .trio div { font-size: 13px; color: var(--text-2); margin-top: 4px; }
+  .legend.dots span::before { border-radius: 50%; }
+  .chain { display: flex; flex-wrap: wrap; align-items: stretch; gap: 0; margin: 14px 0; }
+  .chain div { background: var(--panel); border-radius: 8px; padding: 10px 12px; flex: 1 1 150px; font-size: 14px; }
+  .chain div b { display: block; font-size: 13px; color: var(--text-2); font-weight: 600; margin-bottom: 2px; }
+  .chain .arrow { flex: 0 0 22px; background: none; padding: 0; display: flex; align-items: center;
+                  justify-content: center; color: var(--text-2); font-size: 18px; }
+  .chain .hot { outline: 2px solid var(--accent); }
+  .chart { width: 100%; height: auto; font: 13px system-ui, sans-serif; }
+  .chart .label { fill: var(--text); } .chart .tick, .chart .note { fill: var(--text-2); font-size: 12px; }
+  .chart .grid { stroke: var(--rule); stroke-width: 1; }
+  .chart .band { fill: var(--band); }
+  .chart .m-real { fill: var(--text-2); } .chart .m-now { fill: var(--text); }
+  .chart .m-try { fill: var(--s1); } .chart .m-diag { fill: var(--accent); }
+  .chart .val { fill: var(--text-2); font-size: 12px; paint-order: stroke; stroke: var(--surface); stroke-width: 4px; stroke-linejoin: round; }
+  .chart .d-flow { fill: var(--s1); } .chart .d-div { fill: var(--accent); }
+  .chart .d-flow, .chart .d-div { stroke: var(--surface); stroke-width: 2; }
+  .chart .link { stroke: var(--rule); stroke-width: 2; }
+  .chart .hit:hover circle { stroke: var(--text); stroke-width: 1.5; }
+  .chart .hit:hover rect + rect { stroke: var(--text); stroke-width: 1.5; }
+  .legend { display: flex; gap: 18px; flex-wrap: wrap; font-size: 13px; color: var(--text-2); margin: 4px 0 0; }
+  .legend span::before { content: ""; display: inline-block; width: 12px; height: 12px; border-radius: 3px;
+                         margin-right: 6px; vertical-align: -1px; background: var(--c); }
+  table { border-collapse: collapse; font-size: 14px; margin: 10px 0; }
+  th, td { text-align: left; padding: 6px 12px 6px 0; border-bottom: 1px solid var(--rule); vertical-align: top; }
+  th { color: var(--text-2); font-weight: 600; }
+  ol li, ul li { margin: 6px 0; }
+  .q { background: var(--panel); border-radius: 8px; padding: 12px 16px; margin: 10px 0; }
+  .q b { display: block; }
+  .small { font-size: 14px; color: var(--text-2); }
+  details { margin: 8px 0; } summary { cursor: pointer; color: var(--text-2); font-size: 14px; }
+  .ref { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--text-2); background: var(--band);
+         border: 0; border-radius: 4px; padding: 2px 7px; cursor: pointer; vertical-align: 1px; }
+  .ref:hover { color: var(--text); } .ref.copied::after { content: " copied"; color: var(--good); }
+  .q .ref { margin-right: 8px; } .q b { display: inline; } .q .qt { display: block; margin-bottom: 4px; }
+  @media (max-width: 700px) { .pair, .trio { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<main>
+<h1>Ranges read as ranges</h1>
+<div class="meta">2026-12-21 09:31 CST · M2.5 rung 3 · branch <code>claude/ranges</code>, not merged · playtest-14 · <button class="ref" data-copy="60175ed1" title="Click to copy">60175ed1</button></div>
+
+<div class="tldr"><ul>
+<li><b>State:</b> ranges now have valleys cut into them at every scale from 5 km down to 150 m. At 400 km a range has a crest,
+side ridges and a front against the lowland; at 90 km it reads as branching valleys with ridges between. Play it in playtest-14.</li>
+<li><b>The problem:</b> two trades are yours. Cutting the valleys makes the map's slowest tile about twice what you
+accepted (216 ms against 108). And at real heights the water drains a little worse (closed hollows 2 to 3 % of land at
+the middle scales, real ground 1 to 2 %).</li>
+<li><b>What was learned:</b> carving valleys at every level breaks no rule of the promise once each level's correction
+is held to a pixel. Cost is now the limit: each map tile reads more ground around it.</li>
+<li><b>Next:</b> if the ranges read as ranges to you, rung 3 merges and rung 4 (steep up close) starts. It runs the same
+carve finer and carries the three gaps below.</li>
+</ul></div>
+
+<h2>Where the milestone stands</h2>
+<div class="status">
+<div class="dot met"></div><div>1. No grid. <span class="why">Merged at rung 1. New: some valley walls run straight north–south or east–west for a few km
+(a new probe reads walls on the axes 13 to 26 % more often than real ranges, which read at most 7 % more). Faint; judge it in the playtest.</span></div>
+<div class="dot open"></div><div>2. Water makes sense. <span class="why">Merged at rung 2. At real heights, closed hollows are 2 to 3 % of land at
+cells of 600 m to 5 km, slightly over the real 1 to 2 % (question 2).</span></div>
+<div class="dot open"></div><div>3. Ranges read as ranges. <span class="why">Built; your eye is the bar (playtest-14, question 3).</span></div>
+<div class="dot open"></div><div>4. Mountains up close. <span class="why">Not started. At 100 m cells the young range's median slope is 0.43 (Taiwan 0.41 at 140 m); the carve stops at 150 m, so the ground below is still softer than real.</span></div>
+<div class="dot open"></div><div>5. Ten minutes of panning and three descents with nothing that looks like noise. <span class="why">Not started.</span></div>
+<div class="dot met"></div><div>Held: the promise. <span class="why">A finer level averaged up stays within a pixel of its parent (worst 1.7 px, line 2); rivers never run uphill; the same seed gives the same planet bit for bit.</span></div>
+<div class="dot met"></div><div>Held: the descent. <span class="why">At your 3840×2060: 59.6 frames a second, no frame over 50 ms (longest 40 ms; main 17 ms), no tile over a pixel (worst 0.13 px).</span></div>
+<div class="dot not"></div><div>Held: M1's time budgets. <span class="why">The slowest map tile is 216 ms against the 108 ms you accepted (question 1). Sharp after a jump: all under 1 s. Regenerate: 3.1 s.</span></div>
+</div>
+
+<h2>The problem, from the top</h2>
+<div class="chain">
+<div><b>Promise</b>The ground you land on is the ground you saw from orbit.</div><div class="arrow">→</div>
+<div><b>Rule</b>Each finer level, averaged up, matches its parent within a pixel.</div><div class="arrow">→</div>
+<div><b>Before</b>So finer levels only added small noise: below 10 km the ranges were smooth swells.</div><div class="arrow">→</div>
+<div class="hot"><b>Now</b>Water is routed and valleys are cut at each level; each 10 km cell is raised to hold the ridges it will get.</div><div class="arrow">→</div>
+<div><b>Side effects</b>Tiles cost more; the raised ranges first stood 3 to 7 km high.</div>
+</div>
+<figure>
+<img src="2026-12-21-0931-ranges/sheet.jpg" alt="Real Taiwan beside our range, before and now, at 90 and 400 km" style="width:100%;border-radius:6px">
+<figcaption>Top 90 km, bottom 400 km, the map's own shading. Left: real Taiwan. Middle: our young range with the valleys cut
+but standing on a 3 km plinth (3.3 to 7.4 km high, so the map tints it grey-white). Right: playtest-14, the same valleys on
+real heights (2.0 to 4.6 km; Taiwan 0 to 3.9 km).</figcaption>
+</figure>
+<div class="pair">
+<figure><img src="2026-12-21-0931-ranges/front400.jpg" alt="A range and its front at 400 km in the game's map"><figcaption>Key 1 in the map: the range at 400 km, its crest and the front where it meets the lowland.</figcaption></figure>
+<figure><img src="2026-12-21-0931-ranges/range90.jpg" alt="The same range at 90 km"><figcaption>Key 2: the same range at 90 km. Valleys 3 to 4 km apart join into larger ones (Taiwan: 4 km).</figcaption></figure>
+</div>
+
+<h2>What was tried</h2>
+<ul>
+<li><b>Turning up the existing fine detail</b> (gullies, noise): no structure, and closed hollows on 13 to 33 % of land.</li>
+<li><b>Valleys cut by routed water at every level</b> (decision 0035, designed with a prototype): it works, and it broke the
+promise test at first: the worst cell was 6.75 pixels from its parent. Two quick fixes moved the fault elsewhere. A second
+design round found the cause: where the parent is flat, a whole block can become valley floor, and the smoothing that keeps grid
+lines out spread that error onto its neighbours. Holding each block's correction to a pixel fixed it (worst 1.7 px) for 7 %
+of the relief.</li>
+<li><b>Making tiles cheaper</b> without changing a single height: the slowest tile went from 39 to 27 ms. That met the
+descent's line but not the map's, because the map builds nearly every tile from nothing while it flies.</li>
+<li><b>Real heights:</b> the valley floors from the coarse erosion pass are scaled to 0.4, while the relief stays the same.
+Land now averages 0.7 to 0.8 km (Earth 0.84 km). 0.6 was tried too: hollows were no better.</li>
+</ul>
+<h3>Closed hollows by level</h3>
+<svg class="chart" viewBox="0 0 640 250" role="img" aria-label="Closed hollows by level">
+<rect class="band" x="60" y="97.1" width="560" height="51.4"/>
+<text class="note" x="616" y="111.1" text-anchor="end">real ground: 1 to 2 % of land</text>
+<line class="grid" x1="60" x2="620" y1="200.0" y2="200.0"/><text class="tick" x="52" y="204.0" text-anchor="end">0 %</text>
+<line class="grid" x1="60" x2="620" y1="148.6" y2="148.6"/><text class="tick" x="52" y="152.6" text-anchor="end">1 %</text>
+<line class="grid" x1="60" x2="620" y1="97.1" y2="97.1"/><text class="tick" x="52" y="101.1" text-anchor="end">2 %</text>
+<line class="grid" x1="60" x2="620" y1="45.7" y2="45.7"/><text class="tick" x="52" y="49.7" text-anchor="end">3 %</text>
+<text class="tick" x="100" y="222" text-anchor="middle">level 4</text><text class="tick" x="100" y="238" text-anchor="middle">4.9 km cells</text>
+<g class="hit"><title>level 4: 1.7 % at the old heights</title><rect x="80" y="20" width="18" height="185" fill="transparent"/><circle class="d-flow" cx="92" cy="112.6" r="5"/></g>
+<g class="hit"><title>level 4: 3.0 % in playtest-14 (real heights)</title><rect x="102" y="20" width="18" height="185" fill="transparent"/><circle class="d-div" cx="108" cy="45.7" r="5"/></g>
+<text class="tick" x="195" y="222" text-anchor="middle">level 5</text><text class="tick" x="195" y="238" text-anchor="middle">2.4 km cells</text>
+<g class="hit"><title>level 5: 1.6 % at the old heights</title><rect x="175" y="20" width="18" height="185" fill="transparent"/><circle class="d-flow" cx="187" cy="117.7" r="5"/></g>
+<g class="hit"><title>level 5: 3.0 % in playtest-14 (real heights)</title><rect x="197" y="20" width="18" height="185" fill="transparent"/><circle class="d-div" cx="203" cy="45.7" r="5"/></g>
+<text class="tick" x="290" y="222" text-anchor="middle">level 6</text><text class="tick" x="290" y="238" text-anchor="middle">1.2 km cells</text>
+<g class="hit"><title>level 6: 1.1 % at the old heights</title><rect x="270" y="20" width="18" height="185" fill="transparent"/><circle class="d-flow" cx="282" cy="143.4" r="5"/></g>
+<g class="hit"><title>level 6: 2.6 % in playtest-14 (real heights)</title><rect x="292" y="20" width="18" height="185" fill="transparent"/><circle class="d-div" cx="298" cy="66.3" r="5"/></g>
+<text class="tick" x="385" y="222" text-anchor="middle">level 7</text><text class="tick" x="385" y="238" text-anchor="middle">610 m cells</text>
+<g class="hit"><title>level 7: 1.0 % at the old heights</title><rect x="365" y="20" width="18" height="185" fill="transparent"/><circle class="d-flow" cx="377" cy="148.6" r="5"/></g>
+<g class="hit"><title>level 7: 2.0 % in playtest-14 (real heights)</title><rect x="387" y="20" width="18" height="185" fill="transparent"/><circle class="d-div" cx="393" cy="97.1" r="5"/></g>
+<text class="tick" x="480" y="222" text-anchor="middle">level 8</text><text class="tick" x="480" y="238" text-anchor="middle">310 m cells</text>
+<g class="hit"><title>level 8: 0.7 % at the old heights</title><rect x="460" y="20" width="18" height="185" fill="transparent"/><circle class="d-flow" cx="472" cy="164.0" r="5"/></g>
+<g class="hit"><title>level 8: 0.8 % in playtest-14 (real heights)</title><rect x="482" y="20" width="18" height="185" fill="transparent"/><circle class="d-div" cx="488" cy="158.9" r="5"/></g>
+<text class="tick" x="575" y="222" text-anchor="middle">level 9</text><text class="tick" x="575" y="238" text-anchor="middle">150 m cells</text>
+<g class="hit"><title>level 9: 0.7 % at the old heights</title><rect x="555" y="20" width="18" height="185" fill="transparent"/><circle class="d-flow" cx="567" cy="164.0" r="5"/></g>
+<g class="hit"><title>level 9: 0.7 % in playtest-14 (real heights)</title><rect x="577" y="20" width="18" height="185" fill="transparent"/><circle class="d-div" cx="583" cy="164.0" r="5"/></g>
+</svg>
+<div class="legend dots"><span style="--c:var(--s1)">old heights (3 to 7 km ranges)</span><span style="--c:var(--accent)">playtest-14 (real heights)</span></div>
+<p class="small">Share of land in closed hollows (places water cannot leave), median of 16 places on seed 1. Rung 2 asks for
+about real ground's share.</p>
+<h3>Slowest map tile while flying the map</h3>
+<svg class="chart" viewBox="0 0 640 170" role="img" aria-label="Slowest map tile">
+<line class="grid" x1="200" x2="200" y1="14" y2="132"/><text class="tick" x="200" y="150" text-anchor="middle">0 ms</text>
+<line class="grid" x1="280" x2="280" y1="14" y2="132"/><text class="tick" x="280" y="150" text-anchor="middle">50 ms</text>
+<line class="grid" x1="360" x2="360" y1="14" y2="132"/><text class="tick" x="360" y="150" text-anchor="middle">100 ms</text>
+<line class="grid" x1="440" x2="440" y1="14" y2="132"/><text class="tick" x="440" y="150" text-anchor="middle">150 ms</text>
+<line class="grid" x1="520" x2="520" y1="14" y2="132"/><text class="tick" x="520" y="150" text-anchor="middle">200 ms</text>
+<line class="grid" x1="600" x2="600" y1="14" y2="132"/><text class="tick" x="600" y="150" text-anchor="middle">250 ms</text>
+<rect class="band" x="200" y="14" width="173" height="118" opacity="0.6"/>
+<text class="note" x="366" y="26" text-anchor="end">within what you accepted (108 ms)</text>
+<text class="label" x="190" y="54" text-anchor="end">main (playtest-13)</text>
+<g class="hit"><title>main (playtest-13): 108 ms</title><rect x="361" y="38" width="24" height="24" fill="transparent"/><circle class="m-now" cx="373" cy="50" r="5"/></g><text class="val" x="383" y="54">108 ms</text>
+<text class="label" x="190" y="86" text-anchor="end">this branch, first build</text>
+<g class="hit"><title>this branch, first build: 208 ms</title><rect x="521" y="70" width="24" height="24" fill="transparent"/><circle class="d-div" cx="533" cy="82" r="5"/></g><text class="val" x="543" y="86">208 ms</text>
+<text class="label" x="190" y="118" text-anchor="end">this branch, playtest-14</text>
+<line x1="539" x2="552" y1="114" y2="114" stroke="var(--accent)" stroke-width="2"/>
+<g class="hit"><title>this branch, playtest-14: 216 ms</title><rect x="534" y="102" width="24" height="24" fill="transparent"/><circle class="d-div" cx="546" cy="114" r="5"/></g><text class="val" x="556" y="118">216 ms</text>
+</svg>
+<table>
+<tr><th>4K descent over hills</th><th>frames a second</th><th>frames over 50 ms</th><th>longest frame</th><th>worst tile</th></tr>
+<tr><td>main (playtest-13)</td><td>60</td><td>0</td><td>16.7 ms</td><td>0.21 px</td></tr>
+<tr><td>this branch, first build</td><td>57</td><td>2 to 3</td><td>53 ms</td><td>0.13 px</td></tr>
+<tr><td>playtest-14</td><td>59.6</td><td>0</td><td>40 ms</td><td>0.13 px</td></tr>
+</table>
+
+<h2>What we found</h2>
+<p>Valleys need water routed over the ground, and routing needs the ground around each cell: 16 rings of coarser cells
+at each carving level. So every tile builds a patch at least 74 cells wide at six levels, whatever its own size. That is why a
+tile costs 1.7 times main's (27 ms against 15). A cache of built patches helped the typical tile (141 to 93 ms) but not the slowest,
+because a fast flight keeps reaching ground nobody has built yet.</p>
+<p>The hollows: the carve's valleys drained partly because the floors underneath were steep. Real heights make those floors
+gentler, and the bumps the carve leaves close off more small hollows. The fix is grading that guarantees a way down whatever
+the slope; it needs more rings, so it pulls against the cost.</p>
+
+<h2>Open questions</h2>
+<div class="q" id="q1"><span class="qt"><button class="ref" data-copy="60175ed1#q1" title="Click to copy">60175ed1#q1</button><b>May the map's slowest tile go from 108 to about 220 ms for these ranges?</b></span>
+What you would feel: panning fast over ranges, the sharp ground arrives up to a fifth of a second after it comes into view
+instead of a tenth; the coarser ground is shown meanwhile, never a hole. Most tiles are much faster (95 % under 128 ms), jumps are sharp within
+1 s, regenerating takes 3.1 s. Getting back to 108 would mean a cheaper carve with visibly less valley detail.
+<br><br><b>Recommendation:</b> accept it for rung 3 if panning feels fine to you in playtest-14; cost is looked at again in
+rung 4, which carves finer.</div>
+<div class="q" id="q2"><span class="qt"><button class="ref" data-copy="60175ed1#q2" title="Click to copy">60175ed1#q2</button><b>Real heights, with slightly more closed hollows?</b></span>
+Playtest-14 has real heights: land averages 0.7 to 0.8 km, ranges stand 2 to 4.6 km, and the map colours them brown with grey
+crests. Their cost is closed hollows on 2 to 3 % of land at cells of 600 m to 5 km, against real ground's 1 to 2 %. The
+alternative is ranges 3 to 7 km high and grey-white everywhere, with 1 to 1.7 % hollows.
+<br><br><b>Recommendation:</b> keep real heights, and bring the hollows back to 1 to 2 % in rung 4 with grading that drains whatever the slope.</div>
+<div class="q" id="q3"><span class="qt"><button class="ref" data-copy="60175ed1#q3" title="Click to copy">60175ed1#q3</button><b>If the ranges read as ranges to you in playtest-14, may rung 3 close and merge?</b></span>
+Carried into rung 4: the slight lean of walls to the north–south and east–west axes, the hollows, the tile cost.
+<br><br><b>Recommendation:</b> yes, after the full verify passes.</div>
+
+<h2>Planned next steps</h2>
+<ol>
+<li id="n1">You play playtest-14: in orbit press M for the map; keys 1 to 6 jump to seed 1's ranges (1 the range at 400 km, 2 at 90 km,
+3 its front, 4 a second range, 5 an old range, 6 plains); F flies down from the middle of the view; N writes a note.
+Shows it worked: you see crests, valleys between them and fronts.</li>
+<li id="n2">On your OK: the full verify, then merge. Shows it worked: main plays playtest-14's ranges.</li>
+<li id="n3">Rung 4, steep up close: the carve runs on to 40 m cells with a limit on slope, so walls stand at real steepness; grading
+that always drains, so hollows are 1 to 2 %; routing that does not lean on the grid's axes. Shows it worked: flying low, a range
+looks as steep as from orbit.</li>
+</ol>
+
+<h2>Words used here</h2>
+<details><summary>Glossary</summary>
+<ul>
+<li><b>Level</b>: one step of detail. Level 3 cells are about 10 km across; each level halves the cell, so level 9 cells are 150 m.</li>
+<li><b>Carve</b>: at each level from 4 to 9, water is passed from cell to cell downhill, and cells that gather water from many others are cut down into a valley.</li>
+<li><b>Closed hollow</b>: a dip with no way out for water. Real land has some (1 to 2 %); many look like noise.</li>
+<li><b>Front</b>: where a range meets the lowland. Here it is where the range's relief, a smooth field over about 40 km, crosses a line.</li>
+<li><b>Pixel (the promise's)</b>: the height change one map pixel can show at the size a level is drawn; a finer level must average to within it.</li>
+<li><b>Tile</b>: a square of ground the map or the 3D view builds and draws; its cost is the time to build one.</li>
+</ul>
+</details>
+</main>
+<script>
+// Click an id chip to copy it (report id, or report#q1 for a question) for use in chat.
+function copyText(t) {
+  if (navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(t);
+  const a = document.createElement('textarea'); a.value = t; document.body.appendChild(a); a.select();
+  const ok = document.execCommand('copy'); a.remove();
+  return ok ? Promise.resolve() : Promise.reject();
+}
+document.querySelectorAll('.ref[data-copy]').forEach(el => el.addEventListener('click', () => {
+  copyText(el.dataset.copy).then(() => {
+    el.classList.add('copied'); setTimeout(() => el.classList.remove('copied'), 1200);
+  });
+}));
+</script>
+</body>
+</html>

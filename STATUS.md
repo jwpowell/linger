@@ -4,16 +4,14 @@ Updated 2026-12-20.
 
 ## Now
 
-Updated 2026-12-21, session 13. Rung 2 merged (9a6cfbf). M2.5 rung 3: "Ranges read as ranges: crest lines,
-valleys between them, and a front where a range meets lowland." Branch `claude/ranges` (worktree ranges).
-- Built decision 0035 (Fable): water routed and carved at levels 4 to 9 under a relief budget, the root lifted to
-  hold the relief below, rivers on beds. At 90 km young ranges now read as dissected ranges (valleys 3-5 km
-  apart); at 400 km a crest, ribs and a front. Hollows L4-9 0.6-1.5 % (line 1.3); river tests pass on beds.
-- Blocking: the promise test fails in the carve band (worst 1.4 to 6.75 px at levels 4-9, line 2): a block that
-  becomes valley floor loses more than the average share the parent holds. Two fixes tried, no gain.
-- Next: Fable round 2 (worktree ranges-design2): each level holds its children's carve mean. Uncommitted WIP in
-  sessions/ranges-wip-2026-12-21.patch. Also open: grid worst places at L5 (seam) and L11/12/18 (axis).
-- Open, carried: axis bias 1.14 to 1.20 at levels 0 to 2; verify budget suite and dusk shimmer as before.
+Updated 2026-12-21, session 13. M2.5 rung 3: "Ranges read as ranges: crest lines, valleys between them, and a front
+where a range meets lowland." Branch `claude/ranges`, playtest-14, report 60175ed1 (three questions for Jeremy).
+- Built decision 0035: water routed and carved at levels 4 to 9 under a relief budget; promise holds (worst 1.7 px);
+  real heights (thalwegs x0.4: land mean 0.7-0.8 km). Map keys 1-6 jump to seed 1's ranges.
+- Trades for Jeremy: map slowest tile 216 ms vs accepted 108 (60175ed1#q1); hollows 2-3 % at L4-7 vs real 1-2 % (#q2).
+- 4K descent: 59.6 fps, no frame over 50 ms (longest 40 ms), worst tile 0.13 px.
+- Next: Jeremy plays playtest-14; on his OK the full verify and merge; then rung 4 (carve finer with a slope limit,
+  grading that always drains, routing without the axis lean: relief walls 1.13-1.26 vs real <= 1.07).
 
 ## Before the replan (history)
 
