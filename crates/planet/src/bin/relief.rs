@@ -15,10 +15,11 @@
 //!                         of a 2560 x 1440 map window (M2.5 rung 3: reference beside our ranges)
 //! relief places [seed]   the land places the probes use, by kind, as lat lon for the map
 //! relief chan [seed]      Hack's exponent of the carried drainage network (decision 0025)
-//! relief erode [seed [lat,lon]]  decision 0034 step 1: the level-3 erosion solve, its stage times,
-//!                         convergence, valley headings and heights; writes ERODE_OUT (default
-//!                         captures/erode/sSEED) _face.ppm (the face with most land) and _400km.ppm,
-//!                         _90km.ppm sheets around lat,lon (default the highest land), subdivided
+//! relief erode [seed [lat,lon]]  the erosion solve alone at ERODE_LEVEL (default the root; 6 is 1.2 km
+//!                         cells): stage times, convergence, valley headings, heights and slopes; writes
+//!                         ERODE_OUT (default captures/erode/sSEED_lLEVEL) _face.ppm (the face with most
+//!                         land) and _1600km.ppm, _400km.ppm, _90km.ppm sheets around lat,lon (default the
+//!                         highest land), shaded as the map
 use linger_planet::cube;
 use linger_planet::relief::{self, Stats};
 use linger_planet::{Global, cascade, river};
@@ -848,7 +849,7 @@ fn write_ppm(path: &str, w: usize, h: usize, px: &[[u8; 3]]) {
     std::fs::write(path, out).unwrap();
 }
 
-/// Decision 0034 step 1: the level-3 solve alone, with its numbers and pictures.
+/// The erosion solve alone, at ERODE_LEVEL (default the root), with its numbers and pictures.
 fn erode_cmd(args: &[String]) {
     use linger_planet::erode;
     let seed: u64 = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(7);
@@ -856,7 +857,8 @@ fn erode_cmd(args: &[String]) {
         let v: Vec<f64> = s.split(',').map(|x| x.parse().unwrap()).collect();
         (v[0], v[1])
     });
-    let out = std::env::var("ERODE_OUT").unwrap_or_else(|_| format!("captures/erode/s{seed}"));
+    let level: u8 = std::env::var("ERODE_LEVEL").ok().and_then(|s| s.parse().ok()).unwrap_or(erode::LEVEL);
+    let out = std::env::var("ERODE_OUT").unwrap_or_else(|_| format!("captures/erode/s{seed}_l{level}"));
     if let Some(d) = std::path::Path::new(&out).parent() {
         std::fs::create_dir_all(d).unwrap();
     }
@@ -864,8 +866,11 @@ fn erode_cmd(args: &[String]) {
     let t = std::time::Instant::now();
     let g = Global::generate(seed);
     let t_global = t.elapsed().as_secs_f64() * 1e3;
-    let e = erode::solve(&g, threads);
-    println!("seed {seed}: global pass {t_global:.0} ms, erosion {:.0} ms on {threads} threads", e.log.total_ms);
+    let e = erode::solve_to(&g, level, threads);
+    println!(
+        "seed {seed} level {level}: global pass {t_global:.0} ms, erosion {:.0} ms on {threads} threads",
+        e.log.total_ms
+    );
     for l in &e.log.levels {
         println!(
             "  level {}: {} land, flood raised {:.3}; ms inputs {:.0} subdivide {:.0} flood {:.0} steps {:.0} ({} steps)",
@@ -880,6 +885,10 @@ fn erode_cmd(args: &[String]) {
         );
         let s: Vec<String> = l.steps.iter().map(|(c, m)| format!("{c:.3}/{m:.4}")).collect();
         println!("    receivers changed / height change per step: {}", s.join(" "));
+        if l.level >= 4 {
+            let [a, b, c, d] = l.phase;
+            println!("    ms routing {a:.0} ordering {b:.0} discharge {c:.0} sweep {d:.0}");
+        }
     }
     let (carved, lowered, stuck, ms) = e.log.handoff;
     let land_n = e.land.iter().filter(|&&l| l).count();
@@ -887,43 +896,58 @@ fn erode_cmd(args: &[String]) {
         "  hand-off to four neighbours {ms:.0} ms: {:.3} of land lowered, {lowered:.1} m on average; {stuck} cells flooded again",
         carved as f64 / land_n as f64
     );
-    let lv = erode::lattice(g.radius_m, threads);
-    let (ne, nf) = (lv.ne, lv.ne * lv.ne);
-    let pits = (0..lv.n)
-        .filter(|&c| e.land[c] && e.h[c] <= if e.land[e.recv[c] as usize] { e.h[e.recv[c] as usize] } else { 0.0 })
-        .count();
-    let mut hs: Vec<f64> = (0..lv.n).filter(|&c| e.land[c]).map(|c| e.h[c]).collect();
+    let lat = e.lat;
+    let (ne, nf) = (lat.ne, lat.nf);
+    let pits = (0..lat.n).filter(|&c| e.land[c] && e.h[c] as f64 <= e.level_of(e.recv(c))).count();
+    // Heights and slopes over a sample of land.
+    let sample = || (0..lat.n).step_by(1 << (2 * level.saturating_sub(3))).filter(|&c| e.land[c]);
+    let hs: Vec<f64> = sample().map(|c| e.h[c] as f64).collect();
     let mean = hs.iter().sum::<f64>() / hs.len() as f64;
+    let top = (0..lat.n).filter(|&c| e.land[c]).map(|c| e.h[c]).fold(0.0, f32::max);
     println!(
-        "  land {:.3} of the planet; height p50 {:.0} p90 {:.0} p99 {:.0} max {:.0} mean {mean:.0} m; land cells not above their receiver {pits}",
-        land_n as f64 / lv.n as f64,
+        "  land {:.3} of the planet; height p50 {:.0} p90 {:.0} p99 {:.0} max {top:.0} mean {mean:.0} m; land cells not above their receiver {pits}",
+        land_n as f64 / lat.n as f64,
         quant(&hs, 0.5),
         quant(&hs, 0.9),
         quant(&hs, 0.99),
-        quant(&hs, 1.0)
     );
-    hs.clear();
+    let bs: Vec<f64> = sample().map(|c| e.base[c] as f64).collect();
+    println!(
+        "  base on land p10 {:.0} p50 {:.0} p75 {:.0} p90 {:.0} p99 {:.0} max {:.0}; heights p10 {:.0} p25 {:.0} p75 {:.0}",
+        quant(&bs, 0.1),
+        quant(&bs, 0.5),
+        quant(&bs, 0.75),
+        quant(&bs, 0.9),
+        quant(&bs, 0.99),
+        quant(&bs, 1.0),
+        quant(&hs, 0.1),
+        quant(&hs, 0.25),
+        quant(&hs, 0.75)
+    );
+    let sl: Vec<f64> =
+        sample().map(|c| (e.h[c] as f64 - e.level_of(e.recv(c))) / lat.len(c, e.dir[c] as usize)).collect();
+    println!(
+        "  slope to the receiver p50 {:.3} p90 {:.3} p99 {:.3} max {:.3}",
+        quant(&sl, 0.5),
+        quant(&sl, 0.9),
+        quant(&sl, 0.99),
+        quant(&sl, 1.0)
+    );
     // Valley headings over a 24-cell baseline for cells with 16+ cells of their own rain upstream.
-    let cells_up = |c: usize| e.q[c] / (e.rain[c] as f64 * 1e-3 * lv.area[c % nf] as f64);
-    let (mut ax, mut dg, mut tot, mut valley, mut junc) = (0usize, 0usize, 0usize, 0usize, 0usize);
-    let mut big_in = vec![0u8; lv.n];
-    for c in 0..lv.n {
+    let cells_up = |c: usize| e.q[c] as f64 / (e.rain[c] as f64 * 1e-3 * lat.area(c)).max(1e-9);
+    let (mut ax, mut dg, mut tot, mut valley) = (0usize, 0usize, 0usize, 0usize);
+    for c in 0..lat.n {
         if !e.land[c] || cells_up(c) < 16.0 {
             continue;
         }
         valley += 1;
-        let r = e.recv[c] as usize;
-        if e.land[r] {
-            big_in[r] += 1;
-            junc += (big_in[r] == 2) as usize;
-        }
         let mut k = c;
         for _ in 0..24 {
             if e.land[k] {
-                k = e.recv[k] as usize;
+                k = e.recv(k);
             }
         }
-        let (a, b) = (cube::cell_at(erode::LEVEL, c), cube::cell_at(erode::LEVEL, k));
+        let (a, b) = (cube::cell_at(level, c), cube::cell_at(level, k));
         if a.face != b.face || k == c {
             continue;
         }
@@ -933,59 +957,67 @@ fn erode_cmd(args: &[String]) {
         dg += (33.75..=56.25).contains(&ang) as usize;
     }
     println!(
-        "  valley cells (16+ upstream) {:.3} of land, junctions {junc}; headings near an axis {:.3}, near a diagonal {:.3} (0.25 each unbiased)",
+        "  valley cells (16+ upstream) {:.3} of land; headings near an axis {:.3}, near a diagonal {:.3} (0.25 each unbiased)",
         valley as f64 / land_n as f64,
         ax as f64 / tot.max(1) as f64,
         dg as f64 / tot.max(1) as f64
     );
-    // Pictures: shade with vertical exaggeration, sea blue, valleys of 64+ cells drawn in blue.
-    let face = (0..6).max_by_key(|&f| (0..nf).filter(|&k| e.land[f * nf + k]).count()).unwrap();
-    let dxm = lv.len8[(ne / 2) * ne + ne / 2][0] as f64;
-    let fh: Vec<f64> = (0..nf).map(|k| e.h[face * nf + k]).collect();
-    let mut px = shade_rgb(&fh, ne, dxm / 14.0, 1);
-    for (k, p) in px.iter_mut().enumerate() {
+    // The face with most land, 1024 px: block means, the largest rivers in blue.
+    let face = (0..6).max_by_key(|&f| (0..nf).step_by(17).filter(|&k| e.land[f * nf + k]).count()).unwrap();
+    let blk = ne / 1024;
+    let side = ne / blk;
+    let mut fh = vec![0.0; side * side];
+    let mut big = vec![false; side * side];
+    for k in 0..nf {
+        let (i, j) = (k % ne, k / ne);
+        let o = (j / blk) * side + i / blk;
         let c = face * nf + k;
-        if e.land[c] && cells_up(c) >= 64.0 {
-            *p = [60, 110, 200];
-        }
+        fh[o] += e.h[c] as f64 / (blk * blk) as f64;
+        big[o] |= e.land[c] && e.q[c] > 3e9;
     }
-    write_ppm(&format!("{out}_face.ppm"), ne, ne, &px);
-    // Sheets around the chosen place (or the highest land), subdivided as the map would draw them.
+    let dxm = lat.len(face * nf + (ne / 2) * ne + ne / 2, 0);
+    let mut px = map_shade(&fh, side, dxm * blk as f64);
+    for (p, _) in px.iter_mut().zip(&big).filter(|(_, b)| **b) {
+        *p = [60, 110, 200];
+    }
+    write_ppm(&format!("{out}_face.ppm"), side, side, &px);
+    // Sheets around the chosen place (or the highest land), shaded as the map shades relief.
     let centre = match at {
         Some((la, lo)) => {
             let (la, lo) = (la.to_radians(), lo.to_radians());
-            cube::cell_of([la.cos() * lo.cos(), la.sin(), -la.cos() * lo.sin()], erode::LEVEL)
+            cube::cell_of([la.cos() * lo.cos(), la.sin(), -la.cos() * lo.sin()], level)
         }
         None => {
-            let k = (0..lv.n).filter(|&c| e.land[c]).max_by(|&a, &b| e.h[a].total_cmp(&e.h[b])).unwrap();
-            cube::cell_at(erode::LEVEL, k)
+            let k = (0..lat.n).filter(|&c| e.land[c]).max_by(|&a, &b| e.h[a].total_cmp(&e.h[b])).unwrap();
+            cube::cell_at(level, k)
         }
     };
     let (la, lo) = lat_lon(centre.dir());
-    println!("  sheets at {la:.2},{lo:.2}");
-    for (name, cells, subs, zex) in [("400km", 41usize, 4usize, 14.0f64), ("90km", 9, 6, 6.7)] {
+    let dxc = lat.len(cube::index(centre), 0);
+    println!("  sheets at {la:.2},{lo:.2} ({dxc:.0} m cells)");
+    for (name, span) in [("1600km", 1.6e6), ("400km", 4e5), ("90km", 9e4)] {
+        let cells = ((span / dxc).round() as usize).max(4);
         let pad = 4usize;
         let cs = cells + 2 * pad;
         let mut cur: Vec<f64> = (0..cs * cs)
             .map(|k| {
                 let (i, j) = ((k % cs) as i64 - (cs / 2) as i64, (k / cs) as i64 - (cs / 2) as i64);
-                let c = cube::wrap(centre.face, erode::LEVEL, centre.i as i64 + i, centre.j as i64 + j);
-                e.h[cube::index(c)]
+                e.h[lat.at(centre.face as usize, centre.i as i64 + i, centre.j as i64 + j)] as f64
             })
             .collect();
-        let (mut s, mut dx) = (cs, dxm);
-        for _ in 0..subs {
+        let (mut s, mut dx, mut m) = (cs, dxc, pad);
+        while s - 2 * m < 500 {
             cur = subdivide(&cur, s);
             s *= 2;
             dx *= 0.5;
+            m *= 2;
         }
-        let m = pad << subs;
         let inner = s - 2 * m;
         let crop: Vec<f64> = (0..inner * inner).map(|k| cur[(m + k / inner) * s + m + k % inner]).collect();
-        write_ppm(&format!("{out}_{name}.ppm"), inner, inner, &shade_rgb(&crop, inner, dx / zex, 1));
+        write_ppm(&format!("{out}_{name}.ppm"), inner, inner, &map_shade(&crop, inner, dx));
         let lo = crop.iter().copied().fold(f64::MAX, f64::min);
         let hi = crop.iter().copied().fold(f64::MIN, f64::max);
-        println!("  {name} sheet: {inner} px, heights {lo:.0} to {hi:.0} m");
+        println!("  {name} sheet: {cells} cells, {inner} px, heights {lo:.0} to {hi:.0} m");
     }
 }
 
@@ -1037,8 +1069,15 @@ fn shade_cmd(args: &[String]) {
     };
     let o = -span * 0.5 + m * 0.5;
     let e: Vec<f64> = (0..px * px).map(|k| at(o + (k % px) as f64 * m, o + (k / px) as f64 * m)).collect();
-    // The map's light and exaggeration (shaders/map.comp, map/view.rs) when SPAN_M is the centre
-    // 1440 px square of a 2560 x 1440 map window.
+    let out = map_shade(&e, px, m);
+    write_ppm(&args[5], px, px, &out);
+}
+
+/// A square of heights (north row first, `m` metres a pixel) shaded as the map shades the relief
+/// layer: its tint, light and exaggeration (shaders/map.comp, map/view.rs) when the square is the
+/// centre 1440 px of a 2560 x 1440 map window.
+fn map_shade(e: &[f64], px: usize, m: f64) -> Vec<[u8; 3]> {
+    let span = m * px as f64;
     let ex = (span / 1440.0 / 2.0).sqrt().clamp(1.0, 30.0);
     let s2 = std::f64::consts::FRAC_1_SQRT_2;
     let light = [-0.5, 0.5, s2]; // from the top left: west and north, 45 degrees up
@@ -1065,5 +1104,5 @@ fn shade_cmd(args: &[String]) {
             out[j * px + i] = map_tint(z).map(|c| srgb(c * f));
         }
     }
-    write_ppm(&args[5], px, px, &out);
+    out
 }

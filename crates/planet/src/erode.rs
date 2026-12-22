@@ -1,18 +1,23 @@
-//! One erosion solve at level 3 (about 9.8 km cells) defines the coarse ground (decision 0034,
-//! M2.5 rung 2): tectonics lifts the base, rivers cut it down, and the steady state of the two is
+//! One erosion solve over the whole planet defines the ground the cascade starts from (decision
+//! 0034; since 2026-12-22 the planet may bake, so the solve runs as fine as a bake of a minute or
+//! two allows): tectonics lifts the base, rivers cut it down, and the steady state of the two is
 //! the planet's valley network, solved once over the whole cube so it agrees with itself
 //! everywhere.
 //!
 //! Stream power dh/dt = U - K Q^m S with n = 1, by the implicit O(n) scheme of Braun and Willett
-//! (2013), coarse to fine over levels 0 to 3. Water routes over eight neighbours, the receiver
-//! drawn among the lower ones with odds in proportion to slope (four neighbours or steepest
-//! descent draw the lattice). One priority flood per level, then every cell is held at least
-//! EPS above its receiver, so the surface stays drained. At the end the tree is handed to four
-//! neighbours, the links the cascade carries across cell edges (decision 0025).
+//! (2013), coarse to fine from level 0 to the level asked for. Water routes over eight neighbours,
+//! the receiver drawn among the lower ones with odds in proportion to slope (four neighbours or
+//! steepest descent draw the lattice). One priority flood per level, then every cell is held at
+//! least EPS above its receiver, so the surface stays drained. At the end the tree is handed to
+//! four neighbours, the links the cascade carries across cell edges (decision 0025).
 //!
-//! Pure function of the seed (I1). Threads run only per-cell maps whose result does not depend on
-//! how cells are split among them; the flood, stack, discharge and sweeps run on one thread in a
-//! fixed order (P4).
+//! The tables are lean so that 1.2 km cells (level 6, 400 million of them) fit in about 10 GB:
+//! neighbours, lengths and areas are computed from the cell index, heights and discharge are f32,
+//! and the tree is one byte a cell (which neighbour it drains to).
+//!
+//! A pure function of the seed. Threads never decide a value: per-cell maps are split among them,
+//! and the tree passes run layer by layer (no cell of a layer drains to another of it), so each
+//! cell's value is the same however the layer is split.
 
 use std::time::Instant;
 
@@ -20,8 +25,10 @@ use crate::cube;
 use crate::det;
 use crate::global::{self, Global};
 
-/// The level the solve ends at: the root of the cascade (decision 0034).
+/// The level the solve ends at by default: the root of the cascade (decision 0034).
 pub const LEVEL: u8 = 3;
+/// The finest level `solve_to` takes (cell indices are u32: level 7 has 1.6 billion cells).
+pub const MAX_LEVEL: u8 = 7;
 /// Area exponent m (n = 1): concavity m/n, 0.4 to 0.6 in real channels.
 const M: f64 = 0.45;
 /// Least height of a land cell above its receiver (m).
@@ -30,46 +37,66 @@ pub const EPS: f64 = 0.01;
 const BMIN: f64 = 30.0;
 /// Least rain (mm/yr) in the discharge: without it dry ranges stood 12 to 17 km high.
 const RAIN_MIN: f64 = 300.0;
-/// Fixed steps at levels 0 to 3.
-const STEPS: [usize; 4] = [20, 16, 10, 6];
-/// A headwater cell at the face centre under 1 m/yr of rain relaxes by this many response times
-/// a step, so trunks reach steady state every step.
+/// Fixed steps by level.
+const STEPS: [usize; MAX_LEVEL as usize + 1] = [20, 16, 10, 6, 6, 6, 6, 6];
+/// A headwater cell of 9.8 km under 1 m/yr of rain relaxes by this many response times a step,
+/// so trunks reach steady state every step. With the cell size it fixes the erodibility, which is
+/// the same at every level: a finer solve refines the same land instead of raising it.
 const F1: f64 = 3.0;
-/// The rise a step gives a cell, as a share of its base: with F1, the one constant that sets
-/// heights (land mean about 800 m on seeds 1, 7 and 77).
-const GAIN: f64 = 0.55;
-/// Below sea level and connected to at least this many level-3 cells is ocean (the level-0 rule).
-const OCEAN_CELLS: usize = global::MIN_OCEAN_CELLS << (2 * LEVEL);
+/// The rise a step gives a cell, as a share of its base, and of its base above FRONT: with F1,
+/// what sets heights. Lowland rises slowly and a range fast, with a break of slope between them
+/// where the base passes FRONT: the range's front. (One share for all land, 0.55, stood half of
+/// all land above 970 m at 1.2 km cells; Earth's median is about 450 m.)
+const GAIN: f64 = 0.25;
+const GAIN_RANGE: f64 = 0.5;
+/// The base (m) a range begins at: about the upper quarter of land.
+const FRONT: f64 = 700.0;
+/// Below sea level and connected to at least this many level-0 cells' worth of sea is ocean.
+const OCEAN_CELLS: usize = global::MIN_OCEAN_CELLS;
+/// Width of a bucket of the flood's queue (m).
+const FLOOD_STEP: f32 = 0.25;
 const T_FLOOD: u64 = 701;
 const T_ROUTE: u64 = 702;
 
 /// Eight neighbours: the four edges (+u, -u, +v, -v, as `cube::neighbours4`), then the corners.
 pub const D8: [(i64, i64); 8] = [(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (-1, 1), (1, -1), (-1, -1)];
-const NONE: u32 = u32::MAX;
+/// No receiver (sea).
+pub const NONE: u8 = u8::MAX;
+/// A layer of the tree smaller than this is swept on one thread.
+const PAR_LAYER: usize = 1 << 16;
 
-/// The solved level-3 ground.
+/// The solved ground at one level.
 pub struct Eroded {
-    /// Cells per face edge.
-    pub ne: usize,
+    pub lat: Lattice,
     /// Land (not ocean); small bodies below sea level are land that drains.
     pub land: Vec<bool>,
     /// Height (m): solved on land, always above 0 and above the receiver; the base at sea.
-    pub h: Vec<f64>,
-    /// Receiver over the four edge neighbours (index), NONE at sea.
-    pub recv: Vec<u32>,
-    /// Which edge neighbour the receiver is (0 to 3, as `cube::neighbours4`).
+    pub h: Vec<f32>,
+    /// Which edge neighbour a land cell drains to (0 to 3, as `cube::neighbours4`), NONE at sea.
     pub dir: Vec<u8>,
     /// Discharge (m³/yr): the real rain times area, summed downstream; 0 at sea. (The solve cuts
     /// with rain floored at RAIN_MIN, so deserts still erode; what flows is the real rain, or a
     /// desert's channels would carry several times their water: the stripe of the dry belt in
     /// playtest-13.)
-    pub q: Vec<f64>,
+    pub q: Vec<f32>,
     /// The base the solve lifted (m).
     pub base: Vec<f32>,
-    /// Rain (mm/yr), floored at RAIN_MIN on land.
+    /// Rain (mm/yr) as it falls.
     pub rain: Vec<f32>,
     /// What the solve did, for the tools.
     pub log: Log,
+}
+
+impl Eroded {
+    /// The cell a land cell drains to.
+    pub fn recv(&self, c: usize) -> usize {
+        self.lat.nbr(c, self.dir[c] as usize)
+    }
+
+    /// The height water leaves cell `c` at: its own on land, sea level at sea.
+    pub fn level_of(&self, c: usize) -> f64 {
+        if self.land[c] { self.h[c] as f64 } else { 0.0 }
+    }
 }
 
 #[derive(Default, Debug, Clone)]
@@ -90,33 +117,128 @@ pub struct LevelLog {
     pub steps: Vec<(f64, f64)>,
     /// Inputs, subdivision, flood, steps (ms).
     pub ms: [f64; 4],
+    /// Within the steps: routing, ordering, discharge, sweep (ms).
+    pub phase: [f64; 4],
 }
 
-/// One level of the solve: lattice, geometry and inputs.
-pub struct Level {
+/// The lattice of one level: neighbours, lengths and areas from the cell index alone.
+#[derive(Clone, Copy, Debug)]
+pub struct Lattice {
     pub level: u8,
+    /// Cells per face edge (a power of two), per face, and in all.
     pub ne: usize,
+    pub nf: usize,
     pub n: usize,
-    pub nbr: Vec<[u32; 8]>,
-    /// Centre distance to each of the eight neighbours (m), the same on every face.
-    pub len8: Vec<[f32; 8]>,
-    /// Cell area (m²), the same on every face.
-    pub area: Vec<f32>,
+    sh: u32,
+    d: f64,
+    radius: f64,
+}
+
+impl Lattice {
+    pub fn new(level: u8, radius: f64) -> Lattice {
+        let ne = cube::cells_per_edge(level) as usize;
+        assert!(ne.is_power_of_two() && 6 * ne * ne <= u32::MAX as usize);
+        Lattice { level, ne, nf: ne * ne, n: 6 * ne * ne, sh: ne.trailing_zeros(), d: 2.0 / ne as f64, radius }
+    }
+
+    /// Face, column and row of a cell.
+    #[inline]
+    pub fn split(&self, c: usize) -> (usize, usize, usize) {
+        let r = c & (self.nf - 1);
+        (c >> (2 * self.sh), r & (self.ne - 1), r >> self.sh)
+    }
+
+    /// The cell at lattice point (i, j) of `face`, which may lie past the face's edges.
+    #[inline]
+    pub fn at(&self, face: usize, i: i64, j: i64) -> usize {
+        let ne = self.ne as i64;
+        if i >= 0 && i < ne && j >= 0 && j < ne {
+            (face << (2 * self.sh)) + ((j as usize) << self.sh) + i as usize
+        } else {
+            cube::index(cube::wrap(face as u8, self.level, i, j))
+        }
+    }
+
+    /// Neighbour `d` (as D8) of cell `c`.
+    #[inline]
+    pub fn nbr(&self, c: usize, d: usize) -> usize {
+        let (f, i, j) = self.split(c);
+        self.at(f, i as i64 + D8[d].0, j as i64 + D8[d].1)
+    }
+
+    /// All eight neighbours. At a cube corner a diagonal repeats an edge neighbour.
+    #[inline]
+    pub fn nbr8(&self, c: usize) -> [usize; 8] {
+        let (f, i, j) = self.split(c);
+        if i > 0 && i + 1 < self.ne && j > 0 && j + 1 < self.ne {
+            let ne = self.ne;
+            [c + 1, c - 1, c + ne, c - ne, c + ne + 1, c + ne - 1, c - ne + 1, c - ne - 1]
+        } else {
+            D8.map(|(di, dj)| self.at(f, i as i64 + di, j as i64 + dj))
+        }
+    }
+
+    /// Centre distance from cell `c` to its neighbour `d` (m): the gnomonic metric at the midpoint
+    /// of the step (cells shrink to 0.47 of their length at cube corners).
+    #[inline]
+    pub fn len(&self, c: usize, d: usize) -> f64 {
+        let (_, i, j) = self.split(c);
+        let (di, dj) = (D8[d].0 as f64, D8[d].1 as f64);
+        let u = -1.0 + (i as f64 + 0.5 + 0.5 * di) * self.d;
+        let v = -1.0 + (j as f64 + 0.5 + 0.5 * dj) * self.d;
+        let s = 1.0 + u * u + v * v;
+        self.radius * self.d * (di * di * (1.0 + v * v) + dj * dj * (1.0 + u * u) - 2.0 * di * dj * u * v).sqrt() / s
+    }
+
+    /// Cell area (m²).
+    #[inline]
+    pub fn area(&self, c: usize) -> f64 {
+        let (_, i, j) = self.split(c);
+        let (u, v) = (-1.0 + (i as f64 + 0.5) * self.d, -1.0 + (j as f64 + 0.5) * self.d);
+        let s = 1.0 + u * u + v * v;
+        self.radius * self.radius * self.d * self.d / (s * s.sqrt())
+    }
+
+    /// The four children of a cell, as indices of the next level's lattice.
+    #[inline]
+    pub fn children(&self, c: usize) -> [usize; 4] {
+        let (f, i, j) = self.split(c);
+        let sh = self.sh + 1;
+        [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(a, b)| (f << (2 * sh)) + ((2 * j + b) << sh) + 2 * i + a)
+    }
+}
+
+/// One level of the solve: its lattice and inputs.
+pub struct Level {
+    pub lat: Lattice,
     pub land: Vec<bool>,
     pub base: Vec<f32>,
+    /// Rain (mm/yr): as it falls at the finest level; above it the mean over a cell's land of the
+    /// rain the solve cuts with.
     pub rain: Vec<f32>,
-    /// Rain before the floor (mm/yr), at the finest level only.
-    pub wet: Vec<f32>,
+}
+
+impl Level {
+    /// The rain the solve cuts with (mm/yr).
+    #[inline]
+    fn cut_rain(&self, c: usize) -> f64 {
+        (self.rain[c] as f64).max(RAIN_MIN)
+    }
 }
 
 /// `out[k] = f(k)` on `threads` threads. Each value depends only on k, so the split cannot
-/// change the result (P4).
+/// change the result.
 pub fn par_fill<T: Send, F: Fn(usize) -> T + Sync>(out: &mut [T], threads: usize, f: F) {
+    par_update(out, threads, |k, v| *v = f(k));
+}
+
+/// `f(k, &mut out[k])` on `threads` threads, as `par_fill`.
+pub fn par_update<T: Send, F: Fn(usize, &mut T) + Sync>(out: &mut [T], threads: usize, f: F) {
     let n = out.len();
     let ch = n.div_ceil(threads.max(1)).max(1);
-    if threads <= 1 {
+    if threads <= 1 || n < 4096 {
         for (k, v) in out.iter_mut().enumerate() {
-            *v = f(k);
+            f(k, v);
         }
         return;
     }
@@ -125,9 +247,57 @@ pub fn par_fill<T: Send, F: Fn(usize) -> T + Sync>(out: &mut [T], threads: usize
             let f = &f;
             s.spawn(move || {
                 for (o, v) in chunk.iter_mut().enumerate() {
-                    *v = f(ci * ch + o);
+                    f(ci * ch + o, v);
                 }
             });
+        }
+    });
+}
+
+/// What a step lifts a land cell of base `b` by (m).
+#[inline]
+fn lift(b: f64) -> f64 {
+    GAIN * b.max(BMIN) + GAIN_RANGE * (b - FRONT).max(0.0)
+}
+
+/// A slice written from several threads at once, each element by one thread at most.
+struct Scattered<T>(*mut T, usize);
+
+// SAFETY: callers write each element from one thread only and read no element another thread
+// writes (see `sweep` and `discharge`: a layer's cells never drain to each other).
+unsafe impl<T: Send> Sync for Scattered<T> {}
+
+impl<T: Copy> Scattered<T> {
+    fn new(v: &mut [T]) -> Self {
+        Scattered(v.as_mut_ptr(), v.len())
+    }
+
+    /// SAFETY: no other thread writes element `k` during the call.
+    #[inline]
+    unsafe fn get(&self, k: usize) -> T {
+        assert!(k < self.1);
+        unsafe { *self.0.add(k) }
+    }
+
+    /// SAFETY: no other thread reads or writes element `k` during the call.
+    #[inline]
+    unsafe fn set(&self, k: usize, v: T) {
+        assert!(k < self.1);
+        unsafe { *self.0.add(k) = v }
+    }
+}
+
+/// `f(x)` for every x of `items`, on `threads` threads when there are enough of them.
+fn par_each<T: Sync, F: Fn(&T) + Sync>(items: &[T], threads: usize, f: F) {
+    if threads <= 1 || items.len() < PAR_LAYER {
+        items.iter().for_each(f);
+        return;
+    }
+    let ch = items.len().div_ceil(threads);
+    std::thread::scope(|s| {
+        for chunk in items.chunks(ch) {
+            let f = &f;
+            s.spawn(move || chunk.iter().for_each(f));
         }
     });
 }
@@ -158,172 +328,193 @@ pub fn smooth0(face: u8, x: f64, y: f64, f: &[f64]) -> f64 {
     v
 }
 
-impl Level {
-    /// Lattice and geometry of `level`, inputs empty.
-    fn lattice(level: u8, radius: f64, threads: usize) -> Level {
-        let ne = cube::cells_per_edge(level) as usize;
-        let n = 6 * ne * ne;
-        let mut nbr = vec![[0u32; 8]; n];
-        par_fill(&mut nbr, threads, |k| {
-            let c = cube::cell_at(level, k);
-            D8.map(|(di, dj)| cube::index(cube::wrap(c.face, level, c.i as i64 + di, c.j as i64 + dj)) as u32)
-        });
-        let d = 2.0 / ne as f64;
-        let mut len8 = vec![[0f32; 8]; ne * ne];
-        par_fill(&mut len8, threads, |k| {
-            let (i, j) = ((k % ne) as f64, (k / ne) as f64);
-            let at = |a: f64, b: f64| cube::dir_of(0, -1.0 + (a + 0.5) * d, -1.0 + (b + 0.5) * d);
-            let p = at(i, j);
-            D8.map(|(di, dj)| {
-                let e = det::sub(p, at(i + di as f64, j + dj as f64));
-                (det::dot(e, e).sqrt() * radius) as f32
-            })
-        });
-        let mut area = vec![0f32; ne * ne];
-        par_fill(&mut area, threads, |k| {
-            let (u, v) = (-1.0 + ((k % ne) as f64 + 0.5) * d, -1.0 + ((k / ne) as f64 + 0.5) * d);
-            let s = 1.0 + u * u + v * v;
-            (radius * radius * d * d / (s * s.sqrt())) as f32
-        });
-        Level { level, ne, n, nbr, len8, area, land: Vec::new(), base: Vec::new(), rain: Vec::new(), wet: Vec::new() }
-    }
-
-    /// The edge (four-neighbour) table, as `cube::neighbours4`.
-    pub fn nbr4(&self) -> Vec<[u32; 4]> {
-        self.nbr.iter().map(|a| [a[0], a[1], a[2], a[3]]).collect()
-    }
+/// A level-0 field at the centre of cell `k` of `level` (`smooth0`).
+pub fn smooth_at(level: u8, k: usize, f: &[f64]) -> f64 {
+    let c = cube::cell_at(level, k);
+    let s = (1u64 << level) as f64;
+    smooth0(c.face, (c.i as f64 + 0.5) / s, (c.j as f64 + 0.5) / s, f)
 }
 
-/// Level-3 inputs: base from the smooth level-0 crust and uplift plus the relief noise at the
-/// cell's own direction (no level-0 routing in it, which drew straight ridges 1,000 km long),
-/// rain by the same spline, ocean by the level-0 rule.
-fn inputs(g: &Global, lv: &mut Level, threads: usize) {
-    let noise = global::relief_noise(g.seed);
-    let s = (1u64 << lv.level) as f64;
-    let mut base = vec![0f64; lv.n];
-    let mut rain = vec![0f32; lv.n];
-    let level = lv.level;
-    par_fill(&mut base, threads, |k| {
-        let c = cube::cell_at(level, k);
-        let (x, y) = ((c.i as f64 + 0.5) / s, (c.j as f64 + 0.5) / s);
-        smooth0(c.face, x, y, &g.base_smooth) + global::RELIEF_NOISE_M * noise.at(c.dir())
-    });
-    par_fill(&mut rain, threads, |k| {
-        let c = cube::cell_at(level, k);
-        let (x, y) = ((c.i as f64 + 0.5) / s, (c.j as f64 + 0.5) / s);
-        smooth0(c.face, x, y, &g.precipitation) as f32
-    });
-    let ocean = global::ocean_bodies(&base, &lv.nbr4(), OCEAN_CELLS);
-    lv.land = ocean.iter().map(|&o| !o).collect();
-    lv.wet = rain.clone();
-    for k in 0..lv.n {
-        if lv.land[k] {
-            rain[k] = rain[k].max(RAIN_MIN as f32);
+/// Land: everything but the ocean, which is the cells below sea level in a connected body of at
+/// least `min_cells` cells (the level-0 rule; smaller bodies are land that drains).
+fn land_mask(lat: &Lattice, base: &[f32], min_cells: usize) -> Vec<bool> {
+    const SEEN: u8 = 1;
+    const OCEAN: u8 = 2;
+    const SMALL: u8 = 3;
+    let mut state = vec![0u8; lat.n];
+    let mut queue = std::collections::VecDeque::new();
+    let mut body: Vec<u32> = Vec::new();
+    let mut any = false;
+    for s in 0..lat.n {
+        if state[s] != 0 || base[s] >= 0.0 {
+            continue;
         }
+        // Breadth first; the body is listed only until it is large enough to be ocean.
+        body.clear();
+        let mut mark = SEEN;
+        state[s] = mark;
+        queue.push_back(s as u32);
+        body.push(s as u32);
+        while let Some(c) = queue.pop_front() {
+            for d in 0..4 {
+                let k = lat.nbr(c as usize, d);
+                if state[k] == 0 && base[k] < 0.0 {
+                    state[k] = mark;
+                    queue.push_back(k as u32);
+                    if mark == SEEN {
+                        body.push(k as u32);
+                        if body.len() >= min_cells {
+                            mark = OCEAN;
+                            for &b in &body {
+                                state[b as usize] = OCEAN;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if mark == SEEN {
+            for &b in &body {
+                state[b as usize] = SMALL;
+            }
+        }
+        any |= mark == OCEAN;
     }
-    lv.base = base.iter().map(|&b| b as f32).collect();
-    lv.rain = rain;
+    if !any {
+        // No ocean: drain to the lowest cell.
+        let c = (0..lat.n).min_by(|&a, &b| base[a].total_cmp(&base[b]).then(a.cmp(&b))).unwrap();
+        state[c] = OCEAN;
+    }
+    state.iter().map(|&s| s != OCEAN).collect()
+}
+
+/// Inputs at the finest level: base from the smooth level-0 crust and uplift plus the relief
+/// noise at the cell's own direction (no level-0 routing in it, which drew straight ridges
+/// 1,000 km long), rain by the same spline, ocean by the level-0 rule.
+fn inputs(g: &Global, lat: Lattice, threads: usize) -> Level {
+    let noise = global::relief_noise(g.seed);
+    let level = lat.level;
+    let mut base = vec![0f32; lat.n];
+    par_fill(&mut base, threads, |k| {
+        let d = cube::cell_at(level, k).dir();
+        (smooth_at(level, k, &g.base_smooth) + global::RELIEF_NOISE_M * noise.at(d)) as f32
+    });
+    let mut rain = vec![0f32; lat.n];
+    par_fill(&mut rain, threads, |k| smooth_at(level, k, &g.precipitation) as f32);
+    let land = land_mask(&lat, &base, OCEAN_CELLS << (2 * level));
+    Level { lat, land, base, rain }
 }
 
 /// A coarser level's inputs from the finer one: land if any child is; base and rain the means
 /// over land children (over all children at sea).
-fn coarsen(fine: &Level, lv: &mut Level, threads: usize) {
-    let (ne, nf) = (lv.ne, fine.ne);
-    let mut out = vec![(false, 0f32, 0f32); lv.n];
+fn coarsen(fine: &Level, lat: Lattice, threads: usize) -> Level {
+    let mut out = vec![(false, 0f32, 0f32); lat.n];
     par_fill(&mut out, threads, |k| {
-        let (f, r) = (k / (ne * ne), k % (ne * ne));
-        let (i, j) = (r % ne, r / ne);
-        let kids = [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(a, b)| f * nf * nf + (2 * j + b) * nf + 2 * i + a);
+        let kids = lat.children(k);
         let land = kids.iter().any(|&c| fine.land[c]);
-        let pick: Vec<usize> = kids.iter().copied().filter(|&c| fine.land[c] == land).collect();
-        let m = |v: &[f32]| pick.iter().map(|&c| v[c] as f64).sum::<f64>() / pick.len() as f64;
-        (land, m(&fine.base) as f32, m(&fine.rain) as f32)
+        let (mut b, mut r, mut n) = (0.0, 0.0, 0.0);
+        for &c in kids.iter().filter(|&&c| fine.land[c] == land) {
+            b += fine.base[c] as f64;
+            r += if land { fine.cut_rain(c) } else { fine.rain[c] as f64 };
+            n += 1.0;
+        }
+        (land, (b / n) as f32, (r / n) as f32)
     });
-    lv.land = out.iter().map(|o| o.0).collect();
-    lv.base = out.iter().map(|o| o.1).collect();
-    lv.rain = out.iter().map(|o| o.2).collect();
-}
-
-fn key(e: f64) -> u64 {
-    let b = e.to_bits();
-    if b >> 63 == 1 { !b } else { b | (1 << 63) }
+    Level {
+        lat,
+        land: out.iter().map(|o| o.0).collect(),
+        base: out.iter().map(|o| o.1).collect(),
+        rain: out.iter().map(|o| o.2).collect(),
+    }
 }
 
 /// Priority flood over land from the coast over the first `nn` neighbours: every land cell ends
-/// at least about EPS above the cell it was reached from. Returns cells raised.
-fn flood(lv: &Level, h: &mut [f64], seed: u64, nn: usize) -> usize {
-    use std::cmp::Reverse;
-    let mut done: Vec<bool> = lv.land.iter().map(|&l| !l).collect();
-    let mut heap = std::collections::BinaryHeap::new();
-    for c in 0..lv.n {
-        if !lv.land[c] && lv.nbr[c][..nn].iter().any(|&k| lv.land[k as usize]) {
-            heap.push(Reverse((key(0.0), c as u32)));
-        }
-    }
+/// at least about EPS above the cell it was reached from. The queue is buckets of FLOOD_STEP of
+/// height, first in first out inside one: a hollow may be filled that much higher than it needs,
+/// which the steps after it wear away, and the flood is several times faster than with a heap
+/// (40 s of a 100 s bake at 1.2 km cells). Returns cells raised.
+fn flood(lv: &Level, h: &mut [f32], seed: u64, nn: usize, threads: usize) -> usize {
+    let lat = &lv.lat;
+    let up = |k: usize| (EPS * (0.5 + det::unit(det::hash(seed, T_FLOOD, lat.level as i64, k as i64, 0, 0)))) as f32;
+    // Settled: the sea, and to start with the land cells on the coast.
+    let mut done = vec![false; lat.n];
+    par_fill(&mut done, threads, |c| !lv.land[c] || lat.nbr8(c)[..nn].iter().any(|&k| !lv.land[k]));
+    let top = (0..lat.n).filter(|&c| lv.land[c]).map(|c| h[c]).fold(0.0, f32::max);
+    let nb = (top / FLOOD_STEP) as usize + 2;
+    let slot = |h: f32| ((h / FLOOD_STEP) as usize).min(nb - 1);
+    let mut buckets: Vec<Vec<u32>> = vec![Vec::new(); nb];
     let mut raised = 0;
-    while let Some(Reverse((_, c))) = heap.pop() {
-        let hc = if lv.land[c as usize] { h[c as usize] } else { 0.0 };
-        for &k in &lv.nbr[c as usize][..nn] {
-            let k = k as usize;
-            if done[k] {
-                continue;
-            }
-            done[k] = true;
-            let up = EPS * (0.5 + det::unit(det::hash(seed, T_FLOOD, lv.level as i64, k as i64, 0, 0)));
-            if h[k] < hc + up {
-                h[k] = hc + up;
+    for c in 0..lat.n {
+        if lv.land[c] && done[c] {
+            if h[c] < up(c) {
+                h[c] = up(c);
                 raised += 1;
             }
-            heap.push(Reverse((key(h[k]), k as u32)));
+            buckets[slot(h[c])].push(c as u32);
         }
+    }
+    for b in 0..nb {
+        // Cells join this bucket while it empties.
+        let mut i = 0;
+        while i < buckets[b].len() {
+            let c = buckets[b][i] as usize;
+            i += 1;
+            let hc = h[c];
+            for &k in &lat.nbr8(c)[..nn] {
+                if done[k] {
+                    continue;
+                }
+                done[k] = true;
+                let floor = hc + up(k);
+                if h[k] < floor {
+                    h[k] = floor;
+                    raised += 1;
+                }
+                buckets[slot(h[k]).max(b)].push(k as u32);
+            }
+        }
+        buckets[b] = Vec::new();
     }
     raised
 }
 
 /// The tree and its scratch space.
 struct Work {
-    recv: Vec<u32>,
+    /// Which neighbour each land cell drains to, NONE at sea.
     dir: Vec<u8>,
-    len: Vec<f32>,
-    q: Vec<f64>,
-    stack: Vec<u32>,
-    off: Vec<u32>,
-    don: Vec<u32>,
-    cnt: Vec<u32>,
-    out: Vec<(u32, f32, u8)>,
+    /// Scratch for the next `dir`; then the donors not yet ordered.
+    tmp: Vec<u8>,
+    /// Discharge (m³/yr), then the implicit scheme's factor.
+    q: Vec<f32>,
+    /// Land cells, donors before receivers, in layers: no cell of a layer drains to another.
+    order: Vec<u32>,
+    /// Where each layer starts in `order`, and the end.
+    layers: Vec<usize>,
 }
 
 impl Work {
-    fn new(n: usize) -> Work {
-        Work {
-            recv: vec![NONE; n],
-            dir: vec![0; n],
-            len: vec![0.0; n],
-            q: vec![0.0; n],
-            stack: Vec::with_capacity(n),
-            off: vec![0; n + 1],
-            don: vec![0; n],
-            cnt: vec![0; n],
-            out: vec![(NONE, 0.0, 0); n],
-        }
+    fn new(n: usize, land: usize) -> Work {
+        Work { dir: vec![NONE; n], tmp: vec![NONE; n], q: vec![0.0; n], order: Vec::with_capacity(land), layers: Vec::new() }
     }
 }
 
 /// Receivers among the first `nn` neighbours: drawn among the lower ones with odds in proportion
 /// to slope by a fixed hash of seed, level and cell (`steepest`: the steepest). Returns the
 /// number of land cells whose receiver changed.
-fn route(lv: &Level, h: &[f64], w: &mut Work, seed: u64, nn: usize, steepest: bool, threads: usize) -> usize {
-    let nf = lv.ne * lv.ne;
-    par_fill(&mut w.out, threads, |c| {
+fn route(lv: &Level, h: &[f32], w: &mut Work, seed: u64, nn: usize, steepest: bool, threads: usize) -> usize {
+    let lat = &lv.lat;
+    par_fill(&mut w.tmp, threads, |c| {
         if !lv.land[c] {
-            return (NONE, 0.0, 0);
+            return NONE;
         }
-        let hb = |k: u32| if lv.land[k as usize] { h[k as usize] } else { 0.0 };
-        let nb = lv.nbr[c];
-        let ls = lv.len8[c % nf];
+        let nb = lat.nbr8(c);
+        let hc = h[c] as f64;
         let mut sl = [0.0f64; 8];
         for d in 0..nn {
-            sl[d] = ((h[c] - hb(nb[d])) / ls[d] as f64).max(0.0);
+            let hk = if lv.land[nb[d]] { h[nb[d]] as f64 } else { 0.0 };
+            if hk < hc {
+                sl[d] = (hc - hk) / lat.len(c, d);
+            }
         }
         let mut pick = 0;
         if steepest {
@@ -336,7 +527,7 @@ fn route(lv: &Level, h: &[f64], w: &mut Work, seed: u64, nn: usize, steepest: bo
             }
         } else {
             let total: f64 = sl.iter().sum();
-            let mut r = det::unit(det::hash(seed, T_ROUTE, lv.level as i64, c as i64, 0, 0)) * total;
+            let mut r = det::unit(det::hash(seed, T_ROUTE, lat.level as i64, c as i64, 0, 0)) * total;
             for (d, &s) in sl.iter().enumerate().take(nn) {
                 if s > 0.0 {
                     pick = d;
@@ -347,153 +538,241 @@ fn route(lv: &Level, h: &[f64], w: &mut Work, seed: u64, nn: usize, steepest: bo
                 }
             }
         }
-        (nb[pick], ls[pick], pick as u8)
+        pick as u8
     });
-    let mut changed = 0usize;
-    for c in 0..lv.n {
-        let o = w.out[c];
-        changed += (lv.land[c] && w.recv[c] != o.0) as usize;
-        (w.recv[c], w.len[c], w.dir[c]) = o;
-    }
+    let changed = (0..lat.n).filter(|&c| w.dir[c] != w.tmp[c]).count();
+    std::mem::swap(&mut w.dir, &mut w.tmp);
     changed
 }
 
-/// Donor lists, the stack (receivers before donors), discharge, and `sweeps` implicit sweeps on
-/// the tree as it is. Returns the mean relative height change of the last sweep.
-fn sweep(lv: &Level, h: &mut [f64], w: &mut Work, sweeps: usize) -> f64 {
-    let n = lv.n;
-    let nf = lv.ne * lv.ne;
-    let inner = |c: usize, w: &Work| lv.land[c] && lv.land[w.recv[c] as usize];
-    w.cnt.fill(0);
-    for c in 0..n {
-        if inner(c, w) {
-            w.cnt[w.recv[c] as usize] += 1;
+/// `f(lo, hi, &mut out)` over the ranges `0..n` is split into, on `threads` threads; the outputs
+/// in range order.
+fn par_ranges<F: Fn(usize, usize, &mut Vec<u32>) + Sync>(n: usize, threads: usize, f: F) -> Vec<Vec<u32>> {
+    let parts = if n < PAR_LAYER { 1 } else { threads.max(1) };
+    let ch = n.div_ceil(parts).max(1);
+    let mut outs: Vec<Vec<u32>> = (0..parts).map(|_| Vec::new()).collect();
+    if parts == 1 {
+        f(0, n, &mut outs[0]);
+        return outs;
+    }
+    std::thread::scope(|s| {
+        for (p, out) in outs.iter_mut().enumerate() {
+            let f = &f;
+            s.spawn(move || f((p * ch).min(n), ((p + 1) * ch).min(n), out));
         }
-    }
-    w.off[0] = 0;
-    for c in 0..n {
-        w.off[c + 1] = w.off[c] + w.cnt[c];
-    }
-    w.cnt.fill(0);
-    for c in 0..n {
-        if inner(c, w) {
-            let r = w.recv[c] as usize;
-            w.don[(w.off[r] + w.cnt[r]) as usize] = c as u32;
-            w.cnt[r] += 1;
-        }
-    }
-    w.stack.clear();
-    let mut st: Vec<u32> = Vec::new();
-    for b in 0..n {
-        if lv.land[b] && !lv.land[w.recv[b] as usize] {
-            st.push(b as u32);
-            while let Some(c) = st.pop() {
-                w.stack.push(c);
-                let c = c as usize;
-                for i in w.off[c]..w.off[c + 1] {
-                    st.push(w.don[i as usize]);
-                }
-            }
-        }
-    }
-    for c in 0..n {
-        w.q[c] = if lv.land[c] { lv.rain[c] as f64 * 1e-3 * lv.area[c % nf] as f64 } else { 0.0 };
-    }
-    for &c in w.stack.iter().rev() {
-        let r = w.recv[c as usize] as usize;
-        if lv.land[r] {
-            w.q[r] += w.q[c as usize];
-        }
-    }
-    // The reference cell: the face centre under 1 m/yr relaxes by F1 a step.
-    let mid = (lv.ne / 2) * lv.ne + lv.ne / 2;
-    let kappa = F1 * lv.len8[mid][0] as f64 / (lv.area[mid] as f64).powf(M);
-    let g0 = GAIN;
-    let mut moved = 0.0;
-    for _ in 0..sweeps {
-        moved = 0.0;
-        for &c in &w.stack {
-            let c = c as usize;
-            let r = w.recv[c] as usize;
-            let hr = if lv.land[r] { h[r] } else { 0.0 };
-            let f = kappa * w.q[c].powf(M) / w.len[c] as f64;
-            let hu = h[c] + g0 * (lv.base[c] as f64).max(BMIN);
-            let new = ((hu + f * hr) / (1.0 + f)).max(hr + EPS);
-            moved += (new - h[c]).abs() / new.max(1.0);
-            h[c] = new;
-        }
-    }
-    moved / w.stack.len().max(1) as f64
+    });
+    outs
 }
 
-/// The child level's start: the quadratic B-spline subdivision of the parent (the cascade's),
-/// sea read as 0, land at least EPS.
-fn prolong(parent: &Level, hp: &[f64], child: &Level, threads: usize) -> Vec<f64> {
-    let mut h = vec![0.0; child.n];
+/// The order of the tree as it is: land cells, donors before receivers, in layers (Kahn's
+/// algorithm from the headwaters). Which layer a cell is in is fixed by the tree; its place
+/// inside the layer is not (threads race to finish a cell's donors), and nothing may depend on
+/// it. Returns the land cells left out, which is none on drained ground.
+fn order(lv: &Level, w: &mut Work, threads: usize) -> usize {
+    use std::sync::atomic::{AtomicU8, Ordering};
+    let lat = &lv.lat;
+    let Work { dir, tmp: left, order, layers, .. } = w;
+    // Donors of each cell: the neighbours that drain to it (a repeated neighbour counted once).
+    par_fill(left, threads, |r| {
+        if !lv.land[r] {
+            return 0;
+        }
+        let nb = lat.nbr8(r);
+        let mut n = 0u8;
+        for d in 0..8 {
+            let k = nb[d];
+            if lv.land[k] && !nb[..d].contains(&k) && lat.nbr(k, dir[k] as usize) == r {
+                n += 1;
+            }
+        }
+        n
+    });
+    // SAFETY: AtomicU8 has the layout of u8, and `left` is not touched except through this view
+    // for as long as it lives.
+    let left: &[AtomicU8] = unsafe { &*(left.as_mut_slice() as *mut [u8] as *const [AtomicU8]) };
+    order.clear();
+    layers.clear();
+    layers.push(0);
+    let heads = par_ranges(lat.n, threads, |lo, hi, out| {
+        out.extend((lo..hi).filter(|&c| lv.land[c] && left[c].load(Ordering::Relaxed) == 0).map(|c| c as u32));
+    });
+    heads.iter().for_each(|h| order.extend(h));
+    let mut start = 0;
+    while start < order.len() {
+        let end = order.len();
+        layers.push(end);
+        let layer = &order[start..end];
+        let next = par_ranges(layer.len(), threads, |lo, hi, out| {
+            for &c in &layer[lo..hi] {
+                let r = lat.nbr(c as usize, dir[c as usize] as usize);
+                if lv.land[r] && left[r].fetch_sub(1, Ordering::Relaxed) == 1 {
+                    out.push(r as u32);
+                }
+            }
+        });
+        next.iter().for_each(|h| order.extend(h));
+        start = end;
+    }
+    lv.land.iter().filter(|&&l| l).count() - order.len()
+}
+
+/// Discharge down the ordered tree: each cell's rain (`cut`: floored, as the solve cuts) times
+/// its area, plus what its donors carry.
+fn discharge(lv: &Level, w: &mut Work, cut: bool, threads: usize) {
+    let lat = &lv.lat;
+    let Work { dir, q, order, layers, .. } = w;
+    par_fill(q, threads, |c| {
+        if !lv.land[c] {
+            return 0.0;
+        }
+        let rain = if cut { lv.cut_rain(c) } else { lv.rain[c] as f64 };
+        (rain * 1e-3 * lat.area(c)) as f32
+    });
+    // Headwaters have no donors; from the second layer on a cell gathers from its donors, which
+    // lie in earlier layers.
+    let qs = Scattered::new(q);
+    for l in 1..layers.len().saturating_sub(1) {
+        par_each(&order[layers[l]..layers[l + 1]], threads, |&r| {
+            let r = r as usize;
+            let nb = lat.nbr8(r);
+            // SAFETY: r is written by this call alone; its donors are in finished layers.
+            let mut sum = unsafe { qs.get(r) };
+            for d in 0..8 {
+                let k = nb[d];
+                if lv.land[k] && !nb[..d].contains(&k) && lat.nbr(k, dir[k] as usize) == r {
+                    sum += unsafe { qs.get(k) };
+                }
+            }
+            unsafe { qs.set(r, sum) };
+        });
+    }
+}
+
+/// One implicit step on the ordered tree, receivers first. Leaves the scheme's factors in `w.q`.
+/// Returns the mean relative height change.
+fn sweep(lv: &Level, h: &mut [f32], w: &mut Work, threads: usize) -> f64 {
+    let lat = &lv.lat;
+    let Work { dir, q, order, layers, .. } = w;
+    // The erodibility times the step: a 9.8 km headwater cell under 1 m/yr relaxes by F1.
+    let l3 = lat.radius * 2.0 / cube::cells_per_edge(3) as f64;
+    let kdt = F1 * l3 / (l3 * l3).powf(M);
+    par_update(q, threads, |c, q| {
+        if lv.land[c] {
+            *q = (kdt * (*q as f64).powf(M) / lat.len(c, dir[c] as usize)) as f32;
+        }
+    });
+    let q = &*q;
+    let hs = Scattered::new(h);
+    let moved = std::sync::Mutex::new(0.0f64);
+    for l in (0..layers.len().saturating_sub(1)).rev() {
+        par_each(&order[layers[l]..layers[l + 1]], threads, |&c| {
+            let c = c as usize;
+            let r = lat.nbr(c, dir[c] as usize);
+            // SAFETY: c is written by this call alone; its receiver lies in a finished layer.
+            let (hc, hr) = unsafe { (hs.get(c) as f64, if lv.land[r] { hs.get(r) as f64 } else { 0.0 }) };
+            let f = q[c] as f64;
+            let hu = hc + lift(lv.base[c] as f64);
+            let new = ((hu + f * hr) / (1.0 + f)).max(hr + EPS);
+            unsafe { hs.set(c, new as f32) };
+            if c & 63 == 0 {
+                *moved.lock().unwrap() += (new - hc).abs() / new.max(1.0);
+            }
+        });
+    }
+    moved.into_inner().unwrap() * 64.0 / order.len().max(1) as f64
+}
+
+/// The child level's start: the quartic B-spline subdivision of the parent (the cascade's), sea
+/// read as 0, land at least EPS.
+fn prolong(parent: &Level, hp: &[f32], child: &Level, threads: usize) -> Vec<f32> {
+    let (pl, cl) = (&parent.lat, &child.lat);
+    let mut h = vec![0.0f32; cl.n];
     par_fill(&mut h, threads, |k| {
         if !child.land[k] {
             return 0.0;
         }
-        let c = cube::cell_at(child.level, k);
-        let (pi, pj) = ((c.i >> 1) as i64, (c.j >> 1) as i64);
+        let (f, i, j) = cl.split(k);
+        let (pi, pj) = ((i >> 1) as i64, (j >> 1) as i64);
         let q = |odd: bool| {
             if odd { [1.0 / 16.0, 10.0 / 16.0, 5.0 / 16.0] } else { [5.0 / 16.0, 10.0 / 16.0, 1.0 / 16.0] }
         };
-        let (wx, wy) = (q(c.i & 1 == 1), q(c.j & 1 == 1));
+        let (wx, wy) = (q(i & 1 == 1), q(j & 1 == 1));
         let mut v = 0.0;
         for (dj, wj) in wy.iter().enumerate() {
             for (di, wi) in wx.iter().enumerate() {
-                let p = cube::index(cube::wrap(c.face, parent.level, pi + di as i64 - 1, pj + dj as i64 - 1));
-                v += wi * wj * if parent.land[p] { hp[p] } else { 0.0 };
+                let p = pl.at(f, pi + di as i64 - 1, pj + dj as i64 - 1);
+                v += wi * wj * if parent.land[p] { hp[p] as f64 } else { 0.0 };
             }
         }
-        v.max(EPS)
+        v.max(EPS) as f32
     });
     h
 }
 
-/// The whole solve: levels 0 to LEVEL, then the hand-off to four neighbours.
+/// The solve at the default level.
 pub fn solve(g: &Global, threads: usize) -> Eroded {
+    solve_to(g, LEVEL, threads)
+}
+
+/// The whole solve: levels 0 to `level`, then the hand-off to four neighbours.
+pub fn solve_to(g: &Global, level: u8, threads: usize) -> Eroded {
+    assert!(level <= MAX_LEVEL);
     let t_all = Instant::now();
     let seed = g.seed;
+    let ms = |t: Instant| t.elapsed().as_secs_f64() * 1e3;
     // Inputs at the finest level, then up.
     let t0 = Instant::now();
-    let mut lvs: Vec<Level> = (0..=LEVEL).map(|l| Level::lattice(l, g.radius_m, threads)).collect();
-    inputs(g, &mut lvs[LEVEL as usize], threads);
-    for l in (0..LEVEL as usize).rev() {
-        let (a, b) = lvs.split_at_mut(l + 1);
-        coarsen(&b[0], &mut a[l], threads);
+    let mut lvs = vec![inputs(g, Lattice::new(level, g.radius_m), threads)];
+    for l in (0..level).rev() {
+        let coarse = coarsen(lvs.last().unwrap(), Lattice::new(l, g.radius_m), threads);
+        lvs.push(coarse);
     }
-    let t_inputs = t0.elapsed().as_secs_f64() * 1e3;
+    lvs.reverse();
+    let t_inputs = ms(t0);
     let mut log = Log::default();
-    let mut h: Vec<f64> = Vec::new();
-    let mut w = Work::new(0);
-    for l in 0..=LEVEL as usize {
+    let mut h: Vec<f32> = Vec::new();
+    let mut w = Work::new(0, 0);
+    for l in 0..=level as usize {
         let lv = &lvs[l];
         let mut ll = LevelLog { level: l as u8, ..Default::default() };
         let t0 = Instant::now();
         h = if l == 0 {
-            (0..lv.n).map(|c| if lv.land[c] { (lv.base[c] as f64).max(1.0) } else { 0.0 }).collect()
+            (0..lv.lat.n).map(|c| if lv.land[c] { lv.base[c].max(1.0) } else { 0.0 }).collect()
         } else {
             prolong(&lvs[l - 1], &h, lv, threads)
         };
-        ll.ms[1] = t0.elapsed().as_secs_f64() * 1e3;
+        ll.ms[1] = ms(t0);
         let t0 = Instant::now();
-        ll.raised = flood(lv, &mut h, seed, 8);
-        ll.ms[2] = t0.elapsed().as_secs_f64() * 1e3;
+        ll.raised = flood(lv, &mut h, seed, 8, threads);
+        ll.ms[2] = ms(t0);
         ll.land = lv.land.iter().filter(|&&x| x).count();
         let t0 = Instant::now();
-        w = Work::new(lv.n);
+        drop(w);
+        w = Work::new(lv.lat.n, ll.land);
         for _ in 0..STEPS[l] {
+            let mut t = Instant::now();
+            let mut lap = |k: usize| {
+                ll.phase[k] += ms(t);
+                t = Instant::now();
+            };
             let ch = route(lv, &h, &mut w, seed, 8, false, threads);
-            let mv = sweep(lv, &mut h, &mut w, 1);
+            lap(0);
+            let left = order(lv, &mut w, threads);
+            debug_assert_eq!(left, 0, "level {l}: land outside the tree");
+            lap(1);
+            discharge(lv, &mut w, true, threads);
+            lap(2);
+            let mv = sweep(lv, &mut h, &mut w, threads);
+            lap(3);
             ll.steps.push((ch as f64 / ll.land.max(1) as f64, mv));
         }
-        ll.ms[3] = t0.elapsed().as_secs_f64() * 1e3;
+        ll.ms[3] = ms(t0);
         log.levels.push(ll);
     }
     log.levels[0].ms[0] = t_inputs;
-    let lv = &lvs[LEVEL as usize];
+    let lv = lvs.pop().unwrap();
+    drop(lvs);
+    let lat = lv.lat;
     // Hand-off to the four-neighbour tree the cascade carries (decision 0025). Only where a cell
     // has no lower edge neighbour, the lower side cell of its diagonal link drops to the mean of
     // the cell and its receiver; that side cell is an edge neighbour of both, so both then drain
@@ -502,11 +781,13 @@ pub fn solve(g: &Global, threads: usize) -> Eroded {
     let t0 = Instant::now();
     let land_n = lv.land.iter().filter(|&&x| x).count();
     let (mut carved, mut lowered) = (0usize, 0.0f64);
-    let hb = |h: &[f64], k: u32| if lv.land[k as usize] { h[k as usize] } else { 0.0 };
-    for i in 0..w.stack.len() {
-        let c = w.stack[i] as usize;
-        let nb = lv.nbr[c];
-        if w.dir[c] < 4 || nb[..4].iter().any(|&k| hb(&h, k) < h[c]) {
+    let hb = |h: &[f32], k: usize| if lv.land[k] { h[k] } else { 0.0 };
+    for c in 0..lat.n {
+        if !lv.land[c] || w.dir[c] < 4 {
+            continue;
+        }
+        let nb = lat.nbr8(c);
+        if nb[..4].iter().any(|&k| hb(&h, k) < h[c]) {
             continue;
         }
         let (s1, s2) = match w.dir[c] {
@@ -515,47 +796,35 @@ pub fn solve(g: &Global, threads: usize) -> Eroded {
             6 => (nb[0], nb[3]),
             _ => (nb[1], nb[3]),
         };
-        let s = if (hb(&h, s1), s1) <= (hb(&h, s2), s2) { s1 } else { s2 } as usize;
-        let mid = 0.5 * (h[c] + hb(&h, w.recv[c]));
+        let s = if (hb(&h, s1), s1) <= (hb(&h, s2), s2) { s1 } else { s2 };
+        if !lv.land[s] {
+            continue;
+        }
+        let mid = 0.5 * (h[c] + hb(&h, nb[w.dir[c] as usize]));
         carved += 1;
-        lowered += h[s] - mid;
+        lowered += (h[s] - mid) as f64;
         h[s] = mid;
     }
-    route(lv, &h, &mut w, seed, 4, true, threads);
-    let stuck = (0..lv.n).filter(|&c| lv.land[c] && h[c] <= hb(&h, w.recv[c])).count();
+    route(&lv, &h, &mut w, seed, 4, true, threads);
+    let stuck = (0..lat.n).filter(|&c| lv.land[c] && h[c] <= hb(&h, lat.nbr(c, w.dir[c] as usize))).count();
     if stuck > 0 {
-        flood(lv, &mut h, seed, 4);
-        route(lv, &h, &mut w, seed, 4, true, threads);
+        flood(&lv, &mut h, seed, 4, threads);
+        route(&lv, &h, &mut w, seed, 4, true, threads);
     }
-    // The stack and discharge on the edge tree; heights stay.
-    sweep(lv, &mut h, &mut w, 0);
-    log.handoff = (carved, lowered / land_n.max(1) as f64, stuck, t0.elapsed().as_secs_f64() * 1e3);
-    // What flows: the real rain, summed down the same tree.
-    let nf = lv.ne * lv.ne;
-    let mut q: Vec<f64> =
-        (0..lv.n).map(|c| if lv.land[c] { lv.wet[c] as f64 * 1e-3 * lv.area[c % nf] as f64 } else { 0.0 }).collect();
-    for &c in w.stack.iter().rev() {
-        let r = w.recv[c as usize] as usize;
-        if lv.land[r] {
-            q[r] += q[c as usize];
-        }
-    }
-    let mut recv = w.recv;
-    for c in 0..lv.n {
+    // What flows: the real rain, summed down the edge tree; heights stay.
+    let left = order(&lv, &mut w, threads);
+    assert_eq!(left, 0, "land outside the drainage tree");
+    discharge(&lv, &mut w, false, threads);
+    log.handoff = (carved, lowered / land_n.max(1) as f64, stuck, ms(t0));
+    let Work { dir, mut q, .. } = w;
+    for c in 0..lat.n {
         if !lv.land[c] {
-            recv[c] = NONE;
             q[c] = 0.0;
-            h[c] = lv.base[c] as f64;
+            h[c] = lv.base[c];
         }
     }
-    log.total_ms = t_all.elapsed().as_secs_f64() * 1e3;
-    let lv = lvs.pop().unwrap();
-    Eroded { ne: lv.ne, land: lv.land, h, recv, dir: w.dir, q, base: lv.base, rain: lv.rain, log }
-}
-
-/// The level-3 lattice and geometry alone (for tools reading an `Eroded`).
-pub fn lattice(radius: f64, threads: usize) -> Level {
-    Level::lattice(LEVEL, radius, threads)
+    log.total_ms = ms(t_all);
+    Eroded { lat, land: lv.land, h, dir, q, base: lv.base, rain: lv.rain, log }
 }
 
 #[cfg(test)]
@@ -563,23 +832,51 @@ mod tests {
     use super::*;
 
     /// Every land cell stands above its receiver, its receiver is an edge neighbour, and the
-    /// result does not depend on the number of threads (P4).
+    /// result does not depend on the number of threads.
     #[test]
     fn solved_ground_drains_and_threads_do_not_decide() {
         let g = Global::generate(7);
         let a = solve(&g, 1);
         let b = solve(&g, 8);
         assert!(a.h.iter().zip(&b.h).all(|(x, y)| x.to_bits() == y.to_bits()));
-        assert_eq!(a.recv, b.recv);
-        let lv = lattice(g.radius_m, 8);
-        for c in 0..lv.n {
+        assert!(a.q.iter().zip(&b.q).all(|(x, y)| x.to_bits() == y.to_bits()));
+        assert_eq!(a.dir, b.dir);
+        for c in 0..a.lat.n {
             if !a.land[c] {
                 continue;
             }
-            let r = a.recv[c] as usize;
-            assert!(lv.nbr[c][..4].contains(&(r as u32)), "receiver not an edge neighbour at {c}");
-            let hr = if a.land[r] { a.h[r] } else { 0.0 };
-            assert!(a.h[c] > hr, "cell {c} at {} not above its receiver at {hr}", a.h[c]);
+            assert!(a.dir[c] < 4, "receiver not an edge neighbour at {c}");
+            let hr = a.level_of(a.recv(c));
+            assert!(a.h[c] as f64 > hr, "cell {c} at {} not above its receiver at {hr}", a.h[c]);
+        }
+    }
+
+    /// The lattice from the index alone agrees with the cube: neighbours are mutual (so a cell's
+    /// donors are among its neighbours), and lengths and areas are the sphere's.
+    #[test]
+    fn the_lattice_is_the_cubes() {
+        let r = 6_371_000.0;
+        for level in [0u8, 2] {
+            let lat = Lattice::new(level, r);
+            let mut area = 0.0;
+            for c in 0..lat.n {
+                let cell = cube::cell_at(level, c);
+                assert_eq!(lat.split(c), (cell.face as usize, cell.i as usize, cell.j as usize));
+                let nb = lat.nbr8(c);
+                for d in 0..8 {
+                    assert_eq!(nb[d], lat.nbr(c, d));
+                    assert!(lat.nbr8(nb[d]).contains(&c), "level {level}: {c} and its neighbour {d} are not mutual");
+                }
+                for d in 0..4 {
+                    assert_eq!(nb[d], cube::index(cube::neighbours4(cell)[d]));
+                    let e = det::sub(cell.dir(), cube::cell_at(level, nb[d]).dir());
+                    let chord = det::dot(e, e).sqrt() * r;
+                    assert!((lat.len(c, d) / chord - 1.0).abs() < 2e-3, "length {} against {chord}", lat.len(c, d));
+                }
+                area += lat.area(c);
+            }
+            let sphere = 4.0 * std::f64::consts::PI * r * r;
+            assert!((area / sphere - 1.0).abs() < 1e-3, "level {level}: area {area} against {sphere}");
         }
     }
 }
