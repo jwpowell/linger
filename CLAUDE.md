@@ -62,8 +62,9 @@ compiled at runtime. `sessions/` and `captures/` are gitignored.
   changes direction and at the end of a session. History lives in git, not there.
 - When talking to Jeremy: a few plain lines. What he can see or run now, what is next, anything only he can
   decide. No tables of numbers unless he asks.
-- End every turn with one line naming the model that should do the next step and why (Fable for architecture
-  and design calls, Opus for principal development, Sonnet for well-scoped tasks).
+- End every turn with one line naming the model and effort level (low, medium, high, xhigh, max) that should
+  do the next step and why (Fable for architecture and design calls, Opus for principal development, Sonnet
+  for well-scoped tasks; high or above only where a wrong call would be costly to undo).
 - After two tries at the same problem without a gain, stop and say what is actually wrong. If two designs fail
   on the same requirement, question the requirement and bring it to Jeremy in three lines; he has said anything
   can change.
