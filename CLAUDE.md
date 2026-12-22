@@ -29,6 +29,11 @@ Crates: `link` (transport), `engine` (the `linger` binary; `gfx/` renderer and s
 `globe.rs` and `flight.rs` the planet in 3D), `planet` (generation), `ctl` (`lingerctl`). `shaders/` is GLSL
 compiled at runtime. `sessions/` and `captures/` are gitignored.
 
+The game's planet is baked: the first start of a seed on a new build of the solve takes about a minute
+("baking planet") and writes 8 GB to `~/.cache/linger/planets/` (the newest six are kept; `LINGER_BAKE_LEVEL=5`
+bakes in a quarter of the time and space at 2.4 km cells). `Global::generate` is the small in-memory planet tests
+and tools use. `relief erode SEED lat,lon` with `ERODE_LEVEL=6` draws the solve alone.
+
 ## What the code must keep
 
 - The promise rule in `docs/Linger.md`, as a tolerance (under a pixel at the size the coarser level is drawn).

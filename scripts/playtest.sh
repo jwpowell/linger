@@ -18,7 +18,13 @@ if [[ ! -x $dest/linger ]]; then
   trap 'git worktree remove --force "$src" >/dev/null 2>&1 || true' EXIT
   git worktree add -q --detach "$src" "$sha"
   # One target dir for every played commit, so building the next one is incremental.
-  (cd "$src" && CARGO_TARGET_DIR="$play/target" cargo build --release -p linger -p lingerctl)
+  build="cd '$src' && CARGO_TARGET_DIR='$play/target' cargo build --release -p linger -p lingerctl"
+  if ! pkg-config --exists alsa 2>/dev/null && toolbox list -c 2>/dev/null | grep -qw linger-build; then
+    # This host has no alsa-lib-devel; the toolbox has what the build needs, and its binary runs here.
+    toolbox run -c linger-build bash -lc "$build"
+  else
+    bash -c "$build"
+  fi
   mkdir -p "$dest/scripts"
   cp "$play/target/release/linger" "$play/target/release/lingerctl" "$dest/"
   cp -r "$src/shaders" "$dest/"

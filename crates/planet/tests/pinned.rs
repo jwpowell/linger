@@ -1,7 +1,9 @@
-//! The generator's output is pinned bit for bit, so a run at any later time, on this machine or an
-//! identical one, must give the same planet (I1, P4). A deliberate generator change bumps
-//! GENERATOR_VERSION and updates these values in the same commit. `tiles` pins the map tile set of
-//! `tile::sample_set` (M1: "the same seed gives the same planet bit for bit on two machines").
+//! The generator's output is pinned, so a run at any later time on the same build gives the same
+//! planet (the requirement is agreement to a millimetre; pinning the bits is the cheap way to
+//! notice any change at all). These are the small planets solved in memory at 9.8 km cells
+//! (`Planet::generate`), which run the same code as the baked one at a coarser root. A deliberate
+//! generator change bumps GENERATOR_VERSION and updates these values in the same commit. `tiles`
+//! pins the map tile set of `tile::sample_set`.
 
 use linger_planet::{GENERATOR_VERSION, Planet};
 
@@ -19,7 +21,7 @@ fn check(seed: u64, expected: &[(&str, &str)]) {
 
 #[test]
 fn generator_version_is_pinned() {
-    assert_eq!(GENERATOR_VERSION, 20);
+    assert_eq!(GENERATOR_VERSION, 23);
 }
 
 #[test]
@@ -28,14 +30,14 @@ fn seed_1_is_pinned() {
         1,
         &[
             ("astronomy", "a4737207ae0ee30e"),
-            ("cascade_level_04", "6653b660c86c6fa3"),
-            ("cascade_level_08", "a72ebb12388ef69d"),
-            ("cascade_level_12", "95a192fd4808e624"),
-            ("cascade_level_16", "2c36e6f45c316c4c"),
-            ("cascade_level_20", "0620b7b7a6541514"),
-            ("generator_version", "20"),
-            ("global", "eae4a01572420b2d"),
-            ("tiles", "0b6e7472e8a39fb1"),
+            ("cascade_level_04", "50edd4ed5f2b71b0"),
+            ("cascade_level_08", "b97f31b3d20b1e79"),
+            ("cascade_level_12", "dab1030f04dafe51"),
+            ("cascade_level_16", "9478800645309375"),
+            ("cascade_level_20", "73cc2fea89477d34"),
+            ("generator_version", "23"),
+            ("global", "b10050572c79708a"),
+            ("tiles", "cb112505cac3a5a8"),
         ],
     );
 }
@@ -46,14 +48,14 @@ fn seed_77_is_pinned() {
         77,
         &[
             ("astronomy", "25a3f4a4d19345cc"),
-            ("cascade_level_04", "f2450b6ba85b9bb0"),
-            ("cascade_level_08", "d03ee8d757457604"),
-            ("cascade_level_12", "f9985fe19a4e26ef"),
-            ("cascade_level_16", "c47c7778360320c3"),
-            ("cascade_level_20", "5e4dd03a11338e1e"),
-            ("generator_version", "20"),
-            ("global", "d8252d2ed007e04c"),
-            ("tiles", "7b46548f884db978"),
+            ("cascade_level_04", "f9e3e00a1c8bf5ed"),
+            ("cascade_level_08", "c61244ee520ce304"),
+            ("cascade_level_12", "df1502090c8ba0c5"),
+            ("cascade_level_16", "12b89dd6f14c8947"),
+            ("cascade_level_20", "e0f704bf472517a1"),
+            ("generator_version", "23"),
+            ("global", "1627243bf54c8c72"),
+            ("tiles", "60284164a389f0a5"),
         ],
     );
 }

@@ -2,70 +2,56 @@
 
 Updated 2026-12-22.
 
-## Read this first: the requirements changed on 2026-12-22
+## Where it stands
 
-Jeremy asked for a review because the project felt hung up on requirements that were too hard. It was. The
-changes below are his decision ("make all changes"), written into `docs/Linger.md` (decisions 7 to 11) and
-`CLAUDE.md`. If anything here disagrees with an older decision record, test or comment, this wins.
+The planet bakes. A seed's erosion is solved once over the whole planet at 1.2 km cells (level 6, 400 million
+cells: about a minute and 10 GB while it runs), written to `~/.cache/linger/planets/` (8 GB a planet, the newest
+six kept) and mapped from disk after that. The first start of a new build or a new seed says "baking planet" and
+takes that minute; later starts are immediate. The detail levels below 1.2 km are as they were (noise held by
+slope, gullies), now starting at 600 m instead of 5 km.
 
-The trouble was one contradiction. A valley exists because of the whole catchment above it, yet every tile had to
-be built from a few neighbouring cells, in about 100 ms, bit for bit in any order, on a planet regenerated in
-under 5 s. The one thing that plainly worked was the global erosion solve at 10 km cells (decision 0034), because
-it is global. It stopped at 10 km only because of the 5 s line. Everything finer (0025, 0026, 0027, 0033, 0035)
-was a local imitation of erosion, and each one paid in tile cost, closed hollows or grid lines.
+M2.5 rung 3, "ranges read as ranges", is built this way on `claude/bake` and tagged `playtest-15`. Jeremy has not
+looked yet; nothing waits on that.
 
-What changed:
-
-1. **The planet may bake.** A new seed may take a minute or two and is kept on disk. The 5 s regeneration line and
-   the 100 ms tile-from-nothing line are gone.
-2. **Determinism is a tolerance.** Same seed and build, same baked planet; tiles agree to a millimetre. Bit-for-bit
-   agreement between overlapping windows is no longer required (it was the whole 1.3x tile cost in 0035).
-3. **"Looks real to Jeremy" is asked of one region (M3), not the planet.** M2.5 ends at rung 3. "Mountains up
-   close" moved into M3; the ten-minute pan is dropped.
-4. **Real processes only where land depends on far-away land.** Below about 1 km, local rules are fine.
-5. **Less process.** No playtest gates, no required reports, decision records or worklist, no verify gate. Claude
-   merges to main itself when `scripts/check.sh` passes. The worklist Stop hook and `docs/JEREMY.md` are removed.
+What the solve gives (seed 1): ranges with a crest line, valleys running off both sides and joining, and a slope
+break where the range meets lowland; a valley network in a 90 km view (about 75 solved cells across); green river
+valleys across the lowland from orbit. Land median 440 m, highest 8.3 km.
 
 ## Next
 
-M2.5 rung 3, "ranges read as ranges", by the new route: make the erosion solve finer instead of carving
-valleys tile by tile. A suggested plan; the design is Claude's:
+1. Jeremy's look at `playtest-15`, when he feels like it.
+2. M3's regional solve: one region (desert basin and range) solved at about 30 m cells, started from the baked
+   planet. The risk named on 2026-12-22 still stands: where the regional solve meets the baked planet. If two
+   tries at that seam fail, say so plainly.
+3. On the way, as they come up: the coast is too smooth (it is the zero line of smooth fields); the land between
+   1.2 km and 100 m is noise and gullies, which reads furry at a 20 km view.
 
-1. Branch `claude/bake` from main. Run the 0034 solve finer than level 3 and write the result to disk, keyed by
-   seed and generator version. 0034 measured level 5 (2.4 km cells) at 17.6 s and 11 GB with wasteful tables; a
-   90 km view needs about 1.2 km cells (level 6) to show a valley network. Aim there, leaner tables or land only.
-2. First thing to show: seed 1's young range at 90 km and 400 km from the solve alone, next to the Taiwan sheet.
-3. Root the cascade at the baked level. Below it keep the plain local detail; no carve at levels the bake covers.
-4. Bring tests into line with `docs/Linger.md`: determinism to a millimetre, no 100 ms or 5 s lines. Delete what
-   only guarded the dropped requirements, including ring padding kept for last-bit agreement.
-5. Tag a playtest when the ranges are worth a look, tell Jeremy, and go on to M3's regional solve.
+## Building on this machine
 
-`claude/ranges` (decision 0035, tag `playtest-14`, unmerged) is the tile-by-tile carve. Jeremy has not judged it
-and nothing waits on that. Don't merge it as it stands: it doubles the slowest map tile and brings hollows back.
-Take from it what still helps (the reference sheets, `relief scales`, real land heights, the range front) and
-leave the carve at any level the bake reaches.
+The host has no `alsa-lib-devel`, so the game (and `scripts/check.sh`, which lints it) does not build on the host.
+Claude builds in the toolbox `linger-build` (`toolbox run -c linger-build cargo build ...`); the binaries run on the
+host. `scripts/playtest.sh` builds on the host, so Jeremy needs `sudo dnf install alsa-lib-devel` first (his call).
 
-Risk to watch: where M3's regional solve meets the baked planet. Windows solved apart drew their own lattice
-before (0026), under stricter rules than today's. If two tries at that fail, say so plainly.
-
-If baking an Earth-size planet at 1.2 km turns out too heavy for this machine (60 GB RAM), say so; a coarser bake
-or a smaller planet is Jeremy's call.
-
-## What works (on main)
+## What works
 
 - **Map (M1):** the whole planet, zoom to 10 m, layers, any tile anywhere. Jeremy: "i like it".
-- **Descent (M2):** orbit to standing in 3D, clay look, 60 fps at 3840x2060. Jeremy: "really nice playtest".
-- **No grid (M2.5 rung 1):** Jeremy: "looks good".
-- **Water makes sense (M2.5 rung 2):** global erosion solve at 10 km, rivers reach the sea. Jeremy: rivers "look
-  good".
+- **Descent (M2):** orbit to standing in 3D, clay look. Jeremy: "really nice playtest".
+- **No grid (M2.5 rung 1)** and **water makes sense (rung 2):** both Jeremy's OK, on the old 10 km solve. On the
+  bake, `relief grid` and `relief drain` read about as before (block seams under 1.05; hollows 1 to 3 % of land).
 - Sky, sun, moon, stars, atmosphere; session log and replay; live link and `lingerctl`; measurement probes.
 - From before the 2026-12-13 replan, kept for M3 or later: wash, fan and stone generators, shrubs, footprints,
   weather front, surface water, wind, sound, eye model. Digging and stone lifting are shelved.
 
 ## Known to be wrong
 
-- Ranges are soft below 10 km on main (the point of the next step).
-- Some valley directions lean to the grid axes at the coarsest levels (axis bias 1.14 to 1.20).
+- Opening a new seed in the map freezes the window for the minute the bake takes (no progress shown).
+- Lowland is one of two things: the same fine ridge-and-valley crinkle everywhere, or (where the plates leave
+  the land lowest, e.g. seed 1 at 45.93,-83.05) a plain some hundreds of km across with nothing on it at all on
+  the map. No plateaus or closed basins (steady-state erosion fills none). Closed desert basins are M3's.
+- Some valley directions lean to the grid axes at the coarsest levels (axis bias 1.16 to 1.22 at levels 0 to 2).
+- Tests and tools still build small planets in memory at 10 km cells (`Global::generate`); only the game, the map
+  and `relief` open the baked one. The pinned hashes pin the small planets.
 - Far terrain in the walking game is a static 51 km ring; rock and shrub shapes are stand-ins.
+- `claude/ranges` (decision 0035, `playtest-14`) is the tile-by-tile carve the bake replaced. Not merged; leave it.
 
 Older history: `git log -p STATUS.md`.

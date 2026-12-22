@@ -4,6 +4,11 @@ Date: 2026-12-20. Status: accepted (Claude; M2.5 rung 2; Jeremy's direction 2026
 a Fable architecture review with a throwaway prototype (not committed); numbers below are the prototype's unless
 marked "estimate". Not built. Replaces 0033 and the windows of 0026; 0025's tree, curves and river rule stay.
 
+Changed 2026-12-22 (no new record; see `STATUS.md` and the commits on `claude/bake`): the planet may bake, so the
+same solve now ends at level 6 (1.2 km) and is kept on disk, and the cascade roots there. The solver's law and
+routing below are as built; its tables are lean, its erodibility is fixed across levels, and lowland and range
+lift differently. The 5 s line, the level-3 root and the exact means of the smooth layers are gone.
+
 Serves M2.5 rung 2: "Water makes sense. Valleys join and lead downhill to the sea, and there are no fields of
 closed hollows. Valleys come from a real erosion pass on a finer starting grid (about 10 km cells), not from cuts
 inside each level's detail; closed hollows at about the real share (1 to 2 % of land), not none."

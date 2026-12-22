@@ -209,9 +209,9 @@ Not requirements. Listed so that choices do not rule them out by accident.
 | Sky, sun, moon, stars, atmosphere | Eye model, bounce light, 5 mm ground tiles (realistic renderer) | |
 | Playtest process and tags | Footprints | |
 
-Where the generator stands (2026-12-22): one erosion solve at about 10 km cells roots everything, and finer
-levels add local detail. The 10 km limit came from the old 5 s regeneration line; with baking allowed, the solve
-goes finer and the local imitations of erosion below it can mostly go.
+Where the generator stands (2026-12-22, after the bake landed): one erosion solve at 1.2 km cells over the whole
+planet roots everything. It takes about a minute for a new seed and is kept on disk (8 GB a planet). Finer levels
+add local detail (noise held by slope, gullies down the solved slopes), from 600 m cells down.
 
 ## Decisions
 

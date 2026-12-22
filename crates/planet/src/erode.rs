@@ -33,8 +33,9 @@ pub const MAX_LEVEL: u8 = 7;
 const M: f64 = 0.45;
 /// Least height of a land cell above its receiver (m).
 pub const EPS: f64 = 0.01;
-/// Least base a land cell is lifted from (m): lowland still rises a little.
-const BMIN: f64 = 30.0;
+/// Least base a land cell is lifted from (m): lowland still rises a little. (At 30 m the lowest
+/// plains, 300 km across, came out without a feature: a flat disc on the map.)
+const BMIN: f64 = 100.0;
 /// Least rain (mm/yr) in the discharge: without it dry ranges stood 12 to 17 km high.
 const RAIN_MIN: f64 = 300.0;
 /// Fixed steps by level.
@@ -880,13 +881,13 @@ mod tests {
                 let cell = cube::cell_at(level, c);
                 assert_eq!(lat.split(c), (cell.face as usize, cell.i as usize, cell.j as usize));
                 let nb = lat.nbr8(c);
-                for d in 0..8 {
-                    assert_eq!(nb[d], lat.nbr(c, d));
-                    assert!(lat.nbr8(nb[d]).contains(&c), "level {level}: {c} and its neighbour {d} are not mutual");
+                for (d, &k) in nb.iter().enumerate() {
+                    assert_eq!(k, lat.nbr(c, d));
+                    assert!(lat.nbr8(k).contains(&c), "level {level}: {c} and its neighbour {d} are not mutual");
                 }
-                for d in 0..4 {
-                    assert_eq!(nb[d], cube::index(cube::neighbours4(cell)[d]));
-                    let e = det::sub(cell.dir(), cube::cell_at(level, nb[d]).dir());
+                for (d, &k) in nb.iter().enumerate().take(4) {
+                    assert_eq!(k, cube::index(cube::neighbours4(cell)[d]));
+                    let e = det::sub(cell.dir(), cube::cell_at(level, k).dir());
                     let chord = det::dot(e, e).sqrt() * r;
                     assert!((lat.len(c, d) / chord - 1.0).abs() < 2e-3, "length {} against {chord}", lat.len(c, d));
                 }
