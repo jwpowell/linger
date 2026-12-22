@@ -5,6 +5,7 @@
 //! and in any order (P4); the pinned hashes in the tests check it.
 
 pub mod astro;
+pub mod bake;
 pub mod cascade;
 pub mod channel;
 pub mod coarse;
@@ -30,7 +31,7 @@ pub use wash::Wash;
 
 /// Pinned for the life of a save. Bump it whenever generated content changes, and update the
 /// pinned hashes in the same commit.
-pub const GENERATOR_VERSION: u32 = 20;
+pub const GENERATOR_VERSION: u32 = 23;
 
 pub struct Planet {
     pub seed: u64,
@@ -77,8 +78,19 @@ impl Patch {
 }
 
 impl Planet {
+    /// The planet of `seed` with its erosion solved in memory at 9.8 km cells (`Global::generate`):
+    /// for tests and tools.
     pub fn generate(seed: u64) -> Planet {
-        let global = Global::generate(seed);
+        Planet::with(Global::generate(seed))
+    }
+
+    /// The baked planet of `seed` (`Global::open`): the game's.
+    pub fn open(seed: u64) -> Planet {
+        Planet::with(Global::open(seed))
+    }
+
+    fn with(global: Global) -> Planet {
+        let seed = global.seed;
         let astro = Astronomy::generate(seed);
         let site = site::choose(&global);
         Planet { seed, global, astro, site }

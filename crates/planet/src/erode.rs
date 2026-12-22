@@ -83,6 +83,9 @@ pub struct Eroded {
     pub base: Vec<f32>,
     /// Rain (mm/yr) as it falls.
     pub rain: Vec<f32>,
+    /// Land cells, donors before receivers, in layers no cell of which drains to another. The
+    /// place of a cell inside its layer is not fixed (`order`), so nothing may depend on it.
+    pub order: Vec<u32>,
     /// What the solve did, for the tools.
     pub log: Log,
 }
@@ -178,11 +181,19 @@ impl Lattice {
         }
     }
 
-    /// Centre distance from cell `c` to its neighbour `d` (m): the gnomonic metric at the midpoint
-    /// of the step (cells shrink to 0.47 of their length at cube corners).
+    /// Centre distance from cell `c` to its neighbour `d` (m): inside a face the gnomonic metric
+    /// at the midpoint of the step (cells shrink to 0.47 of their length at cube corners).
     #[inline]
     pub fn len(&self, c: usize, d: usize) -> f64 {
-        let (_, i, j) = self.split(c);
+        let (f, i, j) = self.split(c);
+        let (ni, nj, ne) = (i as i64 + D8[d].0, j as i64 + D8[d].1, self.ne as i64);
+        if ni < 0 || ni >= ne || nj < 0 || nj >= ne {
+            // Across a face edge the neighbour's centre is not where this face's plane puts it
+            // (up to 13 % nearer, toward a corner): the chord between the two centres.
+            let at = |k: usize| cube::cell_at(self.level, k).dir();
+            let e = det::sub(at(c), at(self.at(f, ni, nj)));
+            return det::dot(e, e).sqrt() * self.radius;
+        }
         let (di, dj) = (D8[d].0 as f64, D8[d].1 as f64);
         let u = -1.0 + (i as f64 + 0.5 + 0.5 * di) * self.d;
         let v = -1.0 + (j as f64 + 0.5 + 0.5 * dj) * self.d;
@@ -494,7 +505,13 @@ struct Work {
 
 impl Work {
     fn new(n: usize, land: usize) -> Work {
-        Work { dir: vec![NONE; n], tmp: vec![NONE; n], q: vec![0.0; n], order: Vec::with_capacity(land), layers: Vec::new() }
+        Work {
+            dir: vec![NONE; n],
+            tmp: vec![NONE; n],
+            q: vec![0.0; n],
+            order: Vec::with_capacity(land),
+            layers: Vec::new(),
+        }
     }
 }
 
@@ -816,7 +833,7 @@ pub fn solve_to(g: &Global, level: u8, threads: usize) -> Eroded {
     assert_eq!(left, 0, "land outside the drainage tree");
     discharge(&lv, &mut w, false, threads);
     log.handoff = (carved, lowered / land_n.max(1) as f64, stuck, ms(t0));
-    let Work { dir, mut q, .. } = w;
+    let Work { dir, mut q, order, .. } = w;
     for c in 0..lat.n {
         if !lv.land[c] {
             q[c] = 0.0;
@@ -824,7 +841,7 @@ pub fn solve_to(g: &Global, level: u8, threads: usize) -> Eroded {
         }
     }
     log.total_ms = ms(t_all);
-    Eroded { lat, land: lv.land, h, dir, q, base: lv.base, rain: lv.rain, log }
+    Eroded { lat, land: lv.land, h, dir, q, base: lv.base, rain: lv.rain, order, log }
 }
 
 #[cfg(test)]

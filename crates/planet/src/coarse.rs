@@ -1,292 +1,279 @@
-//! The coarse levels held whole (decision 0034): level 3 from the erosion solve, levels 0 to 2 its
-//! averages. The cascade roots at level 3 and refines from there; a window at level 3 or coarser
-//! is a copy of these arrays.
+//! The solved levels held whole: the root from the erosion solve (decision 0034), every level above
+//! it its average. The cascade roots at the root and refines from there; a window at the root or
+//! coarser is a copy of these arrays. A baked planet holds them on disk (`bake`), a generated one
+//! in memory.
 //!
-//! Levels 0 to 2 are summaries of level 3: elevation and the smooth layers are 2x2 means, so
-//! every level averages exactly to its parent (I3); a plate is the plurality of its children. The
-//! drainage of a coarse cell is the largest stream leaving it: its way out is the edge that
-//! stream crosses (or, if the largest ends at a mouth inside the cell, the cell is an outlet and
-//! drains to a neighbouring sea cell, if it has one). The outflow grows strictly along a coarse
-//! chain, so the coarse tree has no cycles.
+//! Levels above the root are summaries of it: elevation and roughness are 2x2 means, so every
+//! level averages to its parent to within the rounding of an f32. The drainage of a coarse cell is
+//! the largest stream leaving it: its way out is the edge that stream crosses (or, if the largest
+//! ends at a mouth inside the cell, the cell is an outlet and drains to a neighbouring sea cell,
+//! if it has one). The outflow grows strictly along a coarse chain, so the coarse tree has no
+//! cycles. The smooth layers (uplift, rain, temperature, plates) are functions of the level-0
+//! fields at a cell's centre, the same at every level, and are not stored.
+
+use std::ops::Deref;
+use std::sync::Arc;
 
 use crate::channel::{self, Crossing};
 use crate::cube;
 use crate::erode::{self, Eroded, Lattice, par_fill};
-use crate::global::{self, Global, Plates};
+use crate::global::{self, Global};
 use crate::river;
 
-/// The level the cascade roots at.
+/// The root of a planet generated in memory (`Global::generate`): 9.8 km cells, a second or two.
 pub const ROOT: u8 = erode::LEVEL;
 
-/// A smooth layer: f32 at level 3, where it is large; f64 above it, where each value is the
-/// exact mean of its four children (the sum of four f32 values in f64 is exact).
-pub enum Field {
-    F32(Vec<f32>),
-    F64(Vec<f64>),
+/// An array of a level: in memory, or a stretch of a bake file mapped from disk.
+pub enum Buf<T: 'static> {
+    Owned(Vec<T>),
+    Mapped { map: Arc<memmap2::Mmap>, offset: usize, len: usize },
 }
 
-impl Field {
-    pub fn get(&self, k: usize) -> f64 {
+impl<T> Deref for Buf<T> {
+    type Target = [T];
+
+    fn deref(&self) -> &[T] {
         match self {
-            Field::F32(v) => v[k] as f64,
-            Field::F64(v) => v[k],
+            Buf::Owned(v) => v,
+            // SAFETY: `bake::load` checked that the stretch lies inside the map and is aligned
+            // for T, and T is f32 or u8, for which every bit pattern is a value.
+            Buf::Mapped { map, offset, len } => unsafe {
+                std::slice::from_raw_parts(map.as_ptr().add(*offset) as *const T, *len)
+            },
         }
     }
+}
 
-    fn mean(&self, kids: [usize; 4]) -> f64 {
-        kids.iter().map(|&c| self.get(c)).sum::<f64>() * 0.25
+impl<T> Default for Buf<T> {
+    fn default() -> Self {
+        Buf::Owned(Vec::new())
     }
 }
 
 /// One whole level, dense by `cube::index`.
+#[derive(Default)]
 pub struct Flat {
-    pub elev: Vec<f64>,
-    pub rough: Field,
-    pub uplift: Field,
-    /// Mean annual temperature reduced to sea level (°C).
-    pub tsl: Field,
-    /// Mean annual precipitation (mm/yr).
-    pub rain: Field,
-    pub plate: Vec<u16>,
+    /// Elevation (m).
+    pub elev: Buf<f32>,
+    /// Local relief (m): what the detail below scales with.
+    pub rough: Buf<f32>,
     /// Drainage flags (`river::DRAIN`), 0 at sea.
-    pub drain: Vec<u8>,
+    pub drain: Buf<u8>,
     /// River flags (`river::RIVER`), 0 off the rivers.
-    pub river: Vec<u8>,
+    pub river: Buf<u8>,
     /// Discharge each draining cell carries out (m³/yr), 0 at sea.
-    pub q: Vec<f64>,
-    /// Canonical out crossing at levels 0 to 2 (the largest stream's, read on the coarse edge);
-    /// empty at level 3, where `crossing` computes it as the cascade does.
-    pub cross: Vec<Crossing>,
+    pub q: Buf<f32>,
+    /// Above the root: where the cell's largest stream crosses its way out, canonical. Empty at
+    /// the root, where `Coarse::crossing` computes it as the cascade does.
+    pub cross: Buf<f32>,
 }
 
 pub struct Coarse {
-    /// Levels 0 to ROOT.
+    /// The level the erosion solve ended at, which the cascade refines from.
+    pub root: u8,
+    /// Levels 0 to `root`.
     pub levels: Vec<Flat>,
 }
 
-/// Roughness at level 3 (m): 40 m plus twice the mean step to the four edge neighbours, blurred
+/// The smooth layers of one cell at the root or above it.
+pub struct Smooth {
+    pub uplift: f64,
+    /// Mean annual temperature reduced to sea level (°C).
+    pub tsl: f64,
+    /// Mean annual precipitation (mm/yr).
+    pub rain: f64,
+    pub plate: u16,
+}
+
+/// The smooth layers at cell `k` of `level`: the level-0 uplift and rain by the spline the solve
+/// reads them with, temperature by latitude, and the plate under the cell's centre.
+pub fn smooth(g: &Global, level: u8, k: usize) -> Smooth {
+    let c = cube::cell_at(level, k);
+    // Plates: a cell whose level-0 cell and its eight neighbours share a plate takes it; near a
+    // boundary the plate field is evaluated at the cell.
+    let (i0, j0) = ((c.i >> level) as i64, (c.j >> level) as i64);
+    let p0 = g.plate[cube::index(cube::wrap(c.face, 0, i0, j0))];
+    let same =
+        (-1..=1).all(|dj| (-1..=1).all(|di| g.plate[cube::index(cube::wrap(c.face, 0, i0 + di, j0 + dj))] == p0));
+    Smooth {
+        uplift: erode::smooth_at(level, k, &g.uplift),
+        tsl: global::sea_level_temperature(c.dir()),
+        rain: erode::smooth_at(level, k, &g.precipitation),
+        plate: if same { p0 } else { g.plates.at(c.dir()) },
+    }
+}
+
+/// Roughness at the root (m): 40 m plus twice the mean step to the four edge neighbours, blurred
 /// twice, so detail below follows the solved relief.
-fn roughness(h: &[f64], lat: &Lattice, threads: usize) -> Vec<f64> {
+fn roughness(h: &[f32], lat: &Lattice, threads: usize) -> Vec<f32> {
     let land = |k: usize| h[k].max(0.0);
-    let mut r = vec![0.0; h.len()];
+    let mut r = vec![0f32; h.len()];
     par_fill(&mut r, threads, |c| {
-        let s: f64 = lat.nbr8(c)[..4].iter().map(|&k| (land(c) - land(k)).abs()).sum();
+        let s: f32 = lat.nbr8(c)[..4].iter().map(|&k| (land(c) - land(k)).abs()).sum();
         40.0 + 2.0 * s * 0.25
     });
     for _ in 0..2 {
         let prev = r.clone();
-        par_fill(&mut r, threads, |c| 0.5 * prev[c] + 0.125 * lat.nbr8(c)[..4].iter().map(|&k| prev[k]).sum::<f64>());
+        par_fill(&mut r, threads, |c| 0.5 * prev[c] + 0.125 * lat.nbr8(c)[..4].iter().map(|&k| prev[k]).sum::<f32>());
     }
     r
 }
 
-/// The four children of a cell of a level with `ne` cells per face edge (dense indices at the
-/// next level).
-fn children(k: usize, ne: usize) -> [usize; 4] {
-    let (f, r) = (k / (ne * ne), k % (ne * ne));
-    let (i, j) = (r % ne, r / ne);
-    let nf = 2 * ne;
-    [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(a, b)| f * nf * nf + (2 * j + b) * nf + 2 * i + a)
-}
-
-pub fn build(g: &Global, e: &Eroded, threads: usize) -> Coarse {
+/// The coarse levels of a solved planet. Takes the solve apart as it goes, to keep the peak low.
+pub fn build(e: Eroded, threads: usize) -> Coarse {
     let lat = e.lat;
-    assert_eq!(lat.level, ROOT);
+    let root = lat.level;
     let n = lat.n;
-    // --- Level 3 ---
-    let hs = root_ground(e, threads);
-    let rough = roughness(&hs, &lat, threads);
-    let s3 = (1u64 << ROOT) as f64;
-    let mut uplift = vec![0f32; n];
-    par_fill(&mut uplift, threads, |k| {
-        let c = cube::cell_at(ROOT, k);
-        erode::smooth0(c.face, (c.i as f64 + 0.5) / s3, (c.j as f64 + 0.5) / s3, &g.uplift) as f32
-    });
-    let mut rain = vec![0f32; n];
-    par_fill(&mut rain, threads, |k| {
-        let c = cube::cell_at(ROOT, k);
-        erode::smooth0(c.face, (c.i as f64 + 0.5) / s3, (c.j as f64 + 0.5) / s3, &g.precipitation) as f32
-    });
-    let mut tsl = vec![0f32; n];
-    par_fill(&mut tsl, threads, |k| global::sea_level_temperature(cube::cell_at(ROOT, k).dir()) as f32);
-    // Plates: a cell whose level-0 cell and its eight neighbours share a plate takes it; near a
-    // boundary the plate field is evaluated at the cell.
-    let plates = Plates::new(g.seed);
-    let mut plate = vec![0u16; n];
-    par_fill(&mut plate, threads, |k| {
-        let c = cube::cell_at(ROOT, k);
-        let (i0, j0) = ((c.i >> ROOT) as i64, (c.j >> ROOT) as i64);
-        let p0 = g.plate[cube::index(cube::wrap(c.face, 0, i0, j0))];
-        let same =
-            (-1..=1).all(|dj| (-1..=1).all(|di| g.plate[cube::index(cube::wrap(c.face, 0, i0 + di, j0 + dj))] == p0));
-        if same { p0 } else { plates.at(c.dir()) }
-    });
-    let drains = |c: usize| e.land[c];
-    let is_river = |c: usize| e.land[c] && e.q[c] as f64 >= river::RIVER_MIN_DISCHARGE;
-    let mut drain = vec![0u8; n];
-    let mut rflags = vec![0u8; n];
-    for c in 0..n {
-        if !drains(c) {
-            continue;
+    // --- The root ---
+    let elev = root_ground(&e, threads);
+    let rough = roughness(&elev, &lat, threads);
+    let Eroded { land, dir, q, .. } = e;
+    let recv = |c: usize| lat.nbr(c, dir[c] as usize);
+    let is_river = |c: usize| land[c] && q[c] as f64 >= river::RIVER_MIN_DISCHARGE;
+    let mut flags = vec![(0u8, 0u8); n];
+    par_fill(&mut flags, threads, |c| {
+        if !land[c] {
+            return (0, 0);
         }
-        let out = e.dir[c] as usize;
+        let out = dir[c] as usize;
         let (mut din, mut rin) = (0u8, 0u8);
         for (d, &k) in lat.nbr8(c)[..4].iter().enumerate() {
-            if drains(k) && e.recv(k) == c {
+            if land[k] && recv(k) == c {
                 din |= 1 << d;
                 if is_river(k) {
                     rin |= 1 << d;
                 }
             }
         }
-        drain[c] = river::drain_flags(out, din);
-        if is_river(c) {
-            rflags[c] = river::flags(out, rin);
-        }
+        (river::drain_flags(out, din), if is_river(c) { river::flags(out, rin) } else { 0 })
+    });
+    let drain: Vec<u8> = flags.iter().map(|f| f.0).collect();
+    let rflags: Vec<u8> = flags.iter().map(|f| f.1).collect();
+    drop(flags);
+    // --- Above the root: means, and the drainage summaries ---
+    let mut above: Vec<Flat> = Vec::new();
+    for l in (0..root).rev() {
+        let ll = Lattice::new(l, 1.0);
+        let mean = |v: &[f32]| {
+            let mut out = vec![0f32; ll.n];
+            par_fill(&mut out, threads, |k| (ll.children(k).iter().map(|&c| v[c] as f64).sum::<f64>() * 0.25) as f32);
+            out
+        };
+        let (me, mr) = match above.last() {
+            Some(f) => (mean(&f.elev), mean(&f.rough)),
+            None => (mean(&elev), mean(&rough)),
+        };
+        let mut flat = Flat { elev: Buf::Owned(me), rough: Buf::Owned(mr), ..Flat::default() };
+        summarise(&ll, &lat, &land, &dir, &q, &mut flat, threads);
+        above.push(flat);
     }
-    let q: Vec<f64> = (0..n).map(|c| if drains(c) { e.q[c] as f64 } else { 0.0 }).collect();
-    let mut levels = vec![Flat {
-        elev: hs,
-        rough: Field::F32(rough.iter().map(|&r| r as f32).collect()),
-        uplift: Field::F32(uplift),
-        tsl: Field::F32(tsl),
-        rain: Field::F32(rain),
-        plate,
-        drain,
-        river: rflags,
-        q,
-        cross: Vec::new(),
-    }];
-    // --- Levels 2 to 0: means and pluralities ---
-    for l in (0..ROOT).rev() {
-        let fine = levels.last().unwrap();
-        let ne = cube::cells_per_edge(l) as usize;
-        let nl = 6 * ne * ne;
-        let mean64 = |v: &[f64], k: usize| children(k, ne).iter().map(|&c| v[c]).sum::<f64>() * 0.25;
-        let mean = |v: &Field| Field::F64((0..nl).map(|k| v.mean(children(k, ne))).collect());
-        let elev: Vec<f64> = (0..nl).map(|k| mean64(&fine.elev, k)).collect();
-        let (rough, uplift, tsl, rain) = (mean(&fine.rough), mean(&fine.uplift), mean(&fine.tsl), mean(&fine.rain));
-        let plate: Vec<u16> = (0..nl)
-            .map(|k| {
-                let p = children(k, ne).map(|c| fine.plate[c]);
-                // Plurality, the lowest plate on a tie.
-                let mut best = (0usize, u16::MAX);
-                for &x in &p {
-                    let count = p.iter().filter(|&&y| y == x).count();
-                    if count > best.0 || (count == best.0 && x < best.1) {
-                        best = (count, x);
-                    }
-                }
-                best.1
-            })
-            .collect();
-        levels.push(Flat {
-            elev,
-            rough,
-            uplift,
-            tsl,
-            rain,
-            plate,
-            drain: Vec::new(),
-            river: Vec::new(),
-            q: Vec::new(),
-            cross: Vec::new(),
-        });
-    }
+    let mut levels = above;
     levels.reverse();
-    // --- Drainage summaries at levels 0 to 2 ---
-    for l in 0..ROOT {
-        summarise(l, e, &mut levels[l as usize]);
-    }
-    Coarse { levels }
+    levels.push(Flat {
+        elev: Buf::Owned(elev),
+        rough: Buf::Owned(rough),
+        drain: Buf::Owned(drain),
+        river: Buf::Owned(rflags),
+        q: Buf::Owned(q),
+        cross: Buf::default(),
+    });
+    Coarse { root, levels }
 }
 
-/// The drainage of level `l` from the level-3 tree (module comment).
-fn summarise(l: u8, e: &Eroded, flat: &mut Flat) {
-    let ne = cube::cells_per_edge(l) as usize;
-    let nl = 6 * ne * ne;
-    let sh = ROOT - l;
-    let anc = |c: cube::Cell| cube::index(cube::Cell { face: c.face, level: l, i: c.i >> sh, j: c.j >> sh });
-    // Per coarse cell: the largest outgoing link (q, edge or 4 for a mouth inside, position along
-    // the edge in the cell's local frame).
-    let mut best: Vec<(f64, u8, f64)> = vec![(-1.0, 0, 0.0); nl];
-    let sea = |k: usize| flat.elev[k] < 0.0;
-    let n3 = e.land.len();
-    for c in 0..n3 {
-        if !e.land[c] {
-            continue;
+/// The drainage of level `ll` from the root's tree (module comment).
+fn summarise(ll: &Lattice, lat: &Lattice, land: &[bool], dir: &[u8], q: &[f32], flat: &mut Flat, threads: usize) {
+    const MOUTH: u8 = 4;
+    const NO_WAY: u8 = u8::MAX;
+    let sh = (lat.level - ll.level) as usize;
+    let side = 1usize << sh;
+    let elev = &flat.elev;
+    let sea = |k: usize| elev[k] < 0.0;
+    // The coarse cell a root cell lies in.
+    let anc = |c: usize| {
+        let (f, i, j) = lat.split(c);
+        ll.at(f, (i >> sh) as i64, (j >> sh) as i64)
+    };
+    // Per coarse cell: its largest outgoing link (discharge, the edge or MOUTH for a mouth
+    // inside, the position along the edge in the cell's own frame).
+    let mut best = vec![(-1.0f32, 0u8, 0f32); ll.n];
+    par_fill(&mut best, threads, |a| {
+        let (f, ci, cj) = ll.split(a);
+        let mut best = (-1.0f32, 0u8, 0f32);
+        for jj in 0..side {
+            for ii in 0..side {
+                let (i, j) = ((ci << sh) + ii, (cj << sh) + jj);
+                let c = lat.at(f, i as i64, j as i64);
+                if !land[c] || q[c] <= best.0 {
+                    continue;
+                }
+                let d = dir[c] as usize;
+                let r = lat.nbr(c, d);
+                let b = anc(r);
+                // An exit carries the stream on into the next coarse cell, or into a coarse sea
+                // cell. A stream ending in the sea inside a cell, its own or a neighbour that is
+                // land on the whole, is a mouth: there it stops, so it is no way out.
+                if a != b && (land[r] || sea(b)) {
+                    let off = if d < 2 { jj } else { ii };
+                    best = (q[c], d as u8, (off as f32 + 0.5) / side as f32);
+                } else if !land[r] {
+                    best = (q[c], MOUTH, 0.0);
+                }
+            }
         }
-        let r = e.recv(c);
-        let cc = cube::cell_at(ROOT, c);
-        let a = anc(cc);
-        let b = anc(cube::cell_at(ROOT, r));
-        let d = e.dir[c] as usize;
-        // An exit carries the stream on into the next coarse cell, or into a coarse sea cell. A
-        // stream ending in the sea inside a cell, its own or a neighbour that is land on the
-        // whole, is a mouth: there it stops, so it is no way out.
-        let link = if a != b && (e.land[r] || sea(b)) {
-            let along = if d < 2 { cc.j } else { cc.i };
-            let off = (along - ((along >> sh) << sh)) as f64;
-            (d as u8, (off + 0.5) / (1u64 << sh) as f64)
-        } else if !e.land[r] {
-            (4u8, 0.0)
-        } else {
-            continue;
-        };
-        if e.q[c] as f64 > best[a].0 {
-            best[a] = (e.q[c] as f64, link.0, link.1);
-        }
-    }
-    let nbr = |k: usize| cube::neighbours4(cube::cell_at(l, k)).map(cube::index);
+        best
+    });
     // The way out of each land cell: its largest link's edge, or a sea neighbour for an outlet.
-    let mut out: Vec<Option<(usize, f64)>> = vec![None; nl];
-    for k in 0..nl {
-        if sea(k) || best[k].0 < 0.0 {
-            continue;
+    let mut out = vec![(NO_WAY, 0f32); ll.n];
+    par_fill(&mut out, threads, |k| {
+        let (bq, d, s) = best[k];
+        if sea(k) || bq < 0.0 {
+            (NO_WAY, 0.0)
+        } else if d < MOUTH {
+            (d, s)
+        } else {
+            match ll.nbr8(k)[..4].iter().position(|&m| sea(m)) {
+                Some(d) => (d as u8, 0.5),
+                None => (NO_WAY, 0.0),
+            }
         }
-        let (_, d, s) = best[k];
-        out[k] = if d < 4 { Some((d as usize, s)) } else { nbr(k).iter().position(|&m| sea(m)).map(|d| (d, 0.5)) };
-    }
-    let drains = |k: usize| out[k].is_some();
-    let q = |k: usize| if drains(k) { best[k].0 } else { 0.0 };
-    let is_river = |k: usize| drains(k) && best[k].0 >= river::RIVER_MIN_DISCHARGE;
-    flat.drain = vec![0; nl];
-    flat.river = vec![0; nl];
-    flat.q = (0..nl).map(q).collect();
-    flat.cross = vec![Crossing::default(); nl];
-    for k in 0..nl {
-        let Some((o, s)) = out[k] else { continue };
-        let nb = nbr(k);
+    });
+    let drains = |k: usize| out[k].0 != NO_WAY;
+    let is_river = |k: usize| drains(k) && best[k].0 as f64 >= river::RIVER_MIN_DISCHARGE;
+    let mut cells = vec![(0u8, 0u8, 0f32, 0f32); ll.n];
+    par_fill(&mut cells, threads, |k| {
+        if !drains(k) {
+            return (0, 0, 0.0, 0.0);
+        }
+        let (o, s) = (out[k].0 as usize, out[k].1 as f64);
         let (mut din, mut rin) = (0u8, 0u8);
-        for (d, &m) in nb.iter().enumerate() {
-            if let Some((om, _)) = out[m]
-                && nbr(m)[om] == k
-            {
+        for (d, &m) in ll.nbr8(k)[..4].iter().enumerate() {
+            if drains(m) && ll.nbr(m, out[m].0 as usize) == k {
                 din |= 1 << d;
                 if is_river(m) {
                     rin |= 1 << d;
                 }
             }
         }
-        flat.drain[k] = river::drain_flags(o, din);
-        if is_river(k) {
-            flat.river[k] = river::flags(o, rin);
-        }
-        let c = cube::cell_at(l, k);
-        let canon = channel::canonical(c.face, l, c.i as i64, c.j as i64, o);
-        flat.cross[k] = Crossing::clamped(if canon { s } else { 1.0 - s }, 0.0);
-    }
+        let (f, i, j) = ll.split(k);
+        let canon = channel::canonical(f as u8, ll.level, i as i64, j as i64, o);
+        let cross = Crossing::clamped(if canon { s } else { 1.0 - s }, 0.0).s as f32;
+        (river::drain_flags(o, din), if is_river(k) { river::flags(o, rin) } else { 0 }, best[k].0, cross)
+    });
+    flat.drain = Buf::Owned(cells.iter().map(|c| c.0).collect());
+    flat.river = Buf::Owned(cells.iter().map(|c| c.1).collect());
+    flat.q = Buf::Owned(cells.iter().map(|c| c.2).collect());
+    flat.cross = Buf::Owned(cells.iter().map(|c| c.3).collect());
 }
 
 impl Coarse {
     /// The canonical out crossing of draining cell `k` at `level`.
     pub fn crossing(&self, seed: u64, level: u8, k: usize) -> Crossing {
         let f = &self.levels[level as usize];
-        if level < ROOT {
-            return f.cross[k];
+        if level < self.root {
+            return Crossing::clamped(f.cross[k] as f64, 0.0);
         }
         let nbr = |c: usize| cube::neighbours4(cube::cell_at(level, c)).map(cube::index);
-        river::crossing_at(seed, level, k, &nbr, &|c| f.drain[c], &|c| f.river[c], &|c| f.q[c])
+        river::crossing_at(seed, level, k, &nbr, &|c| f.drain[c], &|c| f.river[c], &|c| f.q[c] as f64)
     }
 }
 
@@ -296,24 +283,24 @@ impl Coarse {
 /// changes sharply from one cell to the next leaves a larger step between two blocks than inside
 /// one, so a one-cell valley of the solve showed the root's lattice at every level below it
 /// (M2.5 rung 1, `relief grid`: seam 1.15 at level 4 against real ground's 1.064; 1.03 after).
-fn root_ground(e: &Eroded, threads: usize) -> Vec<f64> {
-    let mut h = vec![0.0; e.h.len()];
+fn root_ground(e: &Eroded, threads: usize) -> Vec<f32> {
+    let mut h = vec![0f32; e.h.len()];
     par_fill(&mut h, threads, |c| {
         if !e.land[c] {
-            return e.h[c] as f64;
+            return e.h[c];
         }
         let n = e.lat.nbr8(c);
         let edge: f64 = n[..4].iter().map(|&k| e.h[k] as f64).sum();
         let corner: f64 = n[4..].iter().map(|&k| e.h[k] as f64).sum();
-        (4.0 * e.h[c] as f64 + 2.0 * edge + corner) / 16.0
+        ((4.0 * e.h[c] as f64 + 2.0 * edge + corner) / 16.0) as f32
     });
-    // Receivers are lower in the solve, so in rising order each is settled before its donors.
-    let mut order: Vec<u32> = (0..h.len() as u32).filter(|&c| e.land[c as usize]).collect();
-    order.sort_unstable_by(|&a, &b| e.h[a as usize].total_cmp(&e.h[b as usize]).then(a.cmp(&b)));
-    for &c in &order {
+    // Receivers before donors, so each is settled before the cells that drain to it.
+    for &c in e.order.iter().rev() {
         let (c, r) = (c as usize, e.recv(c as usize));
-        let floor = if e.land[r] { h[r] + erode::EPS } else { erode::EPS };
-        h[c] = h[c].max(floor);
+        let floor = if e.land[r] { h[r] as f64 + erode::EPS } else { erode::EPS };
+        if (h[c] as f64) < floor {
+            h[c] = floor as f32;
+        }
     }
     h
 }

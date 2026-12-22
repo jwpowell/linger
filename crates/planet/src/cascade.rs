@@ -43,8 +43,9 @@ const GULLY_K: f64 = 0.8;
 /// 14 from 1.06 to 1.04 at two).
 const GULLY_PERIOD: f64 = 2.0;
 
-/// The level the cascade roots at: the erosion solve (decision 0034). Windows at it or above it
-/// are copies of `coarse`; finer levels refine from it.
+/// The level the cascade of a planet generated in memory roots at. A planet's own root is
+/// `Global::coarse.root`, the level its erosion solve ended at (decision 0034): windows at it or
+/// above it are copies of `coarse`; finer levels refine from it.
 pub const ROOT: u8 = crate::coarse::ROOT;
 /// On land each detail octave is at most this share of the drop across its own wavelength, so
 /// noise cannot dig closed hollows into the solved slopes and floors (decisions 0033 and 0034:
@@ -311,7 +312,7 @@ fn parent_span(i0: i64, j0: i64, w: usize, h: usize) -> (i64, i64, usize, usize)
 pub fn window(g: &Global, face: u8, level: u8, i0: i64, j0: i64, w: usize, h: usize) -> Grid {
     // Plan top-down: the rectangle each face needs at each level. Requests on one face at one
     // level merge into one rectangle, so the work never fans out across levels.
-    let r0 = level.min(ROOT);
+    let r0 = level.min(g.coarse.root);
     let mut need: Vec<[Option<Rect>; 6]> = vec![[None; 6]; level as usize + 1];
     for j in j0..j0 + h as i64 {
         for i in i0..i0 + w as i64 {
@@ -353,33 +354,32 @@ pub fn window(g: &Global, face: u8, level: u8, i0: i64, j0: i64, w: usize, h: us
 }
 
 /// The values of a rectangle inside one face at the root level or above it: copies of the coarse
-/// levels (decision 0034).
+/// levels (decision 0034), with the smooth layers read where each cell lies.
 fn root(g: &Global, face: u8, level: u8, r: Rect) -> Grid {
     let (w, h) = ((r.i1 - r.i0 + 1) as usize, (r.j1 - r.j0 + 1) as usize);
-    {
-        let co = &g.coarse;
-        let f = &co.levels[level as usize];
-        let mut out = Grid::with_capacity(face, level, r.i0, r.j0, w, h);
-        for j in r.j0..=r.j1 {
-            for i in r.i0..=r.i1 {
-                let k = cube::index(cube::Cell { face, level, i: i as u32, j: j as u32 });
-                let dr = f.drain[k];
-                out.elev.push(f.elev[k]);
-                out.rough.push(f.rough.get(k));
-                out.oct.push([0.0; 2]);
-                out.uplift.push(f.uplift.get(k));
-                out.tsl.push(f.tsl.get(k));
-                out.rain.push(f.rain.get(k));
-                out.plate.push(f.plate[k]);
-                out.river.push(f.river[k]);
-                out.flow.push(if f.river[k] != 0 { f.q[k] } else { 0.0 });
-                out.drain.push(dr);
-                out.q.push(if river::drains(dr) { f.q[k] } else { 0.0 });
-                out.cross.push(if river::drains(dr) { co.crossing(g.seed, level, k) } else { Crossing::default() });
-            }
+    let co = &g.coarse;
+    let f = &co.levels[level as usize];
+    let mut out = Grid::with_capacity(face, level, r.i0, r.j0, w, h);
+    for j in r.j0..=r.j1 {
+        for i in r.i0..=r.i1 {
+            let k = cube::index(cube::Cell { face, level, i: i as u32, j: j as u32 });
+            let dr = f.drain[k];
+            let s = crate::coarse::smooth(g, level, k);
+            out.elev.push(f.elev[k] as f64);
+            out.rough.push(f.rough[k] as f64);
+            out.oct.push([0.0; 2]);
+            out.uplift.push(s.uplift);
+            out.tsl.push(s.tsl);
+            out.rain.push(s.rain);
+            out.plate.push(s.plate);
+            out.river.push(f.river[k]);
+            out.flow.push(if f.river[k] != 0 { f.q[k] as f64 } else { 0.0 });
+            out.drain.push(dr);
+            out.q.push(if river::drains(dr) { f.q[k] as f64 } else { 0.0 });
+            out.cross.push(if river::drains(dr) { co.crossing(g.seed, level, k) } else { Crossing::default() });
         }
-        out
     }
+    out
 }
 
 /// Standard deviation of `det::grad3`, measured over a million points (det tests).
@@ -456,7 +456,7 @@ fn refine(g: &Global, parent: &Grid, face: u8, level: u8, i0: i64, j0: i64, w: u
     let octs: Vec<_> = (0..DIRECT_OCTAVES)
         .map(|k| level as i64 - k as i64)
         // Octaves of the root level and above are in the solved ground already (decision 0034).
-        .filter(|&m| m > ROOT as i64)
+        .filter(|&m| m > g.coarse.root as i64)
         .map(|m| (m as u8, detail_field(seed, m as u8)))
         .collect();
     let nc = cube::cells_per_edge(level) as f64;
@@ -1053,8 +1053,9 @@ mod layer_tests {
     #[derive(Default, Debug)]
     pub struct Agreement {
         pub cells: usize,
-        /// Worst relative error of the block mean for the exactly kept fields.
-        pub exact_rel: f64,
+        /// Worst error of the block mean for the smooth fields (uplift, sea-level temperature,
+        /// rain), in colour steps of their map layers.
+        pub smooth_steps: f64,
         pub elev_pixels: f64,
         /// Cells whose children's mean is more than a pixel off.
         pub over: usize,
@@ -1131,11 +1132,13 @@ mod layer_tests {
                     if px > 1.0 {
                         a.over += 1;
                     }
-                    for (pf, cf) in
-                        [(&parent.uplift, &child.uplift), (&parent.tsl, &child.tsl), (&parent.rain, &child.rain)]
-                    {
+                    for (pf, cf, range) in [
+                        (&parent.uplift, &child.uplift, UPLIFT_RANGE_M),
+                        (&parent.tsl, &child.tsl, TEMP_RANGE_C),
+                        (&parent.rain, &child.rain, RAIN_RANGE_MM),
+                    ] {
                         let m = ks.iter().map(|&k| cf[k]).sum::<f64>() * 0.25;
-                        a.exact_rel = a.exact_rel.max((m - pf[pk]).abs() / pf[pk].abs().max(1.0));
+                        a.smooth_steps = a.smooth_steps.max((m - pf[pk]).abs() / (range / 256.0));
                     }
                     let tm = kl.iter().map(|l| l.temperature).sum::<f64>() * 0.25;
                     let te = (tm - p.temperature).abs();
@@ -1156,13 +1159,19 @@ mod layer_tests {
         a
     }
 
-    /// The stated tolerances. Elevation, uplift, sea-level temperature and rainfall are refined so
-    /// each block keeps its parent's mean: they agree to rounding. Surface temperature is derived
+    /// The stated tolerances. Below the root uplift, sea-level temperature and rainfall are refined
+    /// so each block keeps its parent's mean; at the root and above each cell reads the smooth
+    /// level-0 field where it lies, which is its children's mean to within two colour steps of
+    /// the layer's map (a 256th of the layer's range) at level 1, where the field bends most
+    /// across a cell, and a quarter of that at each level after. Surface temperature is derived
     /// with the lapse rate over land only, so where a block straddles a coast its mean departs a
     /// little. Plates and biomes are classes: averaging up means the parent's class is the most
     /// common among its four children wherever they differ.
     use super::{ELEV_OVER_SHARE, ELEV_PIXELS};
-    const EXACT_REL: f64 = 1e-12;
+    const SMOOTH_STEPS: f64 = 2.0;
+    const UPLIFT_RANGE_M: f64 = 5000.0;
+    const TEMP_RANGE_C: f64 = 65.0;
+    const RAIN_RANGE_MM: f64 = 4000.0;
     const TEMP_MAX_C: f64 = 2.0;
     /// One colour step of the temperature layer (65 °C over 256 levels), about 0.25 °C.
     const TEMP_MEAN_C: f64 = 0.25;
@@ -1182,7 +1191,7 @@ mod layer_tests {
             assert!(a.elev_pixels <= ELEV_PIXELS, "level {level}: elevation off by {} pixels", a.elev_pixels);
             (eo, ec) = (eo + a.over, ec + a.cells);
 
-            assert!(a.exact_rel <= EXACT_REL, "level {level}: kept fields off by {:e}", a.exact_rel);
+            assert!(a.smooth_steps <= SMOOTH_STEPS, "level {level}: smooth layers off by {} steps", a.smooth_steps);
             assert!(a.temp_max <= TEMP_MAX_C, "level {level}: temperature off by {} °C", a.temp_max);
             assert!(a.temp_sum / a.cells as f64 <= TEMP_MEAN_C, "level {level}: mean temperature error");
             let share = a.biome_ok as f64 / a.biome_mixed.max(1) as f64;
@@ -1205,8 +1214,8 @@ mod layer_tests {
             for level in 1..=MAX_LEVEL {
                 let a = measure(&g, level, &pl, 24);
                 println!(
-                    "seed {seed} level {level:2}: exact {:.1e}  temp max {:.3} mean {:.4}  plate {}/{}  biome {}/{}",
-                    a.exact_rel,
+                    "seed {seed} level {level:2}: smooth {:.3} steps  temp max {:.3} mean {:.4}  plate {}/{}  biome {}/{}",
+                    a.smooth_steps,
                     a.temp_max,
                     a.temp_sum / a.cells as f64,
                     a.plate_ok,

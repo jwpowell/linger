@@ -52,7 +52,9 @@ fn world_locked(seed: u64) -> &'static World {
     let mut m = WORLDS.get_or_init(Default::default).lock().unwrap();
     m.entry(seed).or_insert_with(|| {
         let t = std::time::Instant::now();
-        let planet = Planet::generate(seed);
+        // The game's planet is baked (about a minute the first time a build opens a seed); unit
+        // tests take the quick one solved in memory.
+        let planet = if cfg!(test) { Planet::generate(seed) } else { Planet::open(seed) };
         let (patch, wash) = planet.wash(PATCH_N, PATCH_SPACING);
         let ground = Patch { heights: wash.heights.clone(), ..patch.clone() };
         log::info!(

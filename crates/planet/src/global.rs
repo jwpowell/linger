@@ -1,6 +1,6 @@
-//! The global pass (S1, at save creation): plates, uplift, elevation, climate, drainage, broad
-//! erosion and biomes on the level-0 lattice (about 78 km cells for an Earth-sized planet).
-//! Everything here is a pure function of the seed (I1) and uses only exactly rounded arithmetic (P4).
+//! The global pass: plates, uplift and climate on the level-0 lattice (about 78 km cells for an
+//! Earth-sized planet), then the erosion solve (`erode`) that makes the ground, and the level-0
+//! summary of it. Everything here is a pure function of the seed.
 
 use serde::{Deserialize, Serialize};
 
@@ -57,7 +57,10 @@ pub struct Global {
     /// Crust and convergence uplift before relief noise and erosion (m): with `relief_noise`, the
     /// base the level-3 erosion solve lifts (decision 0034), with no level-0 routing in it.
     pub base_smooth: Vec<f64>,
-    /// Levels 0 to 3 from the level-3 erosion solve, the cascade's root (decision 0034).
+    /// The plate under any direction, for levels finer than this one.
+    pub plates: Plates,
+    /// The solved levels, from level 0 to the cascade's root (decision 0034): in memory for a
+    /// generated planet, mapped from disk for a baked one.
     pub coarse: crate::coarse::Coarse,
 }
 
@@ -212,7 +215,33 @@ pub fn ocean_bodies(elev: &[f64], nbr: &[[u32; 4]], min_cells: usize) -> Vec<boo
 }
 
 impl Global {
+    /// The planet of `seed` with its erosion solved in memory at 9.8 km cells: a second or two,
+    /// for tests and tools. The game's planet is `open`.
     pub fn generate(seed: u64) -> Global {
+        Global::generate_at(seed, crate::coarse::ROOT)
+    }
+
+    /// The planet of `seed` with its erosion solved in memory down to level `root`.
+    pub fn generate_at(seed: u64, root: u8) -> Global {
+        let mut g = Global::unsolved(seed);
+        let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
+        g.coarse = crate::coarse::build(crate::erode::solve_to(&g, root, threads), threads);
+        g.summarise();
+        g
+    }
+
+    /// The baked planet of `seed`: solved to `bake::level()` (1.2 km cells) the first time a
+    /// build asks for it, which takes about a minute, and read from disk after that.
+    pub fn open(seed: u64) -> Global {
+        let mut g = Global::unsolved(seed);
+        let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
+        g.coarse = crate::bake::open(&g, crate::bake::level(), threads);
+        g.summarise();
+        g
+    }
+
+    /// Plates, uplift and climate at level 0: what the erosion solve starts from.
+    fn unsolved(seed: u64) -> Global {
         let radius_m = 6_371_000.0;
         let n = 6 * (BASE as usize) * (BASE as usize);
         let cells: Vec<Cell> = (0..n).map(|k| cube::cell_at(0, k)).collect();
@@ -342,7 +371,7 @@ impl Global {
             .collect();
 
         let temperature_sl: Vec<f64> = (0..n).map(|c| sea_level_temperature(dir[c])).collect();
-        let mut g = Global {
+        Global {
             seed,
             radius_m,
             n,
@@ -362,26 +391,25 @@ impl Global {
             roughness: Vec::new(),
             biome: Vec::new(),
             base_smooth,
-            coarse: crate::coarse::Coarse { levels: Vec::new() },
-        };
-        // --- The ground: one erosion solve at level 3, and level 0 as its summary (0034) ---
-        // Threads only split per-cell maps (P4); the erosion test checks 1 and 8 agree.
-        let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
-        let e = crate::erode::solve(&g, threads);
-        g.coarse = crate::coarse::build(&g, &e, threads);
-        drop(e);
-        let l0 = &g.coarse.levels[0];
-        g.elevation = l0.elev.clone();
-        g.drain = l0.drain.clone();
-        g.river = l0.river.clone();
-        g.discharge = l0.q.clone();
-        g.roughness = (0..n).map(|c| l0.rough.get(c)).collect();
-        g.flow_to = (0..n)
-            .map(|c| if river::drains(g.drain[c]) { g.nbr[c][river::out_dir(g.drain[c])] } else { u32::MAX })
+            plates: plates_field,
+            coarse: crate::coarse::Coarse { root: 0, levels: Vec::new() },
+        }
+    }
+
+    /// The level-0 fields that follow from the solved ground: level 0 of `coarse`.
+    fn summarise(&mut self) {
+        let n = self.n;
+        let l0 = &self.coarse.levels[0];
+        self.elevation = l0.elev.iter().map(|&e| e as f64).collect();
+        self.drain = l0.drain.to_vec();
+        self.river = l0.river.to_vec();
+        self.discharge = l0.q.iter().map(|&q| q as f64).collect();
+        self.roughness = l0.rough.iter().map(|&r| r as f64).collect();
+        self.flow_to = (0..n)
+            .map(|c| if river::drains(self.drain[c]) { self.nbr[c][river::out_dir(self.drain[c])] } else { u32::MAX })
             .collect();
-        g.temperature = (0..n).map(|c| temperature_at(g.temperature_sl[c], g.elevation[c])).collect();
-        g.biome = (0..n).map(|c| biome_of(g.temperature[c], g.precipitation[c], g.elevation[c])).collect();
-        g
+        self.temperature = (0..n).map(|c| temperature_at(self.temperature_sl[c], self.elevation[c])).collect();
+        self.biome = (0..n).map(|c| biome_of(self.temperature[c], self.precipitation[c], self.elevation[c])).collect();
     }
 
     pub fn index_of(&self, d: [f64; 3]) -> usize {
@@ -404,12 +432,11 @@ impl Global {
             h.f64(self.roughness[c]);
             h.u64(self.biome[c] as u64);
         }
-        // The root the cascade refines (decision 0034): the solved level 3.
-        let r = &self.coarse.levels[crate::coarse::ROOT as usize];
-        h.f64s(&r.elev);
-        h.f64s(&r.q);
-        for (&d, &f) in r.drain.iter().zip(&r.river) {
-            h.u64(((d as u64) << 8) | f as u64);
+        // The root the cascade refines (decision 0034).
+        let r = &self.coarse.levels[self.coarse.root as usize];
+        for k in 0..r.elev.len() {
+            h.u64(((r.elev[k].to_bits() as u64) << 32) | r.q[k].to_bits() as u64);
+            h.u64(((r.drain[k] as u64) << 8) | r.river[k] as u64);
         }
         h.hex()
     }

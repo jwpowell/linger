@@ -500,7 +500,7 @@ impl Map {
     pub fn new(gpu: MapGpu, seed: u64) -> Self {
         let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).saturating_sub(2).max(1);
         let t = Instant::now();
-        let global = Global::generate(seed);
+        let global = Global::open(seed);
         let generate_ms = t.elapsed().as_secs_f64() * 1e3;
         let mut gpu = gpu;
         let view = View::whole_planet(global.radius_m, gpu.extent.height);
@@ -530,11 +530,12 @@ impl Map {
         self.frame
     }
 
-    /// New seed: regenerate the planet. "Regenerating the planet takes under 5 s" is measured from
-    /// here until every tile the view wants has arrived.
+    /// New seed: open its planet, baking it first if this build has not (about a minute, during
+    /// which the window does not answer). `regen_ms` is measured from here until every tile the
+    /// view wants has arrived.
     pub fn regenerate(&mut self, seed: u64) {
         let t = Instant::now();
-        let global = Global::generate(seed);
+        let global = Global::open(seed);
         self.generate_ms = t.elapsed().as_secs_f64() * 1e3;
         self.seed = seed;
         self.tiles.regenerate(global, &mut self.gpu);

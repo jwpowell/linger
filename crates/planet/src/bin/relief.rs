@@ -179,7 +179,7 @@ fn image(g: &Global, c: usize, level: u8, side: usize, path: &str) {
 fn generated(seed: u64) {
     let refs: Vec<Entry> =
         std::fs::read_to_string(REF_PATH).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
-    let g = Global::generate(seed);
+    let g = Global::open(seed);
     header();
     let mut last = "";
     for (kind, c) in places(&g) {
@@ -238,7 +238,7 @@ fn channel_stats(g: &Global, c: usize, level: u8, side: usize) -> (f64, f64, usi
 }
 
 fn channels(seed: u64) {
-    let g = Global::generate(seed);
+    let g = Global::open(seed);
     println!("{:12} {:22} {:>5} {:>6} {:>8} {:>6}", "kind", "region", "level", "hack", "Amax km²", "heads");
     for (kind, c) in places(&g) {
         let d = g.dir[c];
@@ -299,7 +299,7 @@ fn hollows_cmd(args: &[String]) {
     }
     let seed: u64 = args[2].parse().unwrap();
     let c: usize = args[3].parse().unwrap();
-    let g = Global::generate(seed);
+    let g = Global::open(seed);
     let level: u8 = std::env::var("HOLLOW_LEVEL").ok().and_then(|s| s.parse().ok()).unwrap_or(11);
     let side: usize = std::env::var("HOLLOW_SIDE").ok().and_then(|s| s.parse().ok()).unwrap_or(1024);
     let cell = cube::cell_at(0, c);
@@ -312,35 +312,6 @@ fn hollows_cmd(args: &[String]) {
     println!("seed {seed} cell {c} {side} px, {dx:.1} m: {share:.3} in hollows");
 }
 
-/// Hillshade with hollows in orange, as RGB rows, each cell drawn `up` x `up` pixels.
-fn shade_rgb(h: &[f64], side: usize, dx: f64, up: usize) -> Vec<[u8; 3]> {
-    let hol = relief::hollows(h, side, side, 2.0);
-    let mut out = vec![[0u8; 3]; side * up * side * up];
-    for j in 0..side {
-        for i in 0..side {
-            let e = |a: usize, b: usize| h[b.clamp(0, side - 1) * side + a.clamp(0, side - 1)];
-            let gx = (e(i + 1, j) - e(i.saturating_sub(1), j)) / (2.0 * dx);
-            let gy = (e(i, j + 1) - e(i, j.saturating_sub(1))) / (2.0 * dx);
-            let l = [-0.5, -0.5, std::f64::consts::FRAC_1_SQRT_2];
-            let v = (-gx * l[0] - gy * l[1] + l[2]) / (gx * gx + gy * gy + 1.0).sqrt();
-            let g = v.clamp(0.0, 1.0) * 235.0 + 20.0;
-            let px = if h[j * side + i] < 0.0 {
-                [40.0, 60.0, 90.0]
-            } else if hol[j * side + i] {
-                [0.45 * g + 0.55 * 244.0, 0.45 * g + 0.55 * 114.0, 0.45 * g + 0.55 * 48.0]
-            } else {
-                [g, g, g]
-            };
-            for y in 0..up {
-                for x in 0..up {
-                    out[(j * up + y) * side * up + i * up + x] = px.map(|c| c as u8);
-                }
-            }
-        }
-    }
-    out
-}
-
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     match args.get(1).map(|s| s.as_str()) {
@@ -350,14 +321,14 @@ fn main() {
         }
         Some("img") => {
             let seed = args[2].parse().unwrap();
-            let g = Global::generate(seed);
+            let g = Global::open(seed);
             let c = args[3].parse().unwrap();
             let level = args[4].parse().unwrap();
             image(&g, c, level, 1024, &args[5]);
         }
         Some("shade") => shade_cmd(&args),
         Some("places") => {
-            let g = Global::generate(args.get(2).and_then(|s| s.parse().ok()).unwrap_or(1));
+            let g = Global::open(args.get(2).and_then(|s| s.parse().ok()).unwrap_or(1));
             for (kind, c) in places(&g) {
                 let (la, lo) = lat_lon(g.dir[c]);
                 println!("{kind:12} {la:7.2} {lo:8.2} elevation {:6.0} uplift {:6.0}", g.elevation[c], g.uplift[c]);
@@ -421,7 +392,7 @@ fn grid_cmd(args: &[String]) {
         .map(|s| s.split(',').map(|x| x.parse().unwrap()).collect())
         .unwrap_or_else(|| vec![0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 16, 18]);
     let worst_n: usize = std::env::var("GRID_WORST").ok().and_then(|s| s.parse().ok()).unwrap_or(0);
-    let g = Global::generate(seed);
+    let g = Global::open(seed);
     let pl = grid_places(&g, 4);
     println!(
         "seed {seed}: {} land places; pass when every block size's mean seam < {SEAM_MEAN}, the median place's \
@@ -606,7 +577,7 @@ fn drain_cmd(args: &[String]) {
         .map(|s| s.split(',').map(|x| x.parse().unwrap()).collect())
         .unwrap_or_else(|| (0..=14).chain([16, 18]).collect());
     let worst_n: usize = std::env::var("DRAIN_WORST").ok().and_then(|s| s.parse().ok()).unwrap_or(0);
-    let g = Global::generate(seed);
+    let g = Global::open(seed);
     let pl = grid_places(&g, 4);
     println!("seed {seed}: {} land places, hollows deeper than {DRAIN_DEPTH} m or DRAIN_REL x cell", pl.len());
     println!(
@@ -760,7 +731,7 @@ fn cross_cmd(args: &[String]) {
     let seed: u64 = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(7);
     let levels: Vec<u8> =
         args.get(3).map(|s| s.split(',').map(|x| x.parse().unwrap()).collect()).unwrap_or_else(|| vec![6, 9, 12]);
-    let g = Global::generate(seed);
+    let g = Global::open(seed);
     let pl = grid_places(&g, 4);
     println!("seed {seed}: crossings on the lines of level L-m over crossings on lines offset half a cell");
     for &level in &levels {
@@ -864,7 +835,7 @@ fn erode_cmd(args: &[String]) {
     }
     let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
     let t = std::time::Instant::now();
-    let g = Global::generate(seed);
+    let g = Global::generate_at(seed, 0);
     let t_global = t.elapsed().as_secs_f64() * 1e3;
     let e = erode::solve_to(&g, level, threads);
     println!(
