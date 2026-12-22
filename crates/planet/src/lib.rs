@@ -14,6 +14,7 @@ pub mod det;
 pub mod erode;
 pub mod global;
 pub mod micro;
+pub mod region;
 pub mod relief;
 pub mod river;
 pub mod site;
