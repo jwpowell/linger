@@ -14,6 +14,7 @@
 //!                         SPAN_M across at the centre, PX pixels, lit and exaggerated as the centre square
 //!                         of a 2560 x 1440 map window (M2.5 rung 3: reference beside our ranges)
 //! relief places [seed]   the land places the probes use, by kind, as lat lon for the map
+//! relief site [seed]      where the game's site is on the baked planet, as lat,lon, and why
 //! relief chan [seed]      Hack's exponent of the carried drainage network (decision 0025)
 //! relief erode [seed [lat,lon]]  the erosion solve alone at ERODE_LEVEL (default the root; 6 is 1.2 km
 //!                         cells): stage times, convergence, valley headings, heights and slopes; writes
@@ -340,6 +341,12 @@ fn main() {
                 let (la, lo) = lat_lon(g.dir[c]);
                 println!("{kind:12} {la:7.2} {lo:8.2} elevation {:6.0} uplift {:6.0}", g.elevation[c], g.uplift[c]);
             }
+        }
+        Some("site") => {
+            let g = Global::open_bare(args.get(2).and_then(|s| s.parse().ok()).unwrap_or(1));
+            let site = linger_planet::site::choose(&g);
+            let (la, lo) = lat_lon(site.dir);
+            println!("{la:.3},{lo:.3} at {:.0} m: {}", site.elevation_m, site.why);
         }
         Some("chan") => channels(args.get(2).and_then(|s| s.parse().ok()).unwrap_or(1)),
         Some("hollows") => hollows_cmd(&args),

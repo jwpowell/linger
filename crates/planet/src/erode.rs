@@ -57,11 +57,16 @@ const OCEAN_CELLS: usize = global::MIN_OCEAN_CELLS;
 /// Width of a bucket of the flood's queue (m).
 const FLOOD_STEP: f32 = 0.25;
 /// Basin and range (`global::Blocks`). Inside a province the rise a step gives depends on the
-/// block alone, not on how high the province stands: BLOCK_LIFT.0 on a basin's floor and
-/// BLOCK_LIFT.1 more at a crest at full throw (m). A floor is sediment: only a wash that gathers
-/// APRON_AREA (m²) cuts a channel in it, and the rest stands on the washes as an apron at the one
-/// slope that area gives, about 2 in 100.
-const BLOCK_LIFT: (f64, f64) = (200.0, 500.0);
+/// block alone, not on how high the province stands: BLOCK_LIFT.1 over a range (m), and on a
+/// basin's floor from BLOCK_LIFT.0 at the foot of the ranges down to BLOCK_FLOOR_LOW of that in
+/// the middle of a wide basin. A floor is sediment: only a wash that gathers APRON_AREA (m²)
+/// cuts a channel in it, and the rest stands on the washes as an apron at the slope that area
+/// gives, about 3 in 100 under a range and well under 1 far from one. So a floor falls away from
+/// its ranges to the middle of its basin, as the sediment came. (With one rise for all of a
+/// floor its washes ran anywhere, some along the foot of a range, and the apron fell toward the
+/// range there: a moat.)
+const BLOCK_LIFT: (f64, f64) = (300.0, 500.0);
+const BLOCK_FLOOR_LOW: f64 = 0.2;
 pub const APRON_AREA: f64 = 3.0e7;
 /// Blocks are in the ground at a level only if a range and a basin together span this many of
 /// its cells, and in full from a half more: coarser cells cannot hold them.
@@ -419,7 +424,8 @@ impl<'a> Tectonics<'a> {
             return (regional as f32, lift(regional) as f32, 0);
         }
         let base = regional + p * global::BLOCK_THROW_M * (0.25 + 0.75 * b.s);
-        let (plain, block) = (lift(regional), BLOCK_LIFT.0 + BLOCK_LIFT.1 * b.rise);
+        let floor = BLOCK_LIFT.0 * (BLOCK_FLOOR_LOW + (1.0 - BLOCK_FLOOR_LOW) * b.supply);
+        let (plain, block) = (lift(regional), floor + (BLOCK_LIFT.0 + BLOCK_LIFT.1 - floor) * b.rise);
         (base as f32, (plain + p * (block - plain)) as f32, (255.0 * p * b.floor + 0.5) as u8)
     }
 }

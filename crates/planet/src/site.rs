@@ -15,10 +15,24 @@ use crate::river;
 
 /// Level used to find the foot of the slope (about 600 m cells).
 const FOOT_LEVEL: u8 = 7;
-/// What holding a dry lake bed is worth to a cell, in metres of rise.
+/// What being basin and range with a dry lake bed is worth to a cell, in metres of rise.
 const BED_BONUS: f64 = 3000.0;
+/// The least and the most of such a cell that is basin floor: it has both floors and ranges.
+const FLOOR_SHARE: (f64, f64) = (0.3, 0.7);
+/// The level a cell's basin floor is counted at (4.9 km cells).
+const SHARE_LEVEL: u8 = 4;
 /// Cells of FOOT_LEVEL within which a basin floor's mountain front is looked for (5 km).
 const FRONT_REACH: i64 = 8;
+
+/// The share of level-0 cell `cell` that is basin floor.
+fn floor_share(tect: &erode::Tectonics, cell: Cell) -> f64 {
+    let side = 1u32 << SHARE_LEVEL;
+    let floor = |k: u32| {
+        let c = Cell { face: cell.face, level: SHARE_LEVEL, i: cell.i * side + k % side, j: cell.j * side + k / side };
+        tect.at(c).2 == u8::MAX
+    };
+    (0..side * side).filter(|&k| floor(k)).count() as f64 / (side * side) as f64
+}
 
 /// Whether level-0 cell `cell` holds dry lake bed: ground of the root level above the sea that
 /// drains nowhere.
@@ -59,6 +73,7 @@ pub struct Site {
 
 pub fn choose(g: &Global) -> Site {
     let n = BASE as i64;
+    let tect = erode::Tectonics::new(g);
     let mut best: Option<(f64, usize, String)> = None;
     for pass in 0..3 {
         for c in 0..g.n {
@@ -87,7 +102,10 @@ pub fn choose(g: &Global) -> Site {
             if rise < 400.0 {
                 continue;
             }
-            let bed = holds_bed(g, cell);
+            let bed = holds_bed(g, cell) && {
+                let share = floor_share(&tect, cell);
+                share >= FLOOR_SHARE.0 && share <= FLOOR_SHARE.1
+            };
             let score = rise - (g.precipitation[c] - 120.0).abs() + if bed { BED_BONUS } else { 0.0 };
             if best.as_ref().is_none_or(|b| score > b.0) {
                 let why = format!(
@@ -95,7 +113,7 @@ pub fn choose(g: &Global) -> Site {
                     g.biome[c],
                     e,
                     rise,
-                    if bed { " and a dry lake bed" } else { "" }
+                    if bed { ", basin and range with a dry lake bed" } else { "" }
                 );
                 best = Some((score, c, why));
             }
@@ -113,7 +131,7 @@ pub fn choose(g: &Global) -> Site {
     let k = 1i64 << FOOT_LEVEL;
     let (i0, j0) = (cell.i as i64 * k, cell.j as i64 * k);
     let pad = FRONT_REACH;
-    let (side, tect) = (k as usize + 2 * pad as usize, erode::Tectonics::new(g));
+    let side = k as usize + 2 * pad as usize;
     let grid = cascade::window(g, cell.face, FOOT_LEVEL, i0 - pad, j0 - pad, side, side);
     let rise_within = |i: i64, j: i64, r: i64| {
         let e = grid.at(i, j).0;

@@ -109,6 +109,9 @@ pub struct Block {
     pub rise: f64,
     /// How much of the ground is basin floor (sediment), from 0 to 1.
     pub floor: f64,
+    /// How near a floor is to the ranges that feed it: 1 at their foot, 0 in the middle of a
+    /// wide basin.
+    pub supply: f64,
 }
 
 /// A range and a basin together across the strike (m), about.
@@ -181,14 +184,17 @@ impl Blocks {
         let along = radius_m / BLOCK_LATTICE_M.1;
         let q = [across / BLOCK_LATTICE_M.0, dot(d, e1) * along, dot(d, e2) * along];
         let (broad, t) = self.shape(family, [q[0] - BLOCK_LEAN * self.shape(family, q).1, q[1], q[2]]);
+        // A range rises as a block, the more the larger it is, and only where the broad surface
+        // is not low: the outline's own highs out on a basin's floor stood as thin blades.
+        let rise = step((t - 0.05) / 0.35) * (0.65 + 0.35 * t.clamp(0.0, 1.5)) * step((broad + 0.45) / 0.2);
         Block {
             strength,
             s: (broad / 1.2).clamp(-1.25, 1.25),
-            // A range rises as a block, the more the larger it is.
-            rise: step((t - 0.05) / 0.5) * (0.65 + 0.35 * t.clamp(0.0, 1.5)),
-            // The floor ends where the rise begins: sediment on rising ground stood as smooth
-            // blades beside the ranges.
-            floor: 1.0 - step((t + 0.1) / 0.15),
+            rise,
+            // Whatever hardly rises is floor. (Rock that rose a little was too low to be cut by
+            // gullies and stood on the floors as smooth blades and lens-shaped mounds.)
+            floor: 1.0 - step((rise - 0.02) / 0.1),
+            supply: step((t + 1.3) / 1.2),
         }
     }
 }
