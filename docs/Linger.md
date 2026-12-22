@@ -42,6 +42,11 @@ How the generator meets the rule is a design, and it is Claude's to change. The 
   solved in a window half as wide as the one above it, about one centre (a nest: 2,500 km of 600 m cells down to
   157 km of 38 m cells), so the land either side of any window's edge differs by one octave of detail and no
   window shows as a patch. Each window's ground fades into the land around it over a tenth of its width.
+- **Basin and range is decided in the bake**, where orbit can see it. In some provinces (dry land is likelier to
+  be one) the crust is broken into long blocks some 30 km apart: the ones that rise are ranges, the ones that sink
+  are basin floors, which are sediment and stand on their washes as smooth aprons. A hollow of the crust that is
+  deep and dry keeps a dry lake bed at its lowest ground: a level bed that drains nowhere, which everything
+  around it is graded to as other land is graded to the sea. The region's nest sharpens all of it.
 - **Below what the solves reach, detail is added on demand** by local rules, each level adding only what the
   level above could not show.
 
@@ -219,7 +224,8 @@ Where the generator stands (2026-12-22, after the bake landed): one erosion solv
 planet roots everything. It takes about a minute for a new seed and is kept on disk (8 GB a planet). Finer levels
 add local detail (noise held by slope, gullies down the solved slopes), from 600 m cells down.
 One region around the site is solved again, level by level in a nest of windows down to 38 m cells (22 s,
-1.6 GB), and read through the same levels.
+1.6 GB), and read through the same levels. Since 2026-12-22 the bake has basin and range provinces and dry lake
+beds, and the site is a desert basin floor under a range front.
 
 ## Decisions
 

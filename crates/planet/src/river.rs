@@ -654,7 +654,7 @@ pub mod tests {
                 let back = (0..4).find(|&d| nbr_root(k)[d] == c).unwrap();
                 assert!(enters_from(f.river[k], back));
             } else {
-                assert!(f.elev[k] < 0.0, "a river ends only at the sea");
+                assert!(!drains(f.drain[k]), "a river ends only at the sea or on a dry lake bed");
             }
             // Coarser levels: the cell holding it is a river cell, or the sea.
             let cc = cube::cell_at(ROOT, c);

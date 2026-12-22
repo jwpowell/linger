@@ -862,6 +862,9 @@ fn erode_cmd(args: &[String]) {
             l.ms[3],
             l.steps.len()
         );
+        if l.sinks.0 > 0 {
+            println!("    dry lake beds: {} cells in {} beds", l.sinks.0, l.sinks.1);
+        }
         let s: Vec<String> = l.steps.iter().map(|(c, m)| format!("{c:.3}/{m:.4}")).collect();
         println!("    receivers changed / height change per step: {}", s.join(" "));
         if l.level >= 4 {
@@ -877,6 +880,22 @@ fn erode_cmd(args: &[String]) {
     );
     let lat = e.lat;
     let (ne, nf) = (lat.ne, lat.nf);
+    // Dry lake beds: how much of the ground they are, and where a few of them lie.
+    let beds: Vec<usize> = (0..lat.n).filter(|&c| e.sink(c)).collect();
+    if !beds.is_empty() {
+        let places: Vec<String> = (0..12)
+            .map(|k| {
+                let c = beds[(k * 2 + 1) * beds.len() / 24];
+                let (la, lo) = lat_lon(cube::cell_at(level, c).dir());
+                format!("{la:.2},{lo:.2} ({:.0} m)", e.h[c])
+            })
+            .collect();
+        println!(
+            "  dry lake bed {:.4} of land and bed; some at {}",
+            beds.len() as f64 / (beds.len() + land_n) as f64,
+            places.join("  ")
+        );
+    }
     let pits = (0..lat.n).filter(|&c| e.land[c] && e.h[c] as f64 <= e.level_of(e.recv(c))).count();
     // Heights and slopes over a sample of land.
     let sample = || (0..lat.n).step_by(1 << (2 * level.saturating_sub(3))).filter(|&c| e.land[c]);

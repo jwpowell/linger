@@ -53,7 +53,7 @@ use crate::coarse::Buf;
 use crate::cube;
 use crate::det;
 use crate::erode::{self, Lattice, Level, Work};
-use crate::global::{self, Global};
+use crate::global::Global;
 use crate::river;
 
 /// The level a region is solved to: 38 m cells.
@@ -243,7 +243,7 @@ fn sweep(lv: &Level, h: &mut [f32], w: &mut Work, qmin: &[f32], threads: usize) 
             // SAFETY: c is written by this call alone; its receiver lies in a finished layer.
             let (hc, hr) = unsafe { (hs.get(c) as f64, hs.get(r) as f64) };
             let f = kdt * (q[c].max(qmin[c]) as f64).powf(erode::M) / len;
-            let hu = hc + erode::lift(lv.base[c] as f64);
+            let hu = hc + lv.lift[c] as f64;
             let new = ((hu + f * hr) / (1.0 + f)).min(hr + CHANNEL_MAX * len).max(hr + erode::EPS);
             unsafe { hs.set(c, new as f32) };
         });
@@ -477,6 +477,8 @@ pub struct Region {
 struct Raw {
     lat: Lattice,
     h: Vec<f32>,
+    /// The cells that are dry lake bed.
+    bed: Vec<bool>,
 }
 
 impl Region {
@@ -508,7 +510,14 @@ impl Region {
         let lat = wide.lattice(g, root);
         let flat = &g.coarse.levels[root as usize];
         let h = (0..lat.n).map(|c| flat.elev[cube::index(lat.cell(c))].max(0.0)).collect();
-        let mut above = Raw { lat, h };
+        // The bake's dry lake beds: ground above the sea that drains nowhere.
+        let bed = (0..lat.n)
+            .map(|c| {
+                let k = cube::index(lat.cell(c));
+                flat.elev[k] >= 0.0 && !river::drains(flat.drain[k])
+            })
+            .collect();
+        let mut above = Raw { lat, h, bed };
         for l in root + 1..=level {
             let t = std::time::Instant::now();
             let (sheet, raw) = solve_level(g, &reg, win.grown(g, level - l), l, &above, threads);
@@ -606,6 +615,28 @@ fn solve_level(g: &Global, reg: &Region, win: Window, l: u8, above: &Raw, thread
     let flat = &g.coarse.levels[root as usize];
     let sea0: Vec<bool> = (0..rl.n).map(|a| flat.elev[cube::index(rl.cell(a))] < 0.0).collect();
     let baked: Vec<f32> = (0..rl.n).map(|a| flat.elev[cube::index(rl.cell(a))].max(0.0)).collect();
+    // The bake's dry lake beds: ground that drains nowhere. They stay level, at the bake's
+    // height, and the land around them is graded to them as the land by the sea is to the sea.
+    // Their outlines grow rounder level by level (`erode::bed_under`).
+    let bed0: Vec<bool> = (0..rl.n)
+        .map(|a| {
+            let k = cube::index(rl.cell(a));
+            flat.elev[k] >= 0.0 && !river::drains(flat.drain[k])
+        })
+        .collect();
+    let p0 = above.lat.cell(0);
+    let mut bed_level = vec![f32::NAN; lat.n];
+    erode::par_fill(&mut bed_level, threads, |c| {
+        let (f, i, j) = lat.split(c);
+        let (gi, gj) = (i0 + i as i64, j0 + j as i64);
+        let (pi, pj) = ((gi >> 1) - p0.i as i64, (gj >> 1) - p0.j as i64);
+        erode::bed_under((gi & 1 == 1, gj & 1 == 1), |di, dj| {
+            let p = above.lat.at(f, pi + di, pj + dj);
+            (above.bed[p], above.h[p])
+        })
+        .unwrap_or(f32::NAN)
+    });
+    let bed = |c: usize| !bed_level[c].is_nan();
     let edge = Edge::new(g, win, l, Buf::Owned(shore(&sea0, win.ne)));
     // The root cell a cell lies in.
     let anc = |c: usize| {
@@ -630,16 +661,16 @@ fn solve_level(g: &Global, reg: &Region, win: Window, l: u8, above: &Raw, thread
         }
     }
     let mut land = vec![false; lat.n];
-    erode::par_fill(&mut land, threads, |c| !on_rim(&lat, c) && !sea0[anc(c)]);
-    // Base and rain as the planet's solve reads them, at the cell.
-    let noise = global::relief_noise(seed);
+    erode::par_fill(&mut land, threads, |c| !on_rim(&lat, c) && !sea0[anc(c)] && !bed(c));
+    // Tectonics and rain as the planet's solve reads them, at the cell.
+    let tect = erode::Tectonics::new(g);
     let scale = (1u64 << l) as f64;
-    let mut base = vec![0f32; lat.n];
-    erode::par_fill(&mut base, threads, |c| {
-        let cell = lat.cell(c);
-        let (x, y) = ((cell.i as f64 + 0.5) / scale, (cell.j as f64 + 0.5) / scale);
-        (erode::smooth0(cell.face, x, y, &g.base_smooth) + global::RELIEF_NOISE_M * noise.at(cell.dir())) as f32
-    });
+    let mut all = vec![(0f32, 0f32, 0u8); lat.n];
+    erode::par_fill(&mut all, threads, |c| tect.at(lat.cell(c)));
+    let base: Vec<f32> = all.iter().map(|b| b.0).collect();
+    let lift: Vec<f32> = all.iter().map(|b| b.1).collect();
+    let apron: Vec<u8> = all.iter().map(|b| b.2).collect();
+    drop(all);
     let mut rain = vec![0f32; lat.n];
     erode::par_fill(&mut rain, threads, |c| {
         let cell = lat.cell(c);
@@ -650,11 +681,13 @@ fn solve_level(g: &Global, reg: &Region, win: Window, l: u8, above: &Raw, thread
     erode::par_update(&mut h, threads, |c, v| {
         if sea0[anc(c)] {
             *v = 0.0;
+        } else if bed(c) {
+            *v = bed_level[c];
         } else if land[c] {
             *v = v.max(erode::EPS as f32);
         }
     });
-    let lv = Level { lat, land, base, rain, inflow };
+    let lv = Level { lat, land, base, lift, apron, rain, inflow };
     erode::flood(&lv, &mut h, seed, 8, threads);
     let land_n = lv.land.iter().filter(|&&x| x).count();
     let mut w = Work::new(lat.n, land_n);
@@ -669,11 +702,12 @@ fn solve_level(g: &Global, reg: &Region, win: Window, l: u8, above: &Raw, thread
             return (0.0, 0.0);
         }
         let rain = lv.cut_rain(c) * 1e-3;
-        let lift = erode::lift(lv.base[c] as f64);
+        let lift = lv.lift[c] as f64;
         let slope = lift / (kdt * (rain * AREA_LOW).powf(erode::M));
         let t = ((slope.ln() - LOW_SLOPE.ln()) / (RANGE_SLOPE.ln() - LOW_SLOPE.ln())).clamp(0.0, 1.0);
         let t = t * t * (3.0 - 2.0 * t);
-        let qmin = rain * (AREA_LOW.ln() + t * (AREA_RANGE.ln() - AREA_LOW.ln())).exp();
+        // A basin's floor is cut only by the washes the planet's solve cut it with.
+        let qmin = (rain * (AREA_LOW.ln() + t * (AREA_RANGE.ln() - AREA_LOW.ln())).exp()).max(lv.apron_q(c));
         let stands = ROCK_SLOPE * (1.0 + ROCK_VARY * (2.0 * rock.at(lat.cell(c).dir())).clamp(-1.0, 1.0));
         let s = (lift / (kdt * qmin.powf(erode::M))).min(stands);
         (qmin as f32, (s * 0.5 * (lat.len(c, 0) + lat.len(c, 2))) as f32)
@@ -690,15 +724,19 @@ fn solve_level(g: &Global, reg: &Region, win: Window, l: u8, above: &Raw, thread
         hillsides(&lv, &mut h, &w.q, &qmin, &rise, threads);
     }
     drop((qmin, rise));
-    let raw = Raw { lat, h: h.clone() };
+    let raw = Raw { lat, h: h.clone(), bed: (0..lat.n).map(bed).collect() };
     // Hillsides stand on the channels, so the land is higher than the bake, whose cells are
     // channels: by 280 m at the median in a high range at 38 m cells. The rise of each of the
     // bake's cells, subdivided smoothly, comes out again. The ground keeps its shape and its
     // means over the bake's cells stay near the bake (the promise). The next level starts from
     // the ground as it stood before this.
+    // Beside a dry lake bed the ground stays as the solve graded it to the bed: the bake's cell
+    // there is a point of that grade, not its mean, and taking the difference out left a step
+    // around the bed.
+    let calm = shore(&bed0, win.ne);
     let mut drift = vec![0f32; rl.n];
     erode::par_fill(&mut drift, threads, |a| {
-        if sea0[a] {
+        if sea0[a] || calm[a] <= 0.0 {
             return 0.0;
         }
         let (ai, aj) = (a % win.ne, a / win.ne);
@@ -708,7 +746,7 @@ fn solve_level(g: &Global, reg: &Region, win: Window, l: u8, above: &Raw, thread
                 m += h[j * n + i] as f64;
             }
         }
-        (m / (side * side) as f64 - baked[a] as f64) as f32
+        (m / (side * side) as f64 - baked[a] as f64) as f32 * calm[a]
     });
     let mut dl = rl;
     for k in root + 1..=l {
@@ -738,7 +776,8 @@ fn solve_level(g: &Global, reg: &Region, win: Window, l: u8, above: &Raw, thread
     // --- The sheet ---
     let mut elev = vec![f32::NAN; lat.n];
     erode::par_fill(&mut elev, threads, |c| {
-        if !land[c] {
+        // The region holds its land and the dry lake beds inside its rim.
+        if !land[c] && (on_rim(&lat, c) || !bed(c)) {
             return f32::NAN;
         }
         let s = side as f64;

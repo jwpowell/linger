@@ -297,7 +297,8 @@ fn root_ground(e: &Eroded, threads: usize) -> Vec<f32> {
     // Receivers before donors, so each is settled before the cells that drain to it.
     for &c in e.order.iter().rev() {
         let (c, r) = (c as usize, e.recv(c as usize));
-        let floor = if e.land[r] { h[r] as f64 + erode::EPS } else { erode::EPS };
+        // Above the sea at 0, or above a dry lake bed, which the softening left as it was.
+        let floor = if e.land[r] || e.sink(r) { h[r] as f64 } else { 0.0 } + erode::EPS;
         if (h[c] as f64) < floor {
             h[c] = floor as f32;
         }

@@ -1,16 +1,41 @@
-//! Choosing the starting place and the local frame around it. For the POC the place is a dry
-//! desert wash at the foot of a rocky slope, so the search looks for a hot-desert cell on a
-//! mountain front, then for the foot of the steepest slope inside it at about 600 m resolution.
+//! Choosing the starting place and the local frame around it. The place is a desert basin under
+//! a mountain front (M3), so the search looks for a hot-desert cell with high ground near it,
+//! best one that holds a dry lake bed, then inside it at about 600 m resolution for basin floor
+//! at the foot of the biggest rise (or, where there is no basin floor, the foot of the steepest
+//! slope).
 
 use serde::{Deserialize, Serialize};
 
 use crate::cascade;
 use crate::cube::{self, BASE, Cell};
 use crate::det::{cross, dot, norm, scale, sub};
+use crate::erode;
 use crate::global::{Biome, Global};
+use crate::river;
 
 /// Level used to find the foot of the slope (about 600 m cells).
 const FOOT_LEVEL: u8 = 7;
+/// What holding a dry lake bed is worth to a cell, in metres of rise.
+const BED_BONUS: f64 = 3000.0;
+/// Cells of FOOT_LEVEL within which a basin floor's mountain front is looked for (5 km).
+const FRONT_REACH: i64 = 8;
+
+/// Whether level-0 cell `cell` holds dry lake bed: ground of the root level above the sea that
+/// drains nowhere.
+fn holds_bed(g: &Global, cell: Cell) -> bool {
+    let root = g.coarse.root;
+    let flat = &g.coarse.levels[root as usize];
+    let side = 1u32 << root;
+    (0..side * side).any(|k| {
+        let c = cube::index(Cell {
+            face: cell.face,
+            level: root,
+            i: cell.i * side + k % side,
+            j: cell.j * side + k / side,
+        });
+        flat.elev[c] >= 0.0 && !river::drains(flat.drain[c])
+    })
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Site {
@@ -62,9 +87,16 @@ pub fn choose(g: &Global) -> Site {
             if rise < 400.0 {
                 continue;
             }
-            let score = rise - (g.precipitation[c] - 120.0).abs();
+            let bed = holds_bed(g, cell);
+            let score = rise - (g.precipitation[c] - 120.0).abs() + if bed { BED_BONUS } else { 0.0 };
             if best.as_ref().is_none_or(|b| score > b.0) {
-                let why = format!("{:?} at {:.0} m with ground {:.0} m higher within 160 km", g.biome[c], e, rise);
+                let why = format!(
+                    "{:?} at {:.0} m with ground {:.0} m higher within 160 km{}",
+                    g.biome[c],
+                    e,
+                    rise,
+                    if bed { " and a dry lake bed" } else { "" }
+                );
                 best = Some((score, c, why));
             }
         }
@@ -75,29 +107,44 @@ pub fn choose(g: &Global) -> Site {
     let (_, c, why) = best.expect("the planet has no dry land for a wash");
     let cell = cube::cell_at(0, c);
 
-    // Foot of the slope: inside the cell, the low point with the biggest rise within three cells.
+    // Inside the cell: basin floor with the biggest rise within FRONT_REACH cells, a mountain
+    // front seen from the basin. Without basin floor, the foot of the steepest slope: the low
+    // point with the biggest rise within three cells.
     let k = 1i64 << FOOT_LEVEL;
     let (i0, j0) = (cell.i as i64 * k, cell.j as i64 * k);
-    let grid = cascade::window(g, cell.face, FOOT_LEVEL, i0 - 3, j0 - 3, k as usize + 6, k as usize + 6);
-    let mut foot = (f64::MIN, i0, j0);
+    let pad = FRONT_REACH;
+    let (side, tect) = (k as usize + 2 * pad as usize, erode::Tectonics::new(g));
+    let grid = cascade::window(g, cell.face, FOOT_LEVEL, i0 - pad, j0 - pad, side, side);
+    let rise_within = |i: i64, j: i64, r: i64| {
+        let e = grid.at(i, j).0;
+        let mut rise: f64 = 0.0;
+        for dj in -r..=r {
+            for di in -r..=r {
+                rise = rise.max(grid.at(i + di, j + dj).0 - e);
+            }
+        }
+        rise
+    };
+    let (mut floor, mut foot) = ((f64::MIN, i0, j0), (f64::MIN, i0, j0));
     for j in j0..j0 + k {
         for i in i0..i0 + k {
-            let (e, _) = grid.at(i, j);
-            let mut rise: f64 = 0.0;
-            for dj in -3..=3 {
-                for di in -3..=3 {
-                    rise = rise.max(grid.at(i + di, j + dj).0 - e);
-                }
-            }
             let flat =
                 (grid.at(i + 1, j).0 - grid.at(i - 1, j).0).abs() + (grid.at(i, j + 1).0 - grid.at(i, j - 1).0).abs();
-            let score = rise - 2.0 * flat;
+            let score = rise_within(i, j, 3) - 2.0 * flat;
             if score > foot.0 {
                 foot = (score, i, j);
             }
+            let here = Cell { face: cell.face, level: FOOT_LEVEL, i: i as u32, j: j as u32 };
+            if tect.at(here).2 == u8::MAX {
+                let score = rise_within(i, j, FRONT_REACH);
+                if score > floor.0 {
+                    floor = (score, i, j);
+                }
+            }
         }
     }
-    let (_, fi, fj) = foot;
+    let on_floor = floor.0 > f64::MIN;
+    let (_, fi, fj) = if on_floor { floor } else { foot };
     let nl = cube::cells_per_edge(FOOT_LEVEL) as f64;
     let (u, v) = (-1.0 + (fi as f64 + 0.5) * 2.0 / nl, -1.0 + (fj as f64 + 0.5) * 2.0 / nl);
     let dir = cube::dir_of(cell.face, u, v);
@@ -116,7 +163,14 @@ pub fn choose(g: &Global) -> Site {
         east,
         north,
         up,
-        why: format!("{why}; foot of the steepest slope in the cell"),
+        why: format!(
+            "{why}; {}",
+            if on_floor {
+                "basin floor under the highest front in the cell"
+            } else {
+                "foot of the steepest slope in the cell"
+            }
+        ),
     }
 }
 

@@ -59,6 +59,8 @@ pub struct Global {
     pub base_smooth: Vec<f64>,
     /// The plate under any direction, for levels finer than this one.
     pub plates: Plates,
+    /// The fault blocks under any direction (basin and range).
+    pub blocks: Blocks,
     /// The solved levels, from level 0 to the cascade's root (decision 0034): in memory for a
     /// generated planet, mapped from disk for a baked one.
     pub coarse: crate::coarse::Coarse,
@@ -75,6 +77,122 @@ pub fn relief_noise(seed: u64) -> det::FbmSphere {
     det::FbmSphere::new(seed, T_ELEV, 3.0, 6)
 }
 
+/// Basin and range: in some provinces the crust is broken into long blocks that rise and sink
+/// side by side, a range and a basin every 30 km or so. A function of the seed and the direction
+/// alone, so every level of the solve and the region's finer solves read the same blocks.
+///
+/// A province is where a broad noise is high; dry land is likelier to be one (dry is where the
+/// basins stay closed, and the game's site is a desert basin). Its blocks are the highs and lows
+/// of a noise that is stretched along the strike, which runs along circles about one of two poles
+/// and is bent by noise at two scales: ranges are lumps three or four times as long as wide,
+/// each with its own outline, that end, fork and run together (stripes of one spacing read as
+/// corduroy, not as land). The noise is read a little way up its own slope, which leans every
+/// block one way: a steep front and a long back slope.
+pub struct Blocks {
+    seed: u64,
+    province: det::FbmSphere,
+    /// Each family's pole, and two directions square to it and to each other.
+    frames: [[[f64; 3]; 3]; 2],
+    bend_far: det::FbmSphere,
+    bend_near: det::FbmSphere,
+}
+
+/// The block under a point.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Block {
+    /// How much of the land here is the province's: 0 outside one, 1 well inside.
+    pub strength: f64,
+    /// The height of the tectonic surface in its province: -1 deep in a basin, 1 on a high
+    /// range, 0 between.
+    pub s: f64,
+    /// How fast the ground rises: 0 on a basin's floor, about 1 over a range.
+    pub rise: f64,
+    /// How much of the ground is basin floor (sediment), from 0 to 1.
+    pub floor: f64,
+}
+
+/// A range and a basin together across the strike (m), about.
+pub const BLOCK_SPACING_M: f64 = 2.0 * BLOCK_LATTICE_M.0;
+/// The throw of the tectonic surface (m): a high range stands this far above the province's mean
+/// surface, and a deep basin half of it below.
+pub const BLOCK_THROW_M: f64 = 800.0;
+/// The lattice of the blocks' noise across and along the strike (m): a block is about one wide
+/// and two or three long.
+const BLOCK_LATTICE_M: (f64, f64) = (16_000.0, 55_000.0);
+/// How far up its own slope the noise is read, in lattice steps at one standard deviation.
+const BLOCK_LEAN: f64 = 0.3;
+/// Rain (mm/yr) below which land is as likely a province as it gets, and above which rain makes
+/// it no likelier.
+const BLOCK_DRY: (f64, f64) = (200.0, 500.0);
+/// How far the two bends move a block across its strike (m), either way at one unit of noise.
+const BLOCK_BEND_M: (f64, f64) = (150_000.0, 10_000.0);
+
+impl Blocks {
+    pub fn new(seed: u64) -> Blocks {
+        let pole = det::random_dir(seed, T_BLOCKS, 0);
+        // The second family of blocks strikes across the first wherever both could be.
+        let other = norm(cross(pole, det::random_dir(seed, T_BLOCKS, 1)));
+        let frame = |p: [f64; 3], q: [f64; 3]| [p, q, cross(p, q)];
+        Blocks {
+            seed,
+            province: det::FbmSphere::new(seed, T_BLOCKS + 1, 4.0, 2),
+            frames: [frame(pole, other), frame(other, pole)],
+            bend_far: det::FbmSphere::new(seed, T_BLOCKS + 20, 12.0, 2),
+            bend_near: det::FbmSphere::new(seed, T_BLOCKS + 40, 80.0, 2),
+        }
+    }
+
+    /// The blocks' noise of one family at a point of its lattice, in standard deviations or
+    /// about: its broad part, which is the tectonic surface, and the whole with a finer part
+    /// that gives each block its outline. (Hollows of the finer part in the tectonic surface
+    /// were a dry lake bed each, tens of thousands of them a cell or two wide.)
+    fn shape(&self, family: usize, q: [f64; 3]) -> (f64, f64) {
+        let tag = T_BLOCKS + 60 + 10 * family as u64;
+        let fine = |f: f64, o: f64| [q[0] * f + 17.3 * o, q[1] * f + 5.1 * o, q[2] * f + 9.7 * o];
+        let broad = det::grad3(self.seed, tag, q);
+        let outline = 0.45 * det::grad3(self.seed, tag + 1, fine(2.1, 1.0))
+            + 0.22 * det::grad3(self.seed, tag + 2, fine(4.7, 2.0));
+        (broad / 0.27, (broad + outline) / 0.3)
+    }
+
+    /// The block under direction `d`, where `rain` mm/yr falls, on a planet of radius `radius_m`.
+    pub fn at(&self, d: [f64; 3], rain: f64, radius_m: f64) -> Block {
+        let step = |x: f64| {
+            let t = x.clamp(0.0, 1.0);
+            t * t * (3.0 - 2.0 * t)
+        };
+        let dry = 1.0 - step((rain - BLOCK_DRY.0) / (BLOCK_DRY.1 - BLOCK_DRY.0));
+        let n = self.province.at(d);
+        // Which family: the sign of the noise. How much: how far it is from 0, less far if dry.
+        let (family, score) = if n >= 0.0 { (0, n) } else { (1, -n) };
+        let [pole, e1, e2] = self.frames[family];
+        let cosine = dot(d, pole);
+        // Near a family's poles its circles are too small to read as ranges side by side.
+        let open = step((1.0 - cosine * cosine).sqrt() * 4.0 - 1.0);
+        let strength = step((score + 0.2 * dry - 0.45) / 0.1) * open;
+        if strength <= 0.0 {
+            return Block::default();
+        }
+        // The lattice: across the strike the distance from the pole, bent; along it the place
+        // on the circle about the pole.
+        let across = cosine.clamp(-1.0, 1.0).acos() * radius_m
+            + BLOCK_BEND_M.0 * self.bend_far.at(d)
+            + BLOCK_BEND_M.1 * self.bend_near.at(d);
+        let along = radius_m / BLOCK_LATTICE_M.1;
+        let q = [across / BLOCK_LATTICE_M.0, dot(d, e1) * along, dot(d, e2) * along];
+        let (broad, t) = self.shape(family, [q[0] - BLOCK_LEAN * self.shape(family, q).1, q[1], q[2]]);
+        Block {
+            strength,
+            s: (broad / 1.2).clamp(-1.25, 1.25),
+            // A range rises as a block, the more the larger it is.
+            rise: step((t - 0.05) / 0.5) * (0.65 + 0.35 * t.clamp(0.0, 1.5)),
+            // The floor ends where the rise begins: sediment on rising ground stood as smooth
+            // blades beside the ranges.
+            floor: 1.0 - step((t + 0.1) / 0.15),
+        }
+    }
+}
+
 const T_PLATES: u64 = 1;
 const T_PLATE_WARP: u64 = 2;
 /// How far plate boundaries are pushed from great-circle arcs: the warp moves a direction by this
@@ -85,6 +203,7 @@ const T_CONT: u64 = 3;
 const T_POLE: u64 = 4;
 const T_ELEV: u64 = 5;
 const T_RAIN: u64 = 6;
+const T_BLOCKS: u64 = 900;
 /// Below sea level and connected to at least this many level-0 cells (about 1 million km²) is
 /// ocean; smaller bodies are land (`Global::ocean`).
 pub const MIN_OCEAN_CELLS: usize = 200;
@@ -407,6 +526,7 @@ impl Global {
             biome: Vec::new(),
             base_smooth,
             plates: plates_field,
+            blocks: Blocks::new(seed),
             coarse: crate::coarse::Coarse { root: 0, levels: Vec::new() },
             region: None,
         }

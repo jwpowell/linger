@@ -56,6 +56,34 @@ const FRONT: f64 = 700.0;
 const OCEAN_CELLS: usize = global::MIN_OCEAN_CELLS;
 /// Width of a bucket of the flood's queue (m).
 const FLOOD_STEP: f32 = 0.25;
+/// Basin and range (`global::Blocks`). Inside a province the rise a step gives depends on the
+/// block alone, not on how high the province stands: BLOCK_LIFT.0 on a basin's floor and
+/// BLOCK_LIFT.1 more at a crest at full throw (m). A floor is sediment: only a wash that gathers
+/// APRON_AREA (m²) cuts a channel in it, and the rest stands on the washes as an apron at the one
+/// slope that area gives, about 2 in 100.
+const BLOCK_LIFT: (f64, f64) = (200.0, 500.0);
+pub const APRON_AREA: f64 = 3.0e7;
+/// Blocks are in the ground at a level only if a range and a basin together span this many of
+/// its cells, and in full from a half more: coarser cells cannot hold them.
+const BLOCK_CELLS: f64 = 4.0;
+/// Dry lake beds. A hollow of the tectonic surface (the base) whose own water would stand
+/// SINK_DEPTH deep (m) before it spilled, under less than SINK_RAIN (mm/yr), does not fill and
+/// spill to the sea: its water dries up at its lowest ground, which is a level bed that drains
+/// nowhere and that everything around it is graded to. The bed is the hollow's ground within
+/// SINK_BED (m of base) of its lowest, the lowest SINK_AREA (m²) of it at most. It lies SINK_DROP
+/// of the hollow's depth, and no less and no more than the two heights after (m), below where a
+/// river through the hollow to the sea would run; where that would be under SINK_FLOOR (m) the
+/// hollow is too near the sea's level to be closed, and drains. Decided once, at SINK_LEVEL or
+/// the solve's own level if that is coarser; finer levels keep the bed's cells and its height.
+const SINK_LEVEL: u8 = 5;
+const SINK_DEPTH: f32 = 200.0;
+const SINK_RAIN: f64 = 350.0;
+const SINK_BED: f32 = 40.0;
+const SINK_AREA: f64 = 4.0e8;
+/// The most ground (m²) a hollow's water is followed over to find where it spills.
+const SINK_REACH: f64 = 1.0e11;
+const SINK_DROP: (f32, f32, f32) = (0.4, 80.0, 400.0);
+const SINK_FLOOR: f32 = 30.0;
 const T_FLOOD: u64 = 701;
 pub(crate) const T_ROUTE: u64 = 702;
 
@@ -69,9 +97,11 @@ const PAR_LAYER: usize = 1 << 16;
 /// The solved ground at one level.
 pub struct Eroded {
     pub lat: Lattice,
-    /// Land (not ocean); small bodies below sea level are land that drains.
+    /// Land that drains: not the ocean, and not a dry lake bed (`sink`). Small bodies below sea
+    /// level are land that drains.
     pub land: Vec<bool>,
-    /// Height (m): solved on land, always above 0 and above the receiver; the base at sea.
+    /// Height (m): solved on land, always above 0 and above the receiver; a dry lake bed's own
+    /// level, above 0; the base at sea.
     pub h: Vec<f32>,
     /// Which edge neighbour a land cell drains to (0 to 3, as `cube::neighbours4`), NONE at sea.
     pub dir: Vec<u8>,
@@ -97,9 +127,15 @@ impl Eroded {
         self.lat.nbr(c, self.dir[c] as usize)
     }
 
-    /// The height water leaves cell `c` at: its own on land, sea level at sea.
+    /// The height water leaves cell `c` at: its own on land and on a dry lake bed, sea level at
+    /// sea.
     pub fn level_of(&self, c: usize) -> f64 {
-        if self.land[c] { self.h[c] as f64 } else { 0.0 }
+        self.h[c].max(0.0) as f64
+    }
+
+    /// Whether cell `c` is dry lake bed: ground above the sea that drains nowhere.
+    pub fn sink(&self, c: usize) -> bool {
+        !self.land[c] && self.h[c] > 0.0
     }
 }
 
@@ -119,6 +155,8 @@ pub struct LevelLog {
     pub raised: usize,
     /// Share of land cells whose receiver changed, and mean relative height change, per step.
     pub steps: Vec<(f64, f64)>,
+    /// Cells that became dry lake bed at this level, and the beds they make.
+    pub sinks: (usize, usize),
     /// Inputs, subdivision, flood, steps (ms).
     pub ms: [f64; 4],
     /// Within the steps: routing, ordering, discharge, sweep (ms).
@@ -276,8 +314,16 @@ impl Lattice {
 /// One level of the solve: its lattice and inputs.
 pub struct Level {
     pub lat: Lattice,
+    /// Land that drains. The rest is fixed, at the heights the solve's `h` holds: the sea at 0,
+    /// a dry lake bed at its level, a window's rim.
     pub land: Vec<bool>,
+    /// The tectonic surface (m).
     pub base: Vec<f32>,
+    /// The rise a step gives a land cell (m).
+    pub lift: Vec<f32>,
+    /// How much of a cell is basin floor, in 255ths: that share of APRON_AREA is the least
+    /// catchment it is cut with (`apron_q`).
+    pub apron: Vec<u8>,
     /// Rain (mm/yr): as it falls at the finest level; above it the mean over a cell's land of the
     /// rain the solve cuts with.
     pub rain: Vec<f32>,
@@ -291,6 +337,12 @@ impl Level {
     #[inline]
     pub(crate) fn cut_rain(&self, c: usize) -> f64 {
         (self.rain[c] as f64).max(RAIN_MIN)
+    }
+
+    /// The least discharge a basin floor's cell is cut with (m³/yr): 0 off the floors.
+    #[inline]
+    pub(crate) fn apron_q(&self, c: usize) -> f64 {
+        self.cut_rain(c) * 1e-3 * APRON_AREA * self.apron[c] as f64 / 255.0
     }
 }
 
@@ -324,8 +376,52 @@ pub fn par_update<T: Send, F: Fn(usize, &mut T) + Sync>(out: &mut [T], threads: 
 
 /// What a step lifts a land cell of base `b` by (m).
 #[inline]
-pub(crate) fn lift(b: f64) -> f64 {
+fn lift(b: f64) -> f64 {
     GAIN * b.max(BMIN) + GAIN_RANGE * (b - FRONT).max(0.0)
+}
+
+/// The tectonics the solve works against, under any cell of any level: the smooth level-0 crust
+/// and uplift plus the relief noise at the cell's own direction (no level-0 routing in it, which
+/// drew straight ridges 1,000 km long), and the fault blocks of basin and range.
+pub struct Tectonics<'a> {
+    g: &'a Global,
+    noise: det::FbmSphere,
+}
+
+impl<'a> Tectonics<'a> {
+    pub fn new(g: &'a Global) -> Self {
+        Tectonics { g, noise: global::relief_noise(g.seed) }
+    }
+
+    /// The tectonic surface (m), the rise a step gives (m) and the share of basin floor
+    /// (`Level::apron`) at the centre of `cell`.
+    pub fn at(&self, cell: cube::Cell) -> (f32, f32, u8) {
+        let g = self.g;
+        let n = (1u64 << cell.level) as f64;
+        let (x, y) = ((cell.i as f64 + 0.5) / n, (cell.j as f64 + 0.5) / n);
+        let d = cell.dir();
+        let regional = smooth0(cell.face, x, y, &g.base_smooth) + global::RELIEF_NOISE_M * self.noise.at(d);
+        let step = |x: f64| {
+            let t = x.clamp(0.0, 1.0);
+            t * t * (3.0 - 2.0 * t)
+        };
+        // Blocks fade out toward low coasts: their floors would be arms of the sea.
+        let high = step((regional - 50.0) / 350.0);
+        let cells = global::BLOCK_SPACING_M * cube::cells_per_edge(cell.level) as f64
+            / (std::f64::consts::FRAC_PI_2 * g.radius_m);
+        let seen = step((cells - BLOCK_CELLS) * 2.0);
+        if high <= 0.0 || seen <= 0.0 {
+            return (regional as f32, lift(regional) as f32, 0);
+        }
+        let b = g.blocks.at(d, smooth0(cell.face, x, y, &g.precipitation), g.radius_m);
+        let p = b.strength * high * seen;
+        if p <= 0.0 {
+            return (regional as f32, lift(regional) as f32, 0);
+        }
+        let base = regional + p * global::BLOCK_THROW_M * (0.25 + 0.75 * b.s);
+        let (plain, block) = (lift(regional), BLOCK_LIFT.0 + BLOCK_LIFT.1 * b.rise);
+        (base as f32, (plain + p * (block - plain)) as f32, (255.0 * p * b.floor + 0.5) as u8)
+    }
 }
 
 /// A slice written from several threads at once, each element by one thread at most.
@@ -456,45 +552,164 @@ fn land_mask(lat: &Lattice, base: &[f32], min_cells: usize) -> Vec<bool> {
     state.iter().map(|&s| s != OCEAN).collect()
 }
 
-/// Inputs at the finest level: base from the smooth level-0 crust and uplift plus the relief
-/// noise at the cell's own direction (no level-0 routing in it, which drew straight ridges
-/// 1,000 km long), rain by the same spline, ocean by the level-0 rule.
+/// Inputs at the finest level: the tectonics (`Tectonics`), rain by the spline it reads the
+/// level-0 fields with, ocean by the level-0 rule.
 fn inputs(g: &Global, lat: Lattice, threads: usize) -> Level {
-    let noise = global::relief_noise(g.seed);
+    let tect = Tectonics::new(g);
     let level = lat.level;
-    let mut base = vec![0f32; lat.n];
-    par_fill(&mut base, threads, |k| {
-        let d = cube::cell_at(level, k).dir();
-        (smooth_at(level, k, &g.base_smooth) + global::RELIEF_NOISE_M * noise.at(d)) as f32
-    });
+    let mut all = vec![(0f32, 0f32, 0u8); lat.n];
+    par_fill(&mut all, threads, |k| tect.at(cube::cell_at(level, k)));
+    let base: Vec<f32> = all.iter().map(|b| b.0).collect();
+    let lift: Vec<f32> = all.iter().map(|b| b.1).collect();
+    let apron: Vec<u8> = all.iter().map(|b| b.2).collect();
+    drop(all);
     let mut rain = vec![0f32; lat.n];
     par_fill(&mut rain, threads, |k| smooth_at(level, k, &g.precipitation) as f32);
     let land = land_mask(&lat, &base, OCEAN_CELLS << (2 * level));
-    Level { lat, land, base, rain, inflow: Vec::new() }
+    Level { lat, land, base, lift, apron, rain, inflow: Vec::new() }
 }
 
-/// A coarser level's inputs from the finer one: land if any child is; base and rain the means
-/// over land children (over all children at sea).
+/// A coarser level's inputs from the finer one: land if any child is; base, lift, basin floor
+/// and rain the means over land children (over all children at sea).
 fn coarsen(fine: &Level, lat: Lattice, threads: usize) -> Level {
-    let mut out = vec![(false, 0f32, 0f32); lat.n];
+    let mut out = vec![(false, 0f32, 0f32, 0u8, 0f32); lat.n];
     par_fill(&mut out, threads, |k| {
         let kids = lat.children(k);
         let land = kids.iter().any(|&c| fine.land[c]);
-        let (mut b, mut r, mut n) = (0.0, 0.0, 0.0);
+        let (mut b, mut u, mut a, mut r, mut n) = (0.0, 0.0, 0.0, 0.0, 0.0);
         for &c in kids.iter().filter(|&&c| fine.land[c] == land) {
             b += fine.base[c] as f64;
+            u += fine.lift[c] as f64;
+            a += fine.apron[c] as f64;
             r += if land { fine.cut_rain(c) } else { fine.rain[c] as f64 };
             n += 1.0;
         }
-        (land, (b / n) as f32, (r / n) as f32)
+        (land, (b / n) as f32, (u / n) as f32, (a / n + 0.5) as u8, (r / n) as f32)
     });
     Level {
         lat,
         land: out.iter().map(|o| o.0).collect(),
         base: out.iter().map(|o| o.1).collect(),
-        rain: out.iter().map(|o| o.2).collect(),
+        lift: out.iter().map(|o| o.2).collect(),
+        apron: out.iter().map(|o| o.3).collect(),
+        rain: out.iter().map(|o| o.4).collect(),
         inflow: Vec::new(),
     }
+}
+
+/// Chooses the dry lake beds (SINK_DEPTH and the constants after it) on the level's lattice, the
+/// whole cube: takes their cells out of `lv.land` and sets them level in `h`, which comes in as
+/// the ground drained to the sea. Returns the cells taken and the beds they make.
+fn sinks(g: &Global, lv: &mut Level, h: &mut [f32], threads: usize) -> (usize, usize) {
+    let lat = lv.lat;
+    // The hollows of the tectonic surface: how far a flood from the sea raises it.
+    let mut filled: Vec<f32> = (0..lat.n).map(|c| if lv.land[c] { lv.base[c] } else { 0.0 }).collect();
+    flood(lv, &mut filled, g.seed, 8, threads);
+    let depth = |c: usize| filled[c] - lv.base[c];
+    let lower = |a: usize, b: usize| (lv.base[a], a) < (lv.base[b], b);
+    // Low points of hollows that are dry enough.
+    let mut pits: Vec<u32> = par_ranges(lat.n, threads, |lo, hi, out| {
+        for c in lo..hi {
+            if !lv.land[c] || depth(c) < SINK_DEPTH {
+                continue;
+            }
+            let nb = lat.nbr8(c);
+            if nb.iter().all(|&k| lv.land[k] && (k == c || lower(c, k)))
+                && smooth_at(lat.level, c, &g.precipitation) < SINK_RAIN
+            {
+                out.push(c as u32);
+            }
+        }
+    })
+    .concat();
+    pits.sort_unstable();
+    // A low point holds a bed if its own hollow is deep enough: water rising from it (lowest
+    // ground first) stands SINK_DEPTH deep before it finds lower ground to spill to. A hollow
+    // too wide to follow that far is judged by the flood from the sea. The bed is the first of
+    // the ground the water covers.
+    let cell = lat.area(lat.nf / 2 + lat.ne / 2);
+    let (most, far) = (((SINK_AREA / cell) as usize).max(1), ((SINK_REACH / cell) as usize).max(1));
+    let mut bed = vec![false; lat.n];
+    let mut met = vec![0u32; lat.n];
+    let mut front = std::collections::BinaryHeap::new();
+    let mut cells: Vec<usize> = Vec::new();
+    let key = |c: usize| std::cmp::Reverse(((lv.base[c] as f64 * 64.0).round() as i64, c));
+    for (id, &p) in pits.iter().enumerate() {
+        let (p, id) = (p as usize, id as u32 + 1);
+        if bed[p] {
+            continue;
+        }
+        front.clear();
+        cells.clear();
+        front.push(key(p));
+        met[p] = id;
+        let (mut top, mut covered) = (lv.base[p], 0usize);
+        let holds = loop {
+            let Some(std::cmp::Reverse((_, c))) = front.pop() else { break true };
+            if lower(c, p) {
+                break false;
+            }
+            top = top.max(lv.base[c]);
+            covered += 1;
+            if top - lv.base[p] >= SINK_DEPTH || covered > far {
+                break true;
+            }
+            if lv.base[c] <= lv.base[p] + SINK_BED && cells.len() < most {
+                cells.push(c);
+            }
+            // The sea beside the water is lower ground.
+            let nb = lat.nbr8(c);
+            if nb.iter().any(|&k| !lv.land[k]) {
+                break false;
+            }
+            for k in nb {
+                if met[k] != id {
+                    met[k] = id;
+                    front.push(key(k));
+                }
+            }
+        };
+        if holds {
+            cells.iter().for_each(|&c| bed[c] = true);
+        }
+    }
+    drop(met);
+    // Beds that touch are one bed. Each is level, below the lowest of the drained ground over it.
+    let (mut cells, mut beds) = (0, 0);
+    let mut seen = vec![false; lat.n];
+    let mut body = Vec::new();
+    for &p in &pits {
+        let p = p as usize;
+        if seen[p] || !bed[p] {
+            continue;
+        }
+        body.clear();
+        body.push(p);
+        seen[p] = true;
+        let mut i = 0;
+        while i < body.len() {
+            for k in lat.nbr8(body[i]) {
+                if bed[k] && !seen[k] {
+                    seen[k] = true;
+                    body.push(k);
+                }
+            }
+            i += 1;
+        }
+        let low = body.iter().map(|&c| h[c]).fold(f32::MAX, f32::min);
+        let deep = body.iter().map(|&c| depth(c)).fold(0.0, f32::max);
+        let level = low - (SINK_DROP.0 * deep).clamp(SINK_DROP.1, SINK_DROP.2);
+        if level < SINK_FLOOR {
+            continue;
+        }
+        for &c in &body {
+            h[c] = level;
+            lv.land[c] = false;
+        }
+        cells += body.len();
+        beds += 1;
+    }
+    (cells, beds)
 }
 
 /// Priority flood over land from the coast over the first `nn` neighbours: every land cell ends
@@ -750,7 +965,7 @@ pub(crate) fn sweep(lv: &Level, h: &mut [f32], w: &mut Work, threads: usize) -> 
     let kdt = kdt(lat);
     par_update(q, threads, |c, q| {
         if lv.land[c] {
-            *q = (kdt * (*q as f64).powf(M) / lat.len(c, dir[c] as usize)) as f32;
+            *q = (kdt * (*q as f64).max(lv.apron_q(c)).powf(M) / lat.len(c, dir[c] as usize)) as f32;
         }
     });
     let q = &*q;
@@ -763,7 +978,7 @@ pub(crate) fn sweep(lv: &Level, h: &mut [f32], w: &mut Work, threads: usize) -> 
             // SAFETY: c is written by this call alone; its receiver lies in a finished layer.
             let (hc, hr) = unsafe { (hs.get(c) as f64, hs.get(r) as f64) };
             let f = q[c] as f64;
-            let hu = hc + lift(lv.base[c] as f64);
+            let hu = hc + lv.lift[c] as f64;
             let new = ((hu + f * hr) / (1.0 + f)).max(hr + EPS);
             unsafe { hs.set(c, new as f32) };
             if c & 63 == 0 {
@@ -775,7 +990,7 @@ pub(crate) fn sweep(lv: &Level, h: &mut [f32], w: &mut Work, threads: usize) -> 
 }
 
 /// The child level's start: the quartic B-spline subdivision of the parent (the cascade's), sea
-/// read as 0, land at least EPS.
+/// read as 0, land at least EPS. Dry lake beds come after (`beds_down`).
 pub(crate) fn prolong(parent: &Level, hp: &[f32], child: &Level, threads: usize) -> Vec<f32> {
     let (pl, cl) = (&parent.lat, &child.lat);
     let mut h = vec![0.0f32; cl.n];
@@ -799,6 +1014,57 @@ pub(crate) fn prolong(parent: &Level, hp: &[f32], child: &Level, threads: usize)
         v.max(EPS) as f32
     });
     h
+}
+
+/// Whether a cell lies on a dry lake bed of the level above, and the bed's level if it does. The
+/// cell is at an odd or even place along each axis (`odd`), and `at` tells of the cell above it
+/// and that cell's neighbours, by their steps from it, whether each is bed and at what level.
+/// A cell is bed if the solve's subdivision of "is bed" gives it a half or more, so with every
+/// level a bed's outline is rounder than the blocks of the level it was chosen at.
+pub(crate) fn bed_under(odd: (bool, bool), at: impl Fn(i64, i64) -> (bool, f32)) -> Option<f32> {
+    let q = |odd: bool| {
+        if odd { [1.0 / 16.0, 10.0 / 16.0, 5.0 / 16.0] } else { [5.0 / 16.0, 10.0 / 16.0, 1.0 / 16.0] }
+    };
+    let (wx, wy) = (q(odd.0), q(odd.1));
+    let (mut sum, mut most) = (0.0, (0.0, 0.0f32));
+    for (dj, wj) in wy.iter().enumerate() {
+        for (di, wi) in wx.iter().enumerate() {
+            let (bed, level) = at(di as i64 - 1, dj as i64 - 1);
+            if bed {
+                sum += wi * wj;
+                if wi * wj > most.0 {
+                    most = (wi * wj, level);
+                }
+            }
+        }
+    }
+    (sum >= 0.5).then_some(most.1)
+}
+
+/// Carries the parent level's dry lake beds down to the child (`bed_under`): takes their cells
+/// out of the child's land and sets them level in `h`, the child's start.
+fn beds_down(parent: &Level, hp: &[f32], child: &mut Level, h: &mut [f32], threads: usize) {
+    let (pl, cl) = (parent.lat, child.lat);
+    let mut level = vec![f32::NAN; cl.n];
+    let land = &child.land;
+    par_fill(&mut level, threads, |k| {
+        if !land[k] {
+            return f32::NAN;
+        }
+        let (f, i, j) = cl.split(k);
+        let (pi, pj) = ((i >> 1) as i64, (j >> 1) as i64);
+        bed_under((i & 1 == 1, j & 1 == 1), |di, dj| {
+            let p = pl.at(f, pi + di, pj + dj);
+            (!parent.land[p] && hp[p] > 0.0, hp[p])
+        })
+        .unwrap_or(f32::NAN)
+    });
+    par_update(&mut child.land, threads, |k, land| *land &= level[k].is_nan());
+    par_update(h, threads, |k, v| {
+        if !level[k].is_nan() {
+            *v = level[k];
+        }
+    });
 }
 
 /// Hand-off to the four-neighbour tree the cascade carries (decision 0025). Only where a cell
@@ -866,15 +1132,24 @@ pub fn solve_to(g: &Global, level: u8, threads: usize) -> Eroded {
     let mut log = Log::default();
     let mut h: Vec<f32> = Vec::new();
     let mut w = Work::new(0, 0);
+    let sink_level = level.min(SINK_LEVEL) as usize;
     for l in 0..=level as usize {
-        let lv = &lvs[l];
         let mut ll = LevelLog { level: l as u8, ..Default::default() };
         let t0 = Instant::now();
         h = if l == 0 {
-            (0..lv.lat.n).map(|c| if lv.land[c] { lv.base[c].max(1.0) } else { 0.0 }).collect()
+            (0..lvs[0].lat.n).map(|c| if lvs[0].land[c] { lvs[0].base[c].max(1.0) } else { 0.0 }).collect()
         } else {
-            prolong(&lvs[l - 1], &h, lv, threads)
+            let mut start = prolong(&lvs[l - 1], &h, &lvs[l], threads);
+            if l > sink_level {
+                let (up, down) = lvs.split_at_mut(l);
+                beds_down(&up[l - 1], &h, &mut down[0], &mut start, threads);
+            }
+            start
         };
+        if l == sink_level {
+            ll.sinks = sinks(g, &mut lvs[l], &mut h, threads);
+        }
+        let lv = &lvs[l];
         ll.ms[1] = ms(t0);
         let t0 = Instant::now();
         ll.raised = flood(lv, &mut h, seed, 8, threads);
@@ -919,7 +1194,10 @@ pub fn solve_to(g: &Global, level: u8, threads: usize) -> Eroded {
     for c in 0..lat.n {
         if !lv.land[c] {
             q[c] = 0.0;
-            h[c] = lv.base[c];
+            // The sea was held at 0; a dry lake bed keeps its level.
+            if h[c] <= 0.0 {
+                h[c] = lv.base[c].min(0.0);
+            }
         }
     }
     log.total_ms = ms(t_all);
@@ -948,6 +1226,24 @@ mod tests {
             let hr = a.level_of(a.recv(c));
             assert!(a.h[c] as f64 > hr, "cell {c} at {} not above its receiver at {hr}", a.h[c]);
         }
+    }
+
+    /// M3: dry regions keep closed basins. A dry lake bed is ground above the sea that drains
+    /// nowhere; it is level, and land drains into it.
+    #[test]
+    fn dry_lake_beds_are_level_and_take_water() {
+        let g = Global::generate(7);
+        let e = solve(&g, 8);
+        let beds: Vec<usize> = (0..e.lat.n).filter(|&c| e.sink(c)).collect();
+        assert!(!beds.is_empty(), "seed 7 has no dry lake bed");
+        for &c in &beds {
+            assert!(e.dir[c] == NONE && e.q[c] == 0.0, "bed cell {c} drains");
+            for k in e.lat.nbr8(c) {
+                assert!(e.land[k] || (e.sink(k) && e.h[k] == e.h[c]), "bed cell {c} is not level with {k}");
+            }
+        }
+        let fed = (0..e.lat.n).filter(|&c| e.land[c] && e.sink(e.recv(c))).count();
+        assert!(fed >= beds.len(), "{fed} cells drain into {} bed cells", beds.len());
     }
 
     /// The lattice from the index alone agrees with the cube: neighbours are mutual (so a cell's
