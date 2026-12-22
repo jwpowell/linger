@@ -30,7 +30,8 @@ valleys across the lowland from orbit. Land median 440 m, highest 8.3 km.
 
 The host has no `alsa-lib-devel`, so the game (and `scripts/check.sh`, which lints it) does not build on the host.
 Claude builds in the toolbox `linger-build` (`toolbox run -c linger-build cargo build ...`); the binaries run on the
-host. `scripts/playtest.sh` builds on the host, so Jeremy needs `sudo dnf install alsa-lib-devel` first (his call).
+host. `scripts/playtest.sh` uses the same toolbox when the host lacks the package. Installing `alsa-lib-devel` on
+the host would make the toolbox unnecessary; that is Jeremy's call.
 
 ## What works
 
