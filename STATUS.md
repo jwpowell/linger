@@ -7,32 +7,35 @@ Updated 2026-12-22.
 The planet bakes: one erosion solve at 1.2 km cells over the whole planet (about a minute, kept in
 `~/.cache/linger/planets/`, 8 GB a planet). M2.5 rung 3 was built that way and is on `main` (`playtest-15`).
 
-M3 has begun on `claude/region`, tagged `playtest-16`. The planet now has one region taken to full depth: 157 km
-a side around the site (seed 1: 12.99 N 170.17 E), solved at 38 m cells (46 m there) starting from the baked
-planet. It takes 13 s the first time and is kept beside the bake (400 MB). The map, the planet game and the
-walking game all read it through the cascade; nothing else changed for them.
+M3 is under way, tagged `playtest-17`. The planet has one region taken to full depth around the site (seed 1:
+12.99 N 170.17 E), and it is now a nest: every level below the bake is solved in its own window about the site,
+4096 cells a side, each half as wide as the one above. At the site that is 3,000 km of 740 m cells down to 190 km
+of 46 m cells. A level's solve starts from the solve above it. Building the nest takes 22 s the first time and
+1.6 GB beside the bake. The map, the planet game and the walking game all read it through the cascade.
 
-What the regional solve gives (seed 1): from 12 km up and from 60 km on the map the range looks like a range.
-Valley walls are planes near 38 degrees, gullies cut into them, ridges are where two walls meet. The picture to
-hold it against is `relief shade panamint 30000 1024 out.ppm`.
+What it gives (seed 1): from 12 km up and from 60 km on the map the range looks like a range. Valley walls are
+planes near 38 degrees, gullies cut into them, ridges are where two walls meet. The picture to hold it against is
+`relief shade panamint 30000 1024 out.ppm`.
 
-How it meets the planet: no step anywhere. The region's ground fades into the cascade's over about 15 km along an
-outline that wanders, and its averages over the bake's 1.2 km cells sit within a pixel of the bake for 94 % of
-cells (99th percentile 1.6 pixels).
+The patch is gone. `playtest-16` had one window of 38 m cells in land the cascade made from 1.2 km cells, and from
+far up it showed as a patch of sharper land. With the nest, the land either side of any window's edge differs by
+one octave of detail. On the map at 150 km to 1,200 km across the site, and with a window's edge put mid-screen
+at its own zoom, I cannot find an edge; nor from 100 km and 250 km up in the planet game.
+
+How it meets the planet: no step anywhere. Each window's ground fades into the land around it over a tenth of
+its width along an outline that wanders, and stays the cascade's own beside the sea. Every level's averages over
+the bake's 1.2 km cells sit within a pixel of the bake for about 95 % of cells. Where a finer window lies, a level
+shows the averages of the finer ground, so the descent's one-pixel check holds as before.
 
 ## Next
 
-1. Jeremy's look at `playtest-16`, when he feels like it.
-2. The patch. From far up the region shows as a patch of sharper land, because the land around it is softer than
-   solved land (the bake's 1.2 km valleys, subdivided, are round; the region's are cut). That is one try at the
-   seam. The next try is on the outside, not the edge: give the cascade's levels below the bake the same cut
-   valleys along the channels it already carries, or solve wider. If that fails too, say so plainly.
-3. Basin and range. The site is a high range falling to lowland, not a basin between ranges. Flat basin floors,
+1. Jeremy's look at `playtest-17`, when he feels like it.
+2. Basin and range. The site is a high range falling to lowland, not a basin between ranges. Flat basin floors,
    fans at canyon mouths and closed basins with dry lake beds have to be decided where orbit can see them, so they
    start in the bake (blocks of crust that rise and sink some 30 km apart, and sediment that fills what sinks),
-   and the regional solve then sharpens them.
-4. Below 38 m the region is smooth planes: the cascade's gullies and noise are held back there and nothing
-   replaces them yet (M3's "1 m down to 1 cm").
+   and the nest then sharpens them.
+3. Below 38 m the region is smooth planes with the cascade's noise on them: its gullies are held back there and
+   nothing replaces them yet (M3's "1 m down to 1 cm").
 
 ## Building on this machine
 
@@ -42,7 +45,7 @@ host. `scripts/playtest.sh` uses the same toolbox when the host lacks the packag
 the host would make the toolbox unnecessary; that is Jeremy's call.
 
 Any change to the sources `crates/planet/build.rs` lists bakes the planet again (a minute); a change to
-`region.rs`, `cascade.rs` or `site.rs` solves the region again (13 s).
+`region.rs`, `cascade.rs` or `site.rs` solves the region again (22 s).
 
 ## What works
 
@@ -57,11 +60,18 @@ Any change to the sources `crates/planet/build.rs` lists bakes the planet again 
 
 ## Known to be wrong
 
-- The region is a visible patch from far up (Next, 2).
+- Away from the nest the planet is as soft as before below 1.2 km, and the nest does not follow the player: fly
+  1,500 km from the site and the land is the cascade's. Each window's edge is one octave of detail, which a
+  careful eye might still find on the map at that window's own zoom.
+- A nest window stays inside one cube face, so a site near a face edge would get windows that end at the edge.
+  Seed 1's site is clear of it.
 - In the region: hillsides are exact planes, so close up they look cut from card; a few ridge lines run straight
   along the lattice's diagonals; the walking game's site, wash and stones have not been looked at on the new
   ground, only started.
-- The regional solve's hillside pass runs on one thread (most of its 13 s).
+- From about 12 km up over the region the cascade's noise below 38 m shows as ribs on the steep walls, and it
+  starts along tile edges where the finer tiles begin (it did in `playtest-16` too).
+- A river on the map at the levels that show averages is drawn from that level's own solve, so it can sit a cell
+  off the valley floor drawn under it.
 - Opening a new seed in the map freezes the window for the minute the bake takes (no progress shown).
 - Lowland is one of two things: the same fine ridge-and-valley crinkle everywhere, or (where the plates leave
   the land lowest, e.g. seed 1 at 45.93,-83.05) a plain some hundreds of km across with nothing on it at all on

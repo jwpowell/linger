@@ -10,6 +10,7 @@ use crate::channel::Crossing;
 use crate::cube;
 use crate::det;
 use crate::global::{self, Biome, Global};
+use crate::region::Region;
 use crate::river;
 
 /// Finest level: about 1.2 cm cells at the centre of a face for an Earth-sized planet.
@@ -310,6 +311,22 @@ fn parent_span(i0: i64, j0: i64, w: usize, h: usize) -> (i64, i64, usize, usize)
 /// work anywhere on the sphere. Every cell is computed in its own face's frame from its own
 /// parents, so a cell has the same value whichever window asks for it (I1).
 pub fn window(g: &Global, face: u8, level: u8, i0: i64, j0: i64, w: usize, h: usize) -> Grid {
+    window_with(g, g.region.as_ref(), face, level, i0, j0, w, h)
+}
+
+/// `window` with `region` in place of the planet's own: a region is built level by level, each
+/// from the cascade as the levels above it left it.
+#[allow(clippy::too_many_arguments)]
+pub fn window_with(
+    g: &Global,
+    region: Option<&Region>,
+    face: u8,
+    level: u8,
+    i0: i64,
+    j0: i64,
+    w: usize,
+    h: usize,
+) -> Grid {
     // Plan top-down: the rectangle each face needs at each level. Requests on one face at one
     // level merge into one rectangle, so the work never fans out across levels.
     let r0 = level.min(g.coarse.root);
@@ -346,20 +363,21 @@ pub fn window(g: &Global, face: u8, level: u8, i0: i64, j0: i64, w: usize, h: us
             let (w, h) = ((r.i1 - r.i0 + 1) as usize, (r.j1 - r.j0 + 1) as usize);
             let (pi0, pj0, pw, ph) = parent_span(r.i0, r.j0, w, h);
             let parent = gather(&grids, f, l - 1, pi0, pj0, pw, ph);
-            let mut grid = refine(g, &parent, f, l, r.i0, r.j0, w, h);
-            // A region's ground replaces the cascade's at the region's level, and is refined
-            // from there (`region`).
-            if let Some(reg) = g.region.as_ref().filter(|reg| reg.level == l) {
-                reg.patch(g, &mut grid);
+            let mut grid = refine(g, region, &parent, f, l, r.i0, r.j0, w, h);
+            // A region's ground replaces the cascade's at each of the region's levels, and is
+            // refined from there (`region`).
+            if let Some(reg) = region {
+                reg.patch(&mut grid);
             }
             next[f as usize] = Some(grid);
         }
         grids = next;
     }
     let mut out = gather(&grids, face, level, i0, j0, w, h);
-    // Above its own level a region shows as the means of its ground; nothing is refined from them.
-    if let Some(reg) = g.region.as_ref().filter(|reg| level < reg.level) {
-        reg.patch(g, &mut out);
+    // Where a finer level of a region lies, a level shows the means of its ground; nothing is
+    // refined from them.
+    if let Some(reg) = region {
+        reg.show(&mut out);
     }
     out
 }
@@ -433,7 +451,17 @@ fn detail_field(seed: u64, level: u8) -> impl Fn([f64; 3]) -> f64 {
 /// One level of refinement for a rectangle inside one face, from its parent cells in the same
 /// face frame (`parent` covers `parent_span`, unfolded across face edges where it crosses them).
 #[allow(clippy::too_many_arguments)]
-fn refine(g: &Global, parent: &Grid, face: u8, level: u8, i0: i64, j0: i64, w: usize, h: usize) -> Grid {
+fn refine(
+    g: &Global,
+    region: Option<&Region>,
+    parent: &Grid,
+    face: u8,
+    level: u8,
+    i0: i64,
+    j0: i64,
+    w: usize,
+    h: usize,
+) -> Grid {
     let seed = g.seed;
     let p = |i: i64, j: i64| {
         let i = i.clamp(parent.i0, parent.i0 + parent.w as i64 - 1);
@@ -477,11 +505,11 @@ fn refine(g: &Global, parent: &Grid, face: u8, level: u8, i0: i64, j0: i64, w: u
         parent.index(i, j)
     };
     let gullies = (GULLY_FROM..=GULLY_TO).contains(&level);
-    // Below a region's level its ground has its own gullies and its own finest scale: the
-    // cascade's gullies, and its octaves of the region's level and above, fade out as the
-    // region's ground fades in.
-    let region = g.region.as_ref().filter(|r| r.win.face == face && level > r.level);
-    let own = |ci: i64, cj: i64| region.map_or(1.0, |r| 1.0 - r.weight(g, level, ci, cj));
+    // Below a region's first level its ground has its own gullies and its own finest scale: the
+    // cascade's gullies, and its octaves down to the region's last level, fade out as the
+    // region's ground fades in (`Region::shares`).
+    let region = region.filter(|r| r.win.face == face && level > r.root + 1 && !r.sheets.is_empty());
+    let shares = |ci: i64, cj: i64| region.map_or((1.0, 1.0), |r| r.shares(level, ci, cj));
     // Each parent's valleys, once: their depth, and their phase as unit phasors, at the parent's
     // centre and for each offset a child can lie at from it (-1.25 to 1.25 parent cells per axis,
     // in steps of a half). The phase is linear in position, so a child's phasor is the product of
@@ -646,13 +674,22 @@ fn refine(g: &Global, parent: &Grid, face: u8, level: u8, i0: i64, j0: i64, w: u
             // block edge either.
             let mut oct = [0.0; 2];
             let mut sum = 0.0;
-            let keep = own(ci, cj);
+            let (keep, kept) = shares(ci, cj);
             for (m, f) in &octs {
                 // Each octave at most NOISE_SLOPE_K of the drop across its wavelength (on land).
                 let wave = DETAIL_STEP * (1u64 << (level - m)) as f64 * 0.5;
                 let limit = NOISE_SLOPE_K * gc * wave / amplitude(*m);
                 let r = rough + on_land * (rough.min(limit) - rough);
-                let held = if region.is_some_and(|reg| *m <= reg.level) { keep } else { 1.0 };
+                let held = match region {
+                    Some(reg) if *m <= reg.level => {
+                        if *m == level {
+                            keep
+                        } else {
+                            kept
+                        }
+                    }
+                    _ => 1.0,
+                };
                 let o = held * DETAIL_GAIN * amplitude(*m) * r * f(d);
                 sum += o;
                 match level - m {

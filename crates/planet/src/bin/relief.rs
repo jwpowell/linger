@@ -20,11 +20,13 @@
 //!                         ERODE_OUT (default captures/erode/sSEED_lLEVEL) _face.ppm (the face with most
 //!                         land) and _1600km.ppm, _400km.ppm, _90km.ppm sheets around lat,lon (default the
 //!                         highest land), shaded as the map
-//! relief region [seed [lat,lon]]  M3's regional solve alone on the baked planet: REGION_NE root cells a
-//!                         side (default 128, 157 km) around lat,lon (default the site) solved to
-//!                         REGION_LEVEL (default 11, 38 m cells); writes REGION_OUT (default
-//!                         captures/region/sSEED) _whole_{bake,solved}.ppm and, for the middle 1024
-//!                         cells, _mid_{bake,cascade,solved}.ppm, shaded as the map
+//! relief region [seed [lat,lon]]  M3's region alone on the baked planet: the nest of solved windows
+//!                         around lat,lon (default the site), REGION_CELLS cells a side (default 4096)
+//!                         down to REGION_LEVEL (default 11, 38 m cells); prints each level's time and
+//!                         how it agrees with the bake and with the level above; writes REGION_OUT
+//!                         (default captures/region/sSEED) _lN.ppm (1024 cells of level N at the
+//!                         middle), _edgeN.ppm (across the edge of level N's window) and _edgeN_above.ppm
+//!                         (that edge at level N - 1), shaded as the map
 use linger_planet::cube;
 use linger_planet::relief::{self, Stats};
 use linger_planet::{Global, cascade, river};
@@ -998,12 +1000,12 @@ fn erode_cmd(args: &[String]) {
     }
 }
 
-/// The regional solve alone (M3), with pictures of the ground before and after.
+/// The region alone (M3): its nest of solved windows, and pictures of it in the cascade.
 fn region_cmd(args: &[String]) {
     use linger_planet::region;
     let seed: u64 = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(1);
     let env = |k: &str| std::env::var(k).ok();
-    let ne: usize = env("REGION_NE").and_then(|s| s.parse().ok()).unwrap_or(128);
+    let cells: usize = env("REGION_CELLS").and_then(|s| s.parse().ok()).unwrap_or(region::CELLS);
     let level: u8 = env("REGION_LEVEL").and_then(|s| s.parse().ok()).unwrap_or(region::LEVEL);
     let out = env("REGION_OUT").unwrap_or_else(|| format!("captures/region/s{seed}"));
     if let Some(d) = std::path::Path::new(&out).parent() {
@@ -1024,121 +1026,132 @@ fn region_cmd(args: &[String]) {
             site.dir
         }
     };
-    let win = region::Window::around(&g, dir, ne);
+    let win = region::Window::around(&g, dir, (cells >> (level - root)).max(8));
     let (la, lo) = lat_lon(dir);
-    let s = region::solve(&g, &win, level, None, threads);
-    let lat = s.lat;
-    let n = lat.ne;
-    let dx = lat.len(n / 2 * n + n / 2, 0);
+    let t = std::time::Instant::now();
+    let reg = region::Region::build(&g, win, level, threads);
     println!(
-        "seed {seed} region at {la:.2},{lo:.2}: face {} root cells {},{} + {ne} ({:.0} km), level {level}: {n} cells a side of {dx:.1} m, solved in {:.1} s",
+        "seed {seed} region at {la:.2},{lo:.2}: face {} root cells {},{} + {}, levels {} to {level}, built in {:.1} s",
         win.face,
         win.i0,
         win.j0,
-        dx * n as f64 / 1e3,
-        s.secs
+        win.ne,
+        root + 1,
+        t.elapsed().as_secs_f64()
     );
-    // How far the solve moved the baked ground: the mean over each root cell against the bake.
-    let side = n / ne;
+    // Each level: its window, and how far its ground moved the baked ground (the mean over each
+    // root cell against the bake, in pixels of the bake).
     let flat = &g.coarse.levels[root as usize];
-    let rl = win.lattice(&g, root);
-    let (mut drift, mut pix) = (Vec::new(), Vec::new());
-    let cell_m = dx * side as f64;
-    let shade_m = 0.1 * cell_m / (cell_m / 2.0).sqrt().clamp(1.0, 30.0);
-    for a in 0..ne * ne {
-        let (ai, aj) = (a % ne, a / ne);
-        if ai < 2 || aj < 2 || ai + 2 >= ne || aj + 2 >= ne {
-            continue;
-        }
-        let b = flat.elev[cube::index(rl.cell(a))] as f64;
-        if b < 0.0 {
-            continue;
-        }
-        let mut m = 0.0;
-        for j in aj * side..(aj + 1) * side {
-            for i in ai * side..(ai + 1) * side {
-                m += s.h[j * n + i] as f64;
+    let pixel = |cell_m: f64| 0.1 * cell_m / (cell_m / 2.0).sqrt().clamp(1.0, 30.0);
+    for (s, secs) in reg.sheets.iter().zip(&reg.secs) {
+        let lat = s.win.lattice(&g, s.level);
+        let (n, ne) = (s.ne, s.win.ne);
+        let dx = lat.len(n / 2 * n + n / 2, 0);
+        let side = n / ne;
+        let rl = s.win.lattice(&g, root);
+        let shade_m = pixel(dx * side as f64);
+        let (mut drift, mut pix) = (Vec::new(), Vec::new());
+        for a in 0..ne * ne {
+            let (ai, aj) = (a % ne, a / ne);
+            let b = flat.elev[cube::index(rl.cell(a))] as f64;
+            if ai < 2 || aj < 2 || ai + 2 >= ne || aj + 2 >= ne || b < 0.0 {
+                continue;
             }
+            let mut m = 0.0;
+            for j in aj * side..(aj + 1) * side {
+                for i in ai * side..(ai + 1) * side {
+                    m += s.elev[j * n + i] as f64;
+                }
+            }
+            if m.is_nan() {
+                continue;
+            }
+            m /= (side * side) as f64;
+            let step = rl.nbr8(a)[..4]
+                .iter()
+                .map(|&k| (flat.elev[cube::index(rl.cell(k))] as f64 - b).abs())
+                .fold(0.0, f64::max);
+            drift.push(m - b);
+            pix.push((m - b).abs() / step.max(shade_m));
         }
-        m /= (side * side) as f64;
-        let step =
-            rl.nbr8(a)[..4].iter().map(|&k| (flat.elev[cube::index(rl.cell(k))] as f64 - b).abs()).fold(0.0, f64::max);
-        drift.push(m - b);
-        pix.push((m - b).abs() / step.max(shade_m));
+        println!(
+            "  level {:2}: {:5.0} km of {:6.1} m cells, {:4.1} s; root-cell means against the bake: mean {:+.1} m, pixels p50 {:.2} p90 {:.2} p99 {:.2}, over one {:.3}",
+            s.level,
+            dx * n as f64 / 1e3,
+            dx,
+            secs,
+            drift.iter().sum::<f64>() / drift.len().max(1) as f64,
+            quant(&pix, 0.5),
+            quant(&pix, 0.9),
+            quant(&pix, 0.99),
+            pix.iter().filter(|&&p| p > 1.0).count() as f64 / pix.len().max(1) as f64
+        );
     }
-    let abs: Vec<f64> = drift.iter().map(|d| d.abs()).collect();
-    println!(
-        "  root-cell means against the bake (m): mean {:+.1}, |.| p50 {:.1} p90 {:.1} max {:.1}; in pixels p50 {:.2} p90 {:.2} p99 {:.2} max {:.2}, over one {:.3}",
-        drift.iter().sum::<f64>() / drift.len().max(1) as f64,
-        quant(&abs, 0.5),
-        quant(&abs, 0.9),
-        quant(&abs, 1.0),
-        quant(&pix, 0.5),
-        quant(&pix, 0.9),
-        quant(&pix, 0.99),
-        quant(&pix, 1.0),
-        pix.iter().filter(|&&p| p > 1.0).count() as f64 / pix.len().max(1) as f64
-    );
-    let land: Vec<usize> = (0..lat.n).step_by(7).filter(|&c| s.land[c]).collect();
-    let sl: Vec<f64> = land
+    let sheets: Vec<(u8, region::Window, f64)> = reg
+        .sheets
         .iter()
-        .map(|&c| (s.h[c] - s.h[lat.nbr(c, s.dir[c] as usize)]) as f64 / lat.len(c, s.dir[c] as usize))
+        .map(|s| (s.level, s.win, s.win.lattice(&g, s.level).len(s.ne / 2 * s.ne + s.ne / 2, 0)))
         .collect();
-    let hs: Vec<f64> = land.iter().map(|&c| s.h[c] as f64).collect();
-    println!(
-        "  heights p1 {:.0} p50 {:.0} p99 {:.0} max {:.0} m; slope to the receiver p50 {:.3} p90 {:.3} p99 {:.3} max {:.3}",
-        quant(&hs, 0.01),
-        quant(&hs, 0.5),
-        quant(&hs, 0.99),
-        quant(&hs, 1.0),
-        quant(&sl, 0.5),
-        quant(&sl, 0.9),
-        quant(&sl, 0.99),
-        quant(&sl, 1.0)
-    );
-    // The whole window at 1024 px (block means), and the middle 1024 cells as they are.
-    let blk = (n / 1024).max(1);
-    let px = n / blk;
-    let whole = |h: &[f32]| {
-        let mut v = vec![0.0; px * px];
-        for j in 0..px * blk {
-            for i in 0..px * blk {
-                v[(j / blk) * px + i / blk] += h[j * n + i] as f64 / (blk * blk) as f64;
+    g.region = Some(reg);
+    // 1024 cells of level `l` about point (fi, fj) of the face, in root cells: the cascade with
+    // the region in it, as the map shows it.
+    let (ci, cj) = (win.i0 as f64 + win.ne as f64 / 2.0, win.j0 as f64 + win.ne as f64 / 2.0);
+    let dx_at = |l: u8| sheets.last().unwrap().2 * 2f64.powi(level as i32 - l as i32);
+    let view = |l: u8, fi: f64, fj: f64, w: usize| {
+        let sc = (1i64 << (l - root)) as f64;
+        cascade::window(&g, win.face, l, (fi * sc) as i64 - w as i64 / 2, (fj * sc) as i64 - w as i64 / 2, w, w)
+    };
+    for &(l, w, _) in &sheets {
+        // Each level against the level above it, over the middle: the mean of a cell's four
+        // children against the cell, in pixels of the level above (the promise).
+        let parent = view(l - 1, ci, cj, 512);
+        let child = cascade::window(&g, win.face, l, 2 * parent.i0, 2 * parent.j0, 1024, 1024);
+        let shade_m = pixel(dx_at(l - 1));
+        let mut pix = Vec::new();
+        for j in parent.j0 + 1..parent.j0 + 511 {
+            for i in parent.i0 + 1..parent.i0 + 511 {
+                let p = parent.at(i, j).0;
+                if p <= 0.0 {
+                    continue;
+                }
+                let m =
+                    [(0, 0), (1, 0), (0, 1), (1, 1)].iter().map(|(x, y)| child.at(2 * i + x, 2 * j + y).0).sum::<f64>()
+                        * 0.25;
+                let step = [(1, 0), (-1, 0), (0, 1), (0, -1)]
+                    .iter()
+                    .map(|(x, y)| (parent.at(i + x, j + y).0 - p).abs())
+                    .fold(0.0, f64::max);
+                pix.push((m - p).abs() / step.max(shade_m));
             }
         }
-        v
-    };
-    write_ppm(&format!("{out}_whole_bake.ppm"), px, px, &map_shade(&whole(&s.start), px, dx * blk as f64));
-    write_ppm(&format!("{out}_whole_solved.ppm"), px, px, &map_shade(&whole(&s.h), px, dx * blk as f64));
-    let m = n.min(1024);
-    let o = (n - m) / 2;
-    let mid = |h: &[f32]| (0..m * m).map(|k| h[(o + k / m) * n + o + k % m] as f64).collect::<Vec<f64>>();
-    write_ppm(&format!("{out}_mid_bake.ppm"), m, m, &map_shade(&mid(&s.start), m, dx));
-    write_ppm(&format!("{out}_mid_solved.ppm"), m, m, &map_shade(&mid(&s.h), m, dx));
-    let c0 = lat.cell(o * n + o);
-    let cas = cascade::window(&g, c0.face, level, c0.i as i64, c0.j as i64, m, m);
-    write_ppm(&format!("{out}_mid_cascade.ppm"), m, m, &map_shade(&cas.elev, m, dx));
-    println!("  wrote {out}_whole_{{bake,solved}}.ppm ({px} px) and {out}_mid_{{bake,cascade,solved}}.ppm ({m} px)");
-    // The region in the cascade: its edge at the region's level and two levels finer, the whole
-    // of it with the land around it three levels up, and its middle two levels finer.
-    drop(s);
-    let t = std::time::Instant::now();
-    g.region = Some(region::Region::build(&g, win, level, threads));
-    println!("  region built in {:.1} s", t.elapsed().as_secs_f64());
-    let sheet = |name: &str, l: u8, fi: f64, fj: f64| {
-        // 1024 cells of level `l` centred on the point (fi, fj) of the window, in root cells.
-        let sc = (1i64 << (l - root)) as f64;
-        let (ci, cj) = (((win.i0 as f64 + fi) * sc) as i64, ((win.j0 as f64 + fj) * sc) as i64);
-        let w = cascade::window(&g, win.face, l, ci - 512, cj - 512, 1024, 1024);
-        let d = dx * (1i64 << (level - l.min(level))) as f64 / (1i64 << (l.max(level) - level)) as f64;
-        write_ppm(&format!("{out}_{name}.ppm"), 1024, 1024, &map_shade(&w.elev, 1024, d));
-    };
-    let h = ne as f64 / 2.0;
-    sheet("edge", level, 0.0, h);
-    sheet("edge_fine", level + 2, 6.0, h);
-    sheet("far", level - 3, h, h);
-    sheet("mid_fine", level + 2, h, h);
-    println!("  wrote {out}_{{edge,edge_fine,far,mid_fine}}.ppm");
+        println!(
+            "  level {l:2} against level {:2}, the middle: pixels p50 {:.2} p90 {:.2} p99 {:.2} max {:.2}, over one {:.4}",
+            l - 1,
+            quant(&pix, 0.5),
+            quant(&pix, 0.9),
+            quant(&pix, 0.99),
+            quant(&pix, 1.0),
+            pix.iter().filter(|&&p| p > 1.0).count() as f64 / pix.len().max(1) as f64
+        );
+        write_ppm(&format!("{out}_l{l}.ppm"), 1024, 1024, &map_shade(&child.elev, 1024, dx_at(l)));
+        // Across the middle of the window's first edge.
+        let e = view(l, w.i0 as f64, w.j0 as f64 + w.ne as f64 / 2.0, 1024);
+        write_ppm(&format!("{out}_edge{l}.ppm"), 1024, 1024, &map_shade(&e.elev, 1024, dx_at(l)));
+        // The same edge at the level above, which shows this level's means inside it.
+        if l > root + 1 {
+            let e = view(l - 1, w.i0 as f64, w.j0 as f64 + w.ne as f64 / 2.0, 1024);
+            write_ppm(&format!("{out}_edge{l}_above.ppm"), 1024, 1024, &map_shade(&e.elev, 1024, dx_at(l - 1)));
+        }
+    }
+    for l in level + 1..=level + 2 {
+        write_ppm(&format!("{out}_l{l}.ppm"), 1024, 1024, &map_shade(&view(l, ci, cj, 1024).elev, 1024, dx_at(l)));
+    }
+    println!(
+        "  wrote {out}_l{{{}..{}}}.ppm (the middle at each level), {out}_edge{{{}..{level}}}.ppm and _edgeN_above.ppm",
+        root + 1,
+        level + 2,
+        root + 1
+    );
 }
 
 /// The map's height tint (shaders/map.comp `tint`).

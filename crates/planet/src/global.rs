@@ -241,10 +241,7 @@ impl Global {
         if std::env::var("LINGER_REGION").as_deref() != Ok("0") {
             // The region is placed around the site the bare planet gives.
             let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
-            let at = crate::site::choose(&g).dir;
-            let win = crate::region::Window::around(&g, at, crate::region::SIDE);
-            let level = crate::region::LEVEL.max(g.coarse.root + 1);
-            g.region = Some(crate::region::open(&g, win, level, threads));
+            g.region = Some(crate::region::open_site(&g, threads));
         }
         g
     }
