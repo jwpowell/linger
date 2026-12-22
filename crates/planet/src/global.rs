@@ -62,6 +62,9 @@ pub struct Global {
     /// The solved levels, from level 0 to the cascade's root (decision 0034): in memory for a
     /// generated planet, mapped from disk for a baked one.
     pub coarse: crate::coarse::Coarse,
+    /// The region taken to full depth, if there is one (`region`): the game's planet has one
+    /// around its site; planets generated in memory have none.
+    pub region: Option<crate::region::Region>,
 }
 
 /// Amplitude of the broad relief noise on the base (m).
@@ -231,8 +234,23 @@ impl Global {
     }
 
     /// The baked planet of `seed`: solved to `bake::level()` (1.2 km cells) the first time a
-    /// build asks for it, which takes about a minute, and read from disk after that.
+    /// build asks for it, which takes about a minute, and read from disk after that. With its
+    /// region (`region`) around the site, unless LINGER_REGION=0.
     pub fn open(seed: u64) -> Global {
+        let mut g = Global::open_bare(seed);
+        if std::env::var("LINGER_REGION").as_deref() != Ok("0") {
+            // The region is placed around the site the bare planet gives.
+            let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
+            let at = crate::site::choose(&g).dir;
+            let win = crate::region::Window::around(&g, at, crate::region::SIDE);
+            let level = crate::region::LEVEL.max(g.coarse.root + 1);
+            g.region = Some(crate::region::open(&g, win, level, threads));
+        }
+        g
+    }
+
+    /// The baked planet of `seed` with no region: the bake and the cascade alone.
+    pub fn open_bare(seed: u64) -> Global {
         let mut g = Global::unsolved(seed);
         let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
         g.coarse = crate::bake::open(&g, crate::bake::level(), threads);
@@ -393,6 +411,7 @@ impl Global {
             base_smooth,
             plates: plates_field,
             coarse: crate::coarse::Coarse { root: 0, levels: Vec::new() },
+            region: None,
         }
     }
 

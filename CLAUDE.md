@@ -34,6 +34,10 @@ The game's planet is baked: the first start of a seed on a new build of the solv
 bakes in a quarter of the time and space at 2.4 km cells). `Global::generate` is the small in-memory planet tests
 and tools use. `relief erode SEED lat,lon` with `ERODE_LEVEL=6` draws the solve alone.
 
+The baked planet has one region solved finer (`planet/src/region.rs`, 38 m cells, 157 km a side around the site;
+13 s the first time, kept beside the bake). `relief region SEED` draws it alone and at its edge; `LINGER_REGION=0`
+opens the planet without it.
+
 ## What the code must keep
 
 - The promise rule in `docs/Linger.md`, as a tolerance (under a pixel at the size the coarser level is drawn).

@@ -1010,7 +1010,7 @@ fn region_cmd(args: &[String]) {
         std::fs::create_dir_all(d).unwrap();
     }
     let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
-    let g = Global::open(seed);
+    let mut g = Global::open_bare(seed);
     let root = g.coarse.root;
     let dir = match args.get(3) {
         Some(s) => {
@@ -1026,7 +1026,7 @@ fn region_cmd(args: &[String]) {
     };
     let win = region::Window::around(&g, dir, ne);
     let (la, lo) = lat_lon(dir);
-    let s = region::solve(&g, &win, level, threads);
+    let s = region::solve(&g, &win, level, None, threads);
     let lat = s.lat;
     let n = lat.ne;
     let dx = lat.len(n / 2 * n + n / 2, 0);
@@ -1119,6 +1119,26 @@ fn region_cmd(args: &[String]) {
     let cas = cascade::window(&g, c0.face, level, c0.i as i64, c0.j as i64, m, m);
     write_ppm(&format!("{out}_mid_cascade.ppm"), m, m, &map_shade(&cas.elev, m, dx));
     println!("  wrote {out}_whole_{{bake,solved}}.ppm ({px} px) and {out}_mid_{{bake,cascade,solved}}.ppm ({m} px)");
+    // The region in the cascade: its edge at the region's level and two levels finer, the whole
+    // of it with the land around it three levels up, and its middle two levels finer.
+    drop(s);
+    let t = std::time::Instant::now();
+    g.region = Some(region::Region::build(&g, win, level, threads));
+    println!("  region built in {:.1} s", t.elapsed().as_secs_f64());
+    let sheet = |name: &str, l: u8, fi: f64, fj: f64| {
+        // 1024 cells of level `l` centred on the point (fi, fj) of the window, in root cells.
+        let sc = (1i64 << (l - root)) as f64;
+        let (ci, cj) = (((win.i0 as f64 + fi) * sc) as i64, ((win.j0 as f64 + fj) * sc) as i64);
+        let w = cascade::window(&g, win.face, l, ci - 512, cj - 512, 1024, 1024);
+        let d = dx * (1i64 << (level - l.min(level))) as f64 / (1i64 << (l.max(level) - level)) as f64;
+        write_ppm(&format!("{out}_{name}.ppm"), 1024, 1024, &map_shade(&w.elev, 1024, d));
+    };
+    let h = ne as f64 / 2.0;
+    sheet("edge", level, 0.0, h);
+    sheet("edge_fine", level + 2, 6.0, h);
+    sheet("far", level - 3, h, h);
+    sheet("mid_fine", level + 2, h, h);
+    println!("  wrote {out}_{{edge,edge_fine,far,mid_fine}}.ppm");
 }
 
 /// The map's height tint (shaders/map.comp `tint`).

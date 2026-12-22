@@ -37,7 +37,9 @@ How the generator meets the rule is a design, and it is Claude's to change. The 
   the whole planet, as fine as a bake of a minute or two allows. Coarser levels are averages of that one dataset,
   so they cannot contradict it.
 - **A region taken to full depth gets its own finer solve**, started from the baked planet and baked when first
-  needed (M3's desert region is the first).
+  needed (M3's desert region is the first). It is the planet's solve carried on to 38 m cells in a window, with
+  what 1.2 km cells never meet: hillsides that stand on their channels at the slope rock holds. Its ground fades
+  into the land around it over some 15 km, with no line between them.
 - **Below what the solves reach, detail is added on demand** by local rules, each level adding only what the
   level above could not show.
 
@@ -212,6 +214,7 @@ Not requirements. Listed so that choices do not rule them out by accident.
 Where the generator stands (2026-12-22, after the bake landed): one erosion solve at 1.2 km cells over the whole
 planet roots everything. It takes about a minute for a new seed and is kept on disk (8 GB a planet). Finer levels
 add local detail (noise held by slope, gullies down the solved slopes), from 600 m cells down.
+One region around the site is solved again at 38 m cells (13 s, 400 MB) and read through the same levels.
 
 ## Decisions
 

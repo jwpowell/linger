@@ -346,11 +346,22 @@ pub fn window(g: &Global, face: u8, level: u8, i0: i64, j0: i64, w: usize, h: us
             let (w, h) = ((r.i1 - r.i0 + 1) as usize, (r.j1 - r.j0 + 1) as usize);
             let (pi0, pj0, pw, ph) = parent_span(r.i0, r.j0, w, h);
             let parent = gather(&grids, f, l - 1, pi0, pj0, pw, ph);
-            next[f as usize] = Some(refine(g, &parent, f, l, r.i0, r.j0, w, h));
+            let mut grid = refine(g, &parent, f, l, r.i0, r.j0, w, h);
+            // A region's ground replaces the cascade's at the region's level, and is refined
+            // from there (`region`).
+            if let Some(reg) = g.region.as_ref().filter(|reg| reg.level == l) {
+                reg.patch(g, &mut grid);
+            }
+            next[f as usize] = Some(grid);
         }
         grids = next;
     }
-    gather(&grids, face, level, i0, j0, w, h)
+    let mut out = gather(&grids, face, level, i0, j0, w, h);
+    // Above its own level a region shows as the means of its ground; nothing is refined from them.
+    if let Some(reg) = g.region.as_ref().filter(|reg| level < reg.level) {
+        reg.patch(g, &mut out);
+    }
+    out
 }
 
 /// The values of a rectangle inside one face at the root level or above it: copies of the coarse
@@ -466,6 +477,11 @@ fn refine(g: &Global, parent: &Grid, face: u8, level: u8, i0: i64, j0: i64, w: u
         parent.index(i, j)
     };
     let gullies = (GULLY_FROM..=GULLY_TO).contains(&level);
+    // Below a region's level its ground has its own gullies and its own finest scale: the
+    // cascade's gullies, and its octaves of the region's level and above, fade out as the
+    // region's ground fades in.
+    let region = g.region.as_ref().filter(|r| r.win.face == face && level > r.level);
+    let own = |ci: i64, cj: i64| region.map_or(1.0, |r| 1.0 - r.weight(g, level, ci, cj));
     // Each parent's valleys, once: their depth, and their phase as unit phasors, at the parent's
     // centre and for each offset a child can lie at from it (-1.25 to 1.25 parent cells per axis,
     // in steps of a half). The phase is linear in position, so a child's phasor is the product of
@@ -630,12 +646,14 @@ fn refine(g: &Global, parent: &Grid, face: u8, level: u8, i0: i64, j0: i64, w: u
             // block edge either.
             let mut oct = [0.0; 2];
             let mut sum = 0.0;
+            let keep = own(ci, cj);
             for (m, f) in &octs {
                 // Each octave at most NOISE_SLOPE_K of the drop across its wavelength (on land).
                 let wave = DETAIL_STEP * (1u64 << (level - m)) as f64 * 0.5;
                 let limit = NOISE_SLOPE_K * gc * wave / amplitude(*m);
                 let r = rough + on_land * (rough.min(limit) - rough);
-                let o = DETAIL_GAIN * amplitude(*m) * r * f(d);
+                let held = if region.is_some_and(|reg| *m <= reg.level) { keep } else { 1.0 };
+                let o = held * DETAIL_GAIN * amplitude(*m) * r * f(d);
                 sum += o;
                 match level - m {
                     0 => oct[1] = o,
@@ -648,7 +666,7 @@ fn refine(g: &Global, parent: &Grid, face: u8, level: u8, i0: i64, j0: i64, w: u
                 rough,
                 noise: sum,
                 oct,
-                gully: if gullies { gully(ci, cj) } else { 0.0 },
+                gully: if gullies && keep > 0.0 { keep * gully(ci, cj) } else { 0.0 },
                 uplift: smooth(&parent.uplift, &k),
                 tsl: smooth(&parent.tsl, &k),
                 rain: smooth(&parent.rain, &k),

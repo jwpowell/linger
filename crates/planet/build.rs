@@ -18,4 +18,13 @@ fn main() {
         }
     }
     println!("cargo:rustc-env=LINGER_BAKE_FINGERPRINT={h:016x}");
+    // A region (`region.rs`) also depends on the cascade it blends into and on where the site is.
+    for name in ["cascade.rs", "region.rs", "site.rs"] {
+        let path = Path::new("src").join(name);
+        println!("cargo:rerun-if-changed={}", path.display());
+        for b in std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display())) {
+            h = (h ^ b as u64).wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+    println!("cargo:rustc-env=LINGER_REGION_FINGERPRINT={h:016x}");
 }
