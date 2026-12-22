@@ -29,6 +29,9 @@ if [[ ! -x $dest/linger ]]; then
   cp "$play/target/release/linger" "$play/target/release/lingerctl" "$dest/"
   cp -r "$src/shaders" "$dest/"
   cp -r "$src/scripts/luau" "$dest/scripts/"
+  # The exec below replaces this shell, so the trap would never run.
+  git worktree remove --force "$src" >/dev/null 2>&1 || true
+  trap - EXIT
 fi
 echo "playing $sha from $dest"
 cd "$dest"
