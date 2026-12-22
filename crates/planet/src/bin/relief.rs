@@ -10,6 +10,10 @@
 //! relief img SEED CELL LEVEL OUT.pgm   a 1024 px hillshade around a level-0 cell
 //! relief hollows SEED CELL OUT.ppm | relief hollows real NAME OUT.ppm   hillshade, hollows in orange
 //!                         (HOLLOW_LEVEL, default 11; HOLLOW_SIDE, default 1024)
+//! relief shade NAME SPAN_M PX OUT.ppm  a real region (.dem-cache/NAME) shaded as the map shades relief,
+//!                         SPAN_M across at the centre, PX pixels, lit and exaggerated as the centre square
+//!                         of a 2560 x 1440 map window (M2.5 rung 3: reference beside our ranges)
+//! relief places [seed]   the land places the probes use, by kind, as lat lon for the map
 //! relief chan [seed]      Hack's exponent of the carried drainage network (decision 0025)
 //! relief erode [seed [lat,lon]]  decision 0034 step 1: the level-3 erosion solve, its stage times,
 //!                         convergence, valley headings and heights; writes ERODE_OUT (default
@@ -37,7 +41,7 @@ fn dem() {
         .filter_map(|e| e.ok())
         .map(|e| e.path())
         .filter(|p| p.extension().is_some_and(|x| x == "json"))
-        .filter(|p| !p.to_string_lossy().ends_with("_z7.json"))
+        .filter(|p| !p.file_stem().unwrap().to_string_lossy().contains("_z"))
         .collect();
     names.sort();
     for p in names {
@@ -349,6 +353,14 @@ fn main() {
             let c = args[3].parse().unwrap();
             let level = args[4].parse().unwrap();
             image(&g, c, level, 1024, &args[5]);
+        }
+        Some("shade") => shade_cmd(&args),
+        Some("places") => {
+            let g = Global::generate(args.get(2).and_then(|s| s.parse().ok()).unwrap_or(1));
+            for (kind, c) in places(&g) {
+                let (la, lo) = lat_lon(g.dir[c]);
+                println!("{kind:12} {la:7.2} {lo:8.2} elevation {:6.0} uplift {:6.0}", g.elevation[c], g.uplift[c]);
+            }
         }
         Some("chan") => channels(args.get(2).and_then(|s| s.parse().ok()).unwrap_or(1)),
         Some("hollows") => hollows_cmd(&args),
@@ -975,4 +987,83 @@ fn erode_cmd(args: &[String]) {
         let hi = crop.iter().copied().fold(f64::MIN, f64::max);
         println!("  {name} sheet: {inner} px, heights {lo:.0} to {hi:.0} m");
     }
+}
+
+/// The map's height tint (shaders/map.comp `tint`).
+fn map_tint(e: f64) -> [f64; 3] {
+    if e < 0.0 {
+        let t = (-e / 6000.0).clamp(0.0, 1.0).sqrt();
+        let (a, b) = ([0.20, 0.42, 0.62], [0.02, 0.06, 0.20]);
+        return [0, 1, 2].map(|k| a[k] + (b[k] - a[k]) * t);
+    }
+    const H: [f64; 6] = [0.0, 300.0, 1000.0, 2000.0, 3500.0, 5500.0];
+    const C: [[f64; 3]; 6] = [
+        [0.20, 0.36, 0.17],
+        [0.42, 0.50, 0.25],
+        [0.62, 0.55, 0.34],
+        [0.52, 0.40, 0.28],
+        [0.50, 0.48, 0.46],
+        [0.92, 0.93, 0.95],
+    ];
+    for i in 0..5 {
+        if e < H[i + 1] {
+            let t = (e - H[i]) / (H[i + 1] - H[i]);
+            return [0, 1, 2].map(|k| C[i][k] + (C[i + 1][k] - C[i][k]) * t);
+        }
+    }
+    C[5]
+}
+
+/// A real region shaded as the map shades the relief layer, for pictures beside the map's own.
+fn shade_cmd(args: &[String]) {
+    let name = &args[2];
+    let span: f64 = args[3].parse().unwrap();
+    let px: usize = args[4].parse().unwrap();
+    let meta: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(format!(".dem-cache/{name}.json")).unwrap()).unwrap();
+    let size = meta["size"].as_u64().unwrap() as usize;
+    let sp = meta["spacing_m"].as_f64().unwrap();
+    let bytes = std::fs::read(format!(".dem-cache/{name}.f32")).unwrap();
+    let h: Vec<f64> = bytes.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f64).collect();
+    assert!(span <= sp * (size - 2) as f64, "{name} covers {:.0} m", sp * size as f64);
+    // Bilinear heights at the output pixels, north row first as the cache stores them.
+    let m = span / px as f64;
+    let at = |x: f64, y: f64| {
+        let (fx, fy) = (x / sp + size as f64 * 0.5 - 0.5, y / sp + size as f64 * 0.5 - 0.5);
+        let (i, j) = (fx.floor() as usize, fy.floor() as usize);
+        let (tx, ty) = (fx - i as f64, fy - j as f64);
+        let g = |a: usize, b: usize| h[b.min(size - 1) * size + a.min(size - 1)];
+        (g(i, j) * (1.0 - tx) + g(i + 1, j) * tx) * (1.0 - ty) + (g(i, j + 1) * (1.0 - tx) + g(i + 1, j + 1) * tx) * ty
+    };
+    let o = -span * 0.5 + m * 0.5;
+    let e: Vec<f64> = (0..px * px).map(|k| at(o + (k % px) as f64 * m, o + (k / px) as f64 * m)).collect();
+    // The map's light and exaggeration (shaders/map.comp, map/view.rs) when SPAN_M is the centre
+    // 1440 px square of a 2560 x 1440 map window.
+    let ex = (span / 1440.0 / 2.0).sqrt().clamp(1.0, 30.0);
+    let s2 = std::f64::consts::FRAC_1_SQRT_2;
+    let light = [-0.5, 0.5, s2]; // from the top left: west and north, 45 degrees up
+    let srgb = |c: f64| {
+        let c = c.clamp(0.0, 1.0);
+        let v = if c <= 0.0031308 { 12.92 * c } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 };
+        (v * 255.0 + 0.5) as u8
+    };
+    let mut out = vec![[0u8; 3]; px * px];
+    for j in 0..px {
+        for i in 0..px {
+            let g = |a: usize, b: usize| e[b.min(px - 1) * px + a.min(px - 1)];
+            // East along +i, north along -j.
+            let sx = (g(i + 1, j) - g(i.saturating_sub(1), j)) / (2.0 * m) * ex;
+            let sy = -(g(i, j + 1) - g(i, j.saturating_sub(1))) / (2.0 * m) * ex;
+            let n = (sx * sx + sy * sy + 1.0).sqrt();
+            let shade = ((-sx * light[0] - sy * light[1] + light[2]) / n).clamp(0.0, 1.0) / s2;
+            let z = e[j * px + i];
+            let f = if z >= 0.0 {
+                (0.35 + 0.65 * shade.clamp(0.0, 1.6) / 1.6) * 1.25
+            } else {
+                (0.8 + 0.2 * shade.clamp(0.0, 1.6) / 1.6) * 1.05
+            };
+            out[j * px + i] = map_tint(z).map(|c| srgb(c * f));
+        }
+    }
+    write_ppm(&args[5], px, px, &out);
 }

@@ -15,6 +15,8 @@ spacing = 156543.03 cos(lat) / 2^z, the same in x and y). Uses only the standard
 Usage: scripts/dem_fetch.py            (skips regions already cached)
        scripts/dem_fetch.py coarse     zoom 7, 2x2 tiles (512 px, about 0.85 to 1.2 km, 450 to 600 km)
                                        to <name>_z7, for the 1.2 km level the erosion solver makes (0026)
+       scripts/dem_fetch.py zN         zoom N, 4x4 tiles (1024 px) to <name>_zN: z8 about 480 m and 490 km,
+                                       z10 about 120 m and 120 km, for map views of ranges (M2.5 rung 3)
 """
 import json
 import math
@@ -123,14 +125,22 @@ def main():
     cache = os.path.join(root, ".dem-cache")
     os.makedirs(cache, exist_ok=True)
     coarse = sys.argv[1:] == ["coarse"]
+    zoom = int(sys.argv[1][1:]) if len(sys.argv) > 1 and sys.argv[1][:1] == "z" else None
     for name, (kind, lat, lon, note) in REGIONS.items():
         if coarse:
             name += "_z7"
+        elif zoom is not None:
+            name += "_z%d" % zoom
         meta_path = os.path.join(cache, name + ".json")
         if os.path.exists(meta_path):
             continue
         print("fetching", name, file=sys.stderr)
-        meta = fetch(name, lat, lon, cache, 7, 2) if coarse else fetch(name, lat, lon, cache)
+        if coarse:
+            meta = fetch(name, lat, lon, cache, 7, 2)
+        elif zoom is not None:
+            meta = fetch(name, lat, lon, cache, zoom, 4)
+        else:
+            meta = fetch(name, lat, lon, cache)
         meta.update({"name": name, "kind": kind, "note": note})
         with open(meta_path, "w") as f:
             json.dump(meta, f, indent=1)
