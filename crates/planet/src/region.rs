@@ -45,7 +45,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use crate::cascade::{self, Grid};
 use crate::channel::Crossing;
@@ -53,8 +53,8 @@ use crate::coarse::Buf;
 use crate::cube;
 use crate::det;
 use crate::erode::{self, Lattice, Level, Work};
-use crate::fan;
 use crate::global::Global;
+use crate::piedmont;
 use crate::river;
 
 /// The level a region is solved to: 10 m cells, which hold the gullies of a range front.
@@ -107,7 +107,16 @@ const ROCK_FREQ: f64 = 2000.0;
 /// so the ground does not depend on the machine's threads.
 const HILL_ROUNDS: usize = 4;
 const HILL_BAND: usize = 128;
+/// The most rounds more, and the move of a cell (m) under which the ground counts as settled.
+const HILL_MORE: usize = 40;
+const HILL_SETTLED: f32 = 0.02;
 const T_ROCK: u64 = 801;
+/// The foot of a range: where its block rises by the first of these (`Block::rise`, the edge of
+/// the floor) rock stands at FOOT_SLOPE of its slope, and at all of it from the second on. (At one
+/// slope everywhere, every spur of a range ended in a wall on one smooth line, the edge of the
+/// floor, and the range looked cut out and pasted on its basin.)
+const FOOT_RISE: (f64, f64) = (0.07, 0.25);
+const FOOT_SLOPE: f64 = 0.2;
 
 /// The blend (module comment), in 128ths of a window's side in from its outline: where it starts
 /// and ends, and how far noise moves the outline either way. EDGE_OUT - EDGE_WANDER of them at
@@ -255,7 +264,7 @@ fn cascade_over(g: &Global, reg: &Region, lat: &Lattice, threads: usize) -> Own 
 /// One implicit step on the ordered tree, receivers first, as the planet's, with the hillside
 /// rule and the steepest channel (module comment). A hillside cell's height here is a stand-in:
 /// `hillsides` sets it.
-fn sweep(lv: &Level, h: &mut [f32], w: &mut Work, qmin: &[f32], threads: usize) {
+fn sweep(lv: &Level, h: &mut [f32], w: &mut Work, qmin: &[f32], chute: &[f32], threads: usize) {
     let lat = &lv.lat;
     let Work { dir, q, order, layers, .. } = w;
     let kdt = erode::kdt(lat);
@@ -270,9 +279,10 @@ fn sweep(lv: &Level, h: &mut [f32], w: &mut Work, qmin: &[f32], threads: usize) 
             // SAFETY: c is written by this call alone; its receiver lies in a finished layer.
             let (hc, hr) = unsafe { (hs.get(c) as f64, hs.get(r) as f64) };
             let lift = lv.lift[c] as f64;
-            let f = kdt * (q[c].max(qmin[c]) as f64).powf(erode::M) / len + lift / (CHANNEL_MAX * len);
+            let most = chute[c] as f64;
+            let f = kdt * (q[c].max(qmin[c]) as f64).powf(erode::M) / len + lift / (most * len);
             let hu = hc + lift;
-            let new = ((hu + f * hr) / (1.0 + f)).min(hr + CHANNEL_MAX * len).max(hr + erode::EPS);
+            let new = ((hu + f * hr) / (1.0 + f)).min(hr + most * len).max(hr + erode::EPS);
             unsafe { hs.set(c, new as f32) };
         });
     }
@@ -331,7 +341,7 @@ fn lay_low(g: &Global, lv: &Level, h: &mut [f32], w: &mut Work, steep: &[f32], t
 /// equation, slope = rise, by fast sweeping: Zhao 2005), and no channel stands higher above its
 /// neighbours than a hillside would. The rim and the sea stay as they are. Bands of HILL_BAND
 /// rows are swept side by side, each reading the rows beside it as they stood before the sweep.
-fn hillsides(lv: &Level, h: &mut [f32], q: &[f32], qmin: &[f32], rise: &[f32], threads: usize) {
+fn hillsides(lv: &Level, h: &mut [f32], q: &[f32], qmin: &[f32], rise: &[f32], settle: bool, threads: usize) {
     let n = lv.lat.ne;
     erode::par_update(h, threads, |c, v| {
         if lv.land[c] && q[c] < qmin[c] {
@@ -341,6 +351,7 @@ fn hillsides(lv: &Level, h: &mut [f32], q: &[f32], qmin: &[f32], rise: &[f32], t
     let bands = n.div_ceil(HILL_BAND);
     // For each band, the row above it and the row below it.
     let mut beside = vec![0f32; 2 * bands * n];
+    let moved = AtomicBool::new(false);
     let pass = |h: &mut [f32], beside: &mut [f32], sweep: usize| {
         for b in 0..bands {
             let (j0, j1) = (b * HILL_BAND, ((b + 1) * HILL_BAND).min(n));
@@ -384,6 +395,9 @@ fn hillsides(lv: &Level, h: &mut [f32], q: &[f32], qmin: &[f32], rise: &[f32], t
                                     0.5 * (lo + hi + (2.0 * s * s - (hi - lo) * (hi - lo)).sqrt())
                                 };
                                 if v < rows[k] {
+                                    if rows[k] - v > HILL_SETTLED {
+                                        moved.store(true, Ordering::Relaxed);
+                                    }
                                     rows[k] = v;
                                 }
                             }
@@ -398,9 +412,12 @@ fn hillsides(lv: &Level, h: &mut [f32], q: &[f32], qmin: &[f32], rise: &[f32], t
             pass(h, &mut beside, sweep);
         }
     }
-    // A hillside longer than the sweeps carried: more rounds until every cell stands.
-    for _ in 0..8 {
-        if !(0..lv.lat.n).any(|c| lv.land[c] && h[c] == f32::MAX) {
+    // A hillside longer than the sweeps carried: more rounds until every cell stands, and on the
+    // ground that is kept until none moves. (A band's cells hear of the next band's only between
+    // sweeps: left unsettled, a basin's floor kept a ruler-straight step along every band.)
+    for _ in 0..HILL_MORE {
+        let unset = (0..lv.lat.n).any(|c| lv.land[c] && h[c] == f32::MAX);
+        if !unset && !(settle && moved.swap(false, Ordering::Relaxed)) {
             break;
         }
         for sweep in 0..4 {
@@ -803,40 +820,57 @@ fn solve_level(g: &Global, reg: &Region, win: Window, l: u8, above: &Raw, thread
     let kdt = erode::kdt(&lat);
     let head = AREA_RANGE * GULLY_SHARE.powi(l.saturating_sub(GULLY_LEVEL) as i32);
     let patch = det::FbmSphere::new(seed, T_GULLY, g.radius_m / GULLY_PATCH_M, 3);
-    let mut hill = vec![(0f32, 0f32); lat.n];
+    let mut hill = vec![(0f32, 0f32, 0f32); lat.n];
     erode::par_fill(&mut hill, threads, |c| {
         if !lv.land[c] {
-            return (0.0, 0.0);
+            return (0.0, 0.0, 0.0);
         }
         let rain = lv.cut_rain(c) * 1e-3;
         let lift = lv.lift[c] as f64;
         let t = range_share(&lv, kdt, c);
         let head = head * GULLY_VARY.powf((2.5 * patch.at(lat.cell(c).dir())).clamp(-1.0, 1.0));
-        // A basin's floor is cut only by the washes the planet's solve cut it with.
-        let qmin = (rain * (AREA_LOW.ln() + t * (head.ln() - AREA_LOW.ln())).exp()).max(lv.apron_q(c));
+        // A basin's floor is cut only by the washes the planet's solve cut it with. Ground that its
+        // block makes less than half floor is rock: the low edge of a range, which rises little and
+        // is cut by gullies as the range is, so its spurs run down to the floor as foothills.
+        // (Counted as floor by its share, it was a smooth ramp 300 m wide round every range, and
+        // the range's rock ended along its top on one clean line.)
+        let dir = lat.cell(c).dir();
+        let b = g.blocks.at(dir, lv.rain[c] as f64, g.radius_m);
+        let floor = if b.floor >= 0.5 { lv.apron_q(c) } else { 0.0 };
+        let qmin = (rain * (AREA_LOW.ln() + t * (head.ln() - AREA_LOW.ln())).exp()).max(floor);
         // But a range's front, where range turns to floor, is a wall however much of it counts as
         // floor: left to the floor's rule it was one smooth plane, the very face seen from the site.
         let qmin = (qmin.ln() + steep[c] as f64 * ((rain * head).ln() - qmin.ln())).exp();
-        let stands = ROCK_SLOPE * (1.0 + ROCK_VARY * (2.0 * rock.at(lat.cell(c).dir())).clamp(-1.0, 1.0));
+        let stands = ROCK_SLOPE * (1.0 + ROCK_VARY * (2.0 * rock.at(dir)).clamp(-1.0, 1.0));
+        // Toward the foot of a range the rock stands less and less steeply, and its gullies run
+        // less steeply with it, so a spur comes down to the floor as a nose with the range's
+        // relief on it in small, and the fill laps onto it: far up the canyons, a little way up
+        // the spurs. Where the block rises fast from its foot the taper is narrow: a steep front.
+        // (With the walls alone eased, the gullies were as steep as the walls and cut nothing:
+        // the foot of every range was a smooth ramp.)
+        let foot = ((b.rise - FOOT_RISE.0) / (FOOT_RISE.1 - FOOT_RISE.0)).clamp(0.0, 1.0);
+        let foot = 1.0 - b.strength * (1.0 - FOOT_SLOPE) * (1.0 - foot);
+        let stands = stands * foot;
         let s = (lift / (kdt * qmin.powf(erode::M))).min(stands);
-        (qmin as f32, (s * 0.5 * (lat.len(c, 0) + lat.len(c, 2))) as f32)
+        (qmin as f32, (s * 0.5 * (lat.len(c, 0) + lat.len(c, 2))) as f32, (CHANNEL_MAX * foot) as f32)
     });
     let qmin: Vec<f32> = hill.iter().map(|x| x.0).collect();
     let rise: Vec<f32> = hill.iter().map(|x| x.1).collect();
+    let chute: Vec<f32> = hill.iter().map(|x| x.2).collect();
     drop(hill);
-    for _ in 0..STEPS {
+    for step in 0..STEPS {
         erode::route(&lv, &h, &mut w, seed, 8, false, threads);
         let left = erode::order(&lv, &mut w, threads);
         debug_assert_eq!(left, 0, "level {l}: land outside the tree");
         erode::discharge(&lv, &mut w, true, threads);
-        sweep(&lv, &mut h, &mut w, &qmin, threads);
-        hillsides(&lv, &mut h, &w.q, &qmin, &rise, threads);
+        sweep(&lv, &mut h, &mut w, &qmin, &chute, threads);
+        hillsides(&lv, &mut h, &w.q, &qmin, &rise, step + 1 == STEPS, threads);
     }
-    drop((qmin, rise, steep));
+    drop((qmin, rise, chute, steep));
     let raw = Raw { lat, h: h.clone(), bed: (0..lat.n).map(bed).collect() };
-    // Fans lie on the solved ground and are no part of it: the next level's solve starts without
-    // them and lays its own.
-    fan::lay(&lv, &mut h, &w, seed, threads);
+    // Cones and their canyons' fill lie on the solved ground and are no part of it: the next
+    // level's solve starts without them and lays its own.
+    let laid = piedmont::lay(&lv, &mut h, &w, seed, threads);
     // Hillsides stand on the channels, so the land is higher than the bake, whose cells are
     // channels: by 280 m at the median in a high range at 38 m cells. The rise of each of the
     // bake's cells, subdivided smoothly, comes out again. The ground keeps its shape and its
@@ -874,6 +908,11 @@ fn solve_level(g: &Global, reg: &Region, win: Window, l: u8, above: &Raw, thread
     drop(drift);
     erode::flood(&lv, &mut h, seed, 8, threads);
     erode::route(&lv, &h, &mut w, seed, 8, false, threads);
+    // The washes, where the water runs over the ground as it now lies.
+    erode::order(&lv, &mut w, threads);
+    erode::discharge(&lv, &mut w, true, threads);
+    piedmont::washes(&lv, &mut h, &w, &laid, threads);
+    drop(laid);
     erode::handoff(&lv, &mut h, &mut w, seed, threads);
     let left = erode::order(&lv, &mut w, threads);
     assert_eq!(left, 0, "land outside the drainage tree");

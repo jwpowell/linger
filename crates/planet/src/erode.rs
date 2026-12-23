@@ -23,8 +23,8 @@ use std::time::Instant;
 
 use crate::cube;
 use crate::det;
-use crate::fan;
 use crate::global::{self, Global};
+use crate::piedmont;
 
 /// The level the solve ends at by default: the root of the cascade (decision 0034).
 pub const LEVEL: u8 = 3;
@@ -153,7 +153,7 @@ pub struct Log {
     /// Land cells lowered by the hand-off to four neighbours, their mean lowering (m), cells with no
     /// lower edge neighbour after it (flooded again), and its time (ms).
     pub handoff: (usize, f64, usize, f64),
-    /// Alluvial fans laid on the ground (`fan`).
+    /// Alluvial fans laid on the ground (`piedmont`).
     pub fans: usize,
     pub total_ms: f64,
 }
@@ -1243,7 +1243,7 @@ pub fn solve_to(g: &Global, level: u8, threads: usize) -> Eroded {
     // The sweep leaves its own factors where the discharge was.
     order(&lv, &mut w, threads);
     discharge(&lv, &mut w, true, threads);
-    log.fans = fan::lay(&lv, &mut h, &w, seed, threads);
+    log.fans = piedmont::lay(&lv, &mut h, &w, seed, threads).cones();
     if log.fans > 0 {
         flood(&lv, &mut h, seed, 8, threads);
         route(&lv, &h, &mut w, seed, 8, false, threads);

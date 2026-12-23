@@ -47,8 +47,10 @@ How the generator meets the rule is a design, and it is Claude's to change. The 
   are basin floors, which are sediment and stand on their washes as smooth aprons. A hollow of the crust that is
   deep and dry keeps a dry lake bed at its lowest ground: a level bed that drains nowhere, which everything
   around it is graded to as other land is graded to the sea. The region's nest sharpens all of it.
-- **Fans are laid on the solved ground**, not solved: a cone at every canyon's mouth, sized by the range ground that
-  feeds it, in the bake for the ones its cells can hold and again at each level of the region.
+- **The foot of a range is laid on the solved ground**, not solved: a cone at every canyon's mouth, sized by the
+  range ground that feeds it, its fill running on up the canyon as a floor, and washes cut where water runs on
+  the alluvium. In the bake for the cones its cells can hold, and again at each level of the region. In the
+  region a range's rock also stands less steeply toward its foot, so spurs come down to the floor as noses.
 - **Below what the solves reach, detail is added on demand** by local rules, each level adding only what the
   level above could not show.
 
