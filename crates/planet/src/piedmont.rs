@@ -9,21 +9,21 @@
 //! a level's cone is about the one the level above has there):
 //!
 //! - **Cones.** A canyon leaves its range carrying more than it can carry on the flat and drops
-//!   it as a cone with its top at the mouth, sized by the range ground that feeds it (Bull
-//!   1977). Every chute of a front builds one, down to a few hectares on the finest levels, so
-//!   the foot of a front is a skirt of small steep cones under the large ones.
-//! - **Fill up the canyon.** A cone's top stands tens of metres over the rock of its canyon's
-//!   mouth, and that fill does not stop at the front: behind the top it runs up the canyon as a
-//!   floor, rising less steeply than the rock, until the rock comes up through it. So a
-//!   canyon opens through the front on a floor as wide as its fill is deep, and the cone begins
-//!   on that floor. (Stopped at the mouth, a cone was a mound against the front with the canyon
-//!   plugged behind it.)
+//!   it as a cone, sized by the range ground that feeds it (Bull 1977). Every chute of a front
+//!   builds one, down to a few hectares on the finest levels, so the foot of a front is a skirt
+//!   of small steep cones under the large ones.
+//! - **Fill up the canyon.** A cone stands tens of metres over the floor at its canyon's mouth,
+//!   so its top is not at the mouth: it is up the canyon, where the canyon's own floor is that
+//!   high. From there the cone comes down the canyon between its walls, a floor as wide as the
+//!   fill is deep, and spreads where the walls end. (With its top at the mouth a cone was a mound
+//!   against the front with the canyon plugged behind it; and fill laid behind such a top, by
+//!   any rule tried, met the next canyon's fill in a cliff or drowned the spurs between.)
 //! - **Washes.** Water is routed again over the ground with its cones, and wherever enough of it
 //!   runs on alluvium a wash is cut, as deep and as wide as its catchment makes it, deepest at
 //!   the head of a cone (the fan-head trench). They run down the cones, along the canyon floors
 //!   and on across the basin to its trunk wash.
 //!
-//! Neither is part of the solve: the next level starts without them and lays its own.
+//! None of it is part of the solve: the next level starts without them and lays its own.
 
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
@@ -69,32 +69,26 @@ const FILL_BACK: f64 = 0.35;
 /// fill, and how far out it reaches at all, in radii; it fades from one radius on.
 const SOFT: f64 = 0.2;
 const END: f64 = 1.6;
-/// The fill up a canyon: behind the cone's top its floor rises at this share of the cone's slope,
-/// and is gone this many of the cone's radii from the top.
-const BACK_SLOPE: f64 = 0.6;
-const BACK_REACH: f64 = 1.2;
 /// A wash's depth (m) where it gathers 1 km², the power of its catchment it deepens with, and the
 /// most; its width (m) likewise. A wash narrower than a cell is cut as its share of the cell.
 const WASH_DEEP: (f64, f64, f64) = (1.0, 0.3, 5.0);
 const WASH_WIDE: (f64, f64, f64) = (8.0, 0.4, 150.0);
-/// The least cut (m) worth making, and the most as a share of a cell's length: a bank no steeper
-/// than cells can draw. (Cut to its full depth in 10 m cells, the head of a wash was a slot, and
-/// showed from the air as a black pit at every canyon's mouth.)
+/// The least cut (m) worth making.
 const WASH_LEAST: f64 = 0.1;
-const WASH_BANK: f64 = 0.12;
 /// The trench at the head of a cone: its depth as a share of the fill, the least and the most
 /// (m). It fades to nothing at the cone's radius.
 const TRENCH: (f64, f64, f64) = (0.03, 0.3, 2.5);
 
-/// A cone: its top's cell, the radius it is meant to reach (m), its slope at the top, the height
-/// of its top (m), the fill there (m), and the way its wash runs (cells, unit length in metres).
+/// A cone: its top's cell, the radius it is meant to reach from there (m), its slope at the top,
+/// the height of its top (m), how far it stands over its canyon's mouth (m), and the cells of
+/// the canyon's floor from the top down to the mouth.
 struct Fan {
     c: usize,
     r: f64,
     slope: f64,
     top: f64,
     fill: f64,
-    axis: (f64, f64),
+    down: Vec<usize>,
 }
 
 /// What `lay` laid: the cones, and the cells that are alluvium (a basin's floor, and whatever a
@@ -124,12 +118,8 @@ impl Metric {
         Metric { ii: a * a, jj: b * b, ij: 0.5 * (d * d - a * a - b * b) }
     }
 
-    fn dot(&self, a: (f64, f64), b: (f64, f64)) -> f64 {
-        self.ii * a.0 * b.0 + self.jj * a.1 * b.1 + self.ij * (a.0 * b.1 + a.1 * b.0)
-    }
-
     fn len(&self, a: (f64, f64)) -> f64 {
-        self.dot(a, a).sqrt()
+        (self.ii * a.0 * a.0 + self.jj * a.1 * a.1 + 2.0 * self.ij * a.0 * a.1).sqrt()
     }
 }
 
@@ -174,7 +164,7 @@ fn step(lat: &Lattice, a: usize, b: usize) -> Option<(f64, f64)> {
     (fa == fb).then_some((ib as f64 - ia as f64, jb as f64 - ja as f64))
 }
 
-/// The cone at cell `c` fed by `feed` km², if this level can hold it.
+/// The cone of the canyon whose mouth is cell `c`, fed by `feed` km², if this level can hold it.
 fn fan_at(lv: &Level, h: &[f32], w: &Work, seed: u64, c: usize, feed: f64) -> Option<Fan> {
     let lat = &lv.lat;
     let m = Metric::at(lat, c);
@@ -185,13 +175,14 @@ fn fan_at(lv: &Level, h: &[f32], w: &Work, seed: u64, c: usize, feed: f64) -> Op
     let a = feed.min(MOST);
     let r = REACH * a.powf(if a < 1.0 { REACH_POW.1 } else { REACH_POW.0 }) * vary(0);
     // Up the canyon along its largest branch: how steeply the wash comes down to its mouth.
-    let (mut k, mut far) = (c, 0.0);
-    while far < CANYON * r || k == c {
+    let above = |k: usize| {
         let nb = lat.nbr8(k);
         let donor = |&&d: &&usize| lv.land[d] && !floor(lv, d) && lat.nbr(d, w.dir[d] as usize) == k;
-        let Some(&d) = nb.iter().filter(donor).max_by(|&&a, &&b| w.q[a].total_cmp(&w.q[b]).then(a.cmp(&b))) else {
-            break;
-        };
+        nb.iter().filter(donor).max_by(|&&a, &&b| w.q[a].total_cmp(&w.q[b]).then(a.cmp(&b))).copied()
+    };
+    let (mut k, mut far) = (c, 0.0);
+    while far < CANYON * r || k == c {
+        let Some(d) = above(k) else { break };
         far += lat.len(d, w.dir[d] as usize);
         k = d;
     }
@@ -200,18 +191,13 @@ fn fan_at(lv: &Level, h: &[f32], w: &Work, seed: u64, c: usize, feed: f64) -> Op
     }
     let canyon = (h[k] - h[c]).max(0.0) as f64 / far;
     let slope = (SLOPE * a.powf(SLOPE_POW) * vary(1)).min(STEEPER * canyon);
-    // Down its wash to the radius: how far the ground falls by itself, and which way.
+    // Down its wash to the radius: how far the ground falls by itself.
     let (mut k, mut at) = (c, (0.0, 0.0));
-    let mut axis = None;
     for _ in 0..(4.0 * r / m.ii.min(m.jj).sqrt()) as usize {
         let next = lat.nbr(k, w.dir[k] as usize);
         let Some(s) = step(lat, c, next) else { break };
         (k, at) = (next, s);
-        let out = m.len(at);
-        if axis.is_none() && out > 0.5 * r {
-            axis = Some(at);
-        }
-        if out >= r || !lv.land[k] || w.q[k] > TRUNK * w.q[c] {
+        if m.len(at) >= r || !lv.land[k] || w.q[k] > TRUNK * w.q[c] {
             break;
         }
     }
@@ -219,11 +205,6 @@ fn fan_at(lv: &Level, h: &[f32], w: &Work, seed: u64, c: usize, feed: f64) -> Op
     let out = m.len(at);
     let r = if lv.land[k] { r.min(out.max(0.35 * r)) } else { r.min(out / END) };
     if r < LEAST_CELLS * m.ii.max(m.jj).sqrt() {
-        return None;
-    }
-    let axis = axis.unwrap_or(at);
-    let len = m.len(axis);
-    if len == 0.0 {
         return None;
     }
     let whole = fall(slope, r, r);
@@ -235,29 +216,23 @@ fn fan_at(lv: &Level, h: &[f32], w: &Work, seed: u64, c: usize, feed: f64) -> Op
     if fill < FILL.0 * whole {
         return None;
     }
+    // Its top: as far up the canyon as the canyon's floor lies under it.
+    let top = h[c] as f64 + fill;
+    let mut down = vec![c];
+    while let Some(d) = above(down[down.len() - 1]) {
+        if h[d] as f64 > top || step(lat, c, d).is_none() {
+            break;
+        }
+        down.push(d);
+    }
+    down.reverse();
+    let r = r + step(lat, down[0], c).map_or(0.0, |at| Metric::at(lat, down[0]).len(at));
     // As steep as brings it down to the ground at its radius, along its wash.
-    let slope = slope * (fill + ground.max(0.0)) / whole;
-    Some(Fan { c, r, slope, top: h[c] as f64 + fill, fill, axis: (axis.0 / len, axis.1 / len) })
+    let slope = slope * (fill + ground.max(0.0)) / fall(slope, r, r);
+    Some(Fan { c: down[0], r, slope, top, fill, down })
 }
 
 impl Fan {
-    /// Height of the cone's surface (m) `at` cells from its top: falling away before it, and
-    /// behind it the fill of its canyon, a floor that rises more gently than the canyon does.
-    /// One surface all round, so that fill and cone meet without a step. (Fill given by canyon,
-    /// to the cells whose water ran to the top, met the next canyon's fill in a cliff along the
-    /// divide between them.)
-    fn surface(&self, m: &Metric, at: (f64, f64)) -> f64 {
-        let r = m.len(at);
-        if r == 0.0 {
-            return self.top;
-        }
-        let back = ((-m.dot(at, self.axis) / r - 0.1) / 0.7).clamp(0.0, 1.0);
-        let back = back * back * (3.0 - 2.0 * back);
-        let t = r / (BACK_REACH * self.r);
-        let up = BACK_SLOPE * self.slope * r - self.fill * t * t;
-        self.top + back * up - (1.0 - back) * fall(self.slope, self.r, r)
-    }
-
     /// Lays the cone into `top`, the height of the highest cone over each cell: from its own top
     /// outwards over ground that is lower than it, so it does not reach through a spur.
     fn cover(&self, lv: &Level, h: &[f32], top: &[AtomicU32]) {
@@ -268,13 +243,21 @@ impl Fan {
         let side = (2 * half + 1) as usize;
         let mut seen = vec![false; side * side];
         let place = |at: (f64, f64)| (at.1 as i64 + half) as usize * side + (at.0 as i64 + half) as usize;
-        seen[place((0.0, 0.0))] = true;
         let raise = |c: usize, z: f32| {
             // Heights over ground above 0 compare as their bits do.
             top[c].fetch_max(z.max(0.0).to_bits(), Ordering::Relaxed);
         };
-        raise(self.c, self.top as f32);
-        let mut reached = vec![self.c];
+        // From every cell of its canyon's floor, whether or not it lies over the floor there.
+        let mut reached = Vec::new();
+        for &c in &self.down {
+            let Some(at) = step(lat, self.c, c) else { continue };
+            if at.0.abs() > half as f64 || at.1.abs() > half as f64 {
+                continue;
+            }
+            seen[place(at)] = true;
+            raise(c, (self.top - fall(self.slope, self.r, m.len(at))).max(h[c] as f64) as f32);
+            reached.push(c);
+        }
         while let Some(c) = reached.pop() {
             for d in 0..4 {
                 let k = lat.nbr(c, d);
@@ -291,7 +274,7 @@ impl Fan {
                     continue;
                 }
                 // Over the ground, with a soft edge where the two are near each other in height.
-                let over = self.surface(&m, at) - h[k] as f64;
+                let over = self.top - fall(self.slope, self.r, r) - h[k] as f64;
                 let soft = SOFT * self.fill;
                 let near = (soft - over.abs()).max(0.0);
                 let t = ((END - out) / (END - 1.0)).clamp(0.0, 1.0);
@@ -305,7 +288,7 @@ impl Fan {
     }
 }
 
-/// Lays the cones, with their canyons' fill, on ground `h`, which the ordered tree in `w` drains.
+/// Lays the cones on ground `h`, which the ordered tree in `w` drains.
 /// The ground is left with hollows (between cones, and where a side canyon is dammed): flood it
 /// and route it again, then cut the `washes`.
 pub(crate) fn lay(lv: &Level, h: &mut [f32], w: &Work, seed: u64, threads: usize) -> Laid {
@@ -372,7 +355,7 @@ pub(crate) fn washes(lv: &Level, h: &mut [f32], w: &Work, laid: &Laid, threads: 
             return (0.0, 0.0);
         }
         let a = w.q[c] as f64 / (lv.cut_rain(c) * 1e-3) * 1e-6;
-        let deep = ((WASH_DEEP.0 * a.powf(WASH_DEEP.1)).min(WASH_DEEP.2) + trench[c] as f64).min(WASH_BANK * cell);
+        let deep = (WASH_DEEP.0 * a.powf(WASH_DEEP.1)).min(WASH_DEEP.2) + trench[c] as f64;
         let wide = (WASH_WIDE.0 * a.powf(WASH_WIDE.1)).min(WASH_WIDE.2) / cell;
         if deep * wide.min(1.0) < WASH_LEAST { (0.0, 0.0) } else { (deep as f32, 0.5 * wide as f32) }
     });

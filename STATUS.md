@@ -19,10 +19,11 @@ M3 (one desert basin and range region, believable at eye level) is under way. Wh
   so gullies join into side canyons and those into canyons.
 - **The foot of a range** (`piedmont.rs`, and the foot rules in `region.rs`). Toward its foot a range's rock stands
   less steeply and its gullies run less steeply with it, so spurs come down to the floor as noses instead of ending
-  in a wall on one line. Each canyon and chute builds a cone at its mouth, sized by the ground that feeds it and no
-  steeper than its own canyon; the cone's fill runs on up the canyon as a floor, so a canyon opens through the front.
-  Washes are cut wherever enough water runs on alluvium: down the cones, along the canyon floors and on across the
-  basin. The bake lays its fans by the same code (the old `fan.rs` is gone; it built cones up to 480 m high at the
+  in a wall on one line. Each canyon and chute builds a cone, sized by the ground that feeds it and no steeper than
+  its own canyon. The cone's top is up the canyon, where the canyon's floor is as high as the cone, so it comes
+  down between the walls and spreads at the mouth (a top lifted over the mouth needs fill behind it, and every
+  rule for that fill made cliffs, pits or drowned spurs). Washes are cut wherever enough water runs on alluvium:
+  down the cones and on across the basin. The bake lays its fans by the same code (the old `fan.rs` is gone; it built cones up to 480 m high at the
   mouths of big gentle valleys, which were the "smooth domes").
 - **The range from the ground.** The walking game stands on the planet's own tiles, so its mountains are the ones
   the planet game shows.
