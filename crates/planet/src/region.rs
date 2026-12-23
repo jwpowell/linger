@@ -705,18 +705,21 @@ fn solve_level(g: &Global, reg: &Region, win: Window, l: u8, above: &Raw, thread
     });
     // The start: the level above, subdivided; the sea at 0. The rim stays as it starts.
     let mut h = subdivide(&above.lat, &above.h, &lat, threads);
+    // How steep the ground is on the levels that cut gullies: 0 to 1, and 0 on every level above.
+    let mut steep = vec![0f32; lat.n];
     if l > GULLY_LEVEL {
-        let from = h.clone();
+        erode::par_fill(&mut steep, threads, |c| {
+            if !land[c] {
+                return 0.0;
+            }
+            let k = |d: usize| h[lat.nbr(c, d)] as f64;
+            let slope = (k(0) - k(1)).hypot(k(2) - k(3)) / (2.0 * lat.len(c, 0));
+            ((slope - 0.25) / 0.2).clamp(0.0, 1.0) as f32
+        });
         let noise = det::FbmSphere::new(seed, T_UNEVEN + 16 * l as u64, g.radius_m / UNEVEN_WAVE_M, 3);
         erode::par_update(&mut h, threads, |c, v| {
-            if !land[c] {
-                return;
-            }
-            let k = |d: usize| from[lat.nbr(c, d)] as f64;
-            let slope = (k(0) - k(1)).hypot(k(2) - k(3)) / (2.0 * lat.len(c, 0));
-            let steep = ((slope - 0.25) / 0.25).clamp(0.0, 1.0);
-            if steep > 0.0 {
-                *v += (steep * UNEVEN_M * noise.at(lat.cell(c).dir())) as f32;
+            if steep[c] > 0.0 {
+                *v += steep[c] * (UNEVEN_M * noise.at(lat.cell(c).dir())) as f32;
             }
         });
     }
@@ -751,6 +754,9 @@ fn solve_level(g: &Global, reg: &Region, win: Window, l: u8, above: &Raw, thread
         let t = t * t * (3.0 - 2.0 * t);
         // A basin's floor is cut only by the washes the planet's solve cut it with.
         let qmin = (rain * (AREA_LOW.ln() + t * (head.ln() - AREA_LOW.ln())).exp()).max(lv.apron_q(c));
+        // But a range's front, where range turns to floor, is a wall however much of it counts as
+        // floor: left to the floor's rule it was one smooth plane, the very face seen from the site.
+        let qmin = (qmin.ln() + steep[c] as f64 * ((rain * head).ln() - qmin.ln())).exp();
         let stands = ROCK_SLOPE * (1.0 + ROCK_VARY * (2.0 * rock.at(lat.cell(c).dir())).clamp(-1.0, 1.0));
         let s = (lift / (kdt * qmin.powf(erode::M))).min(stands);
         (qmin as f32, (s * 0.5 * (lat.len(c, 0) + lat.len(c, 2))) as f32)
@@ -766,7 +772,7 @@ fn solve_level(g: &Global, reg: &Region, win: Window, l: u8, above: &Raw, thread
         sweep(&lv, &mut h, &mut w, &qmin, threads);
         hillsides(&lv, &mut h, &w.q, &qmin, &rise, threads);
     }
-    drop((qmin, rise));
+    drop((qmin, rise, steep));
     let raw = Raw { lat, h: h.clone(), bed: (0..lat.n).map(bed).collect() };
     // Fans lie on the solved ground and are no part of it: the next level's solve starts without
     // them and lays its own.

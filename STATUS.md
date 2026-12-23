@@ -7,7 +7,7 @@ Updated 2026-12-22.
 The planet bakes: one erosion solve over the whole planet, kept in `~/.cache/linger/planets/`. M2.5 rung 3 was
 built that way and is on `main` (`playtest-15`).
 
-M3 is under way, tagged `playtest-19`. Three things carry it:
+M3 is under way, tagged `playtest-20`. Four things carry it:
 
 **The nest** (`playtest-17`). The planet has one region taken to full depth around the site: every level below
 the bake is solved in its own window about the site, each half as wide as the one above. No window shows as a
@@ -29,17 +29,22 @@ floor, reaches toward the middle of the basin and merges with its neighbours int
 its cells can hold and each level of the region lays them again on its own solve. A range's outline has spurs and
 bays at 1 to 3 km. At the site a canyon opens in the front to the west and its wash runs past you.
 
+**The range from the ground** (`playtest-20`). The walking game stands on the planet's own tiles (`globe.rs`,
+`Around` in `engine.rs`) in place of a coarse static mesh, so its mountains are the ones the planet game shows. The nest
+goes two levels further, to 10 m cells: gullies start high on the walls, join and run to the foot. Below that, crags
+stand on the ribs (`ROCK_CRAG` in `cascade.rs`).
+
 The pictures to hold it against: `relief shade toiyabe_z8 400000 1000 out.ppm` (the Great Basin, 400 km) and
 `relief shade panamint 30000 1024 out.ppm`. From 12 km up in the planet game the site looks like its kind of
 place: island ranges standing out of flat floors to the horizon.
 
 ## Next
 
-1. Jeremy's look at `playtest-19`, when he feels like it.
-2. The mountain seen from the ground. In the walking game the range behind the site is a smooth blank slope with thin
-   black slivers along its crest: a static coarse mesh. It needs the region's ground, and rock on it.
-3. Below its finest cells (40 m) the region is smooth planes with the cascade's noise on them: its gullies are held
-   back there and nothing replaces them yet (M3's "1 m down to 1 cm").
+1. Jeremy's look at `playtest-20`, when he feels like it.
+2. Rock up close: between the gullies a face is an even, soft dimple. It wants ledges, joints and broken crests, and
+   scree with a visible foot.
+3. The foot of the front: steep rock meets the plain along a clean line, with no small fans or fallen blocks at the
+   gullies' mouths. The far bank of the wash is a smooth kerb of one height.
 4. Lowland outside the provinces is still the fine crinkle everywhere. The apron rule that smooths basin floors
    (a least catchment before a channel is cut) may be the cure there too.
 
@@ -49,8 +54,8 @@ The one place these are written down; `relief region 1` prints the region's.
 
 - **The bake:** 1.2 km cells, about a minute and a half, 8 GB a planet. Any change to the sources
   `crates/planet/build.rs` lists bakes it again.
-- **The region:** windows of 4096 cells a side, from 2,655 km of 648 m cells down to 166 km of 40 m cells at seed
-  1's site (cell size varies a little over the planet). About 30 s, 1.6 GB beside the bake. A change to `region.rs`,
+- **The region:** windows of 4096 cells a side, from 2,655 km of 648 m cells down to about 41 km of 10 m
+  cells at seed 1's site (cell size varies a little over the planet). About 55 s, 2.2 GB beside the bake. A change to `region.rs`,
   `cascade.rs` or `site.rs` solves it again.
 
 The game builds in a toolbox because the host has no `alsa-lib-devel` (see `CLAUDE.md`). Installing it on the host
@@ -74,7 +79,8 @@ would make the toolbox unnecessary; that is Jeremy's call.
   careful eye might still find on the map at that window's own zoom.
 - A nest window stays inside one cube face, so a site near a face edge would get windows that end at the edge.
   Seed 1's site is clear of it.
-- In the region: hillsides are exact planes, so close up they look cut from card; a few ridge lines run straight
+- In the region: seen from 1 to 5 km up, a valley's side gullies run side by side like a herringbone, too even; beyond
+  the 10 m window hillsides are still exact planes; a few ridge lines run straight
   along the lattice's diagonals; the walking game's site, wash runs straight down its fan by its own rule and
   is not the region's wash.
 - Basin and range: a few smooth lens-shaped mounds still stand on the floors (rock that rises too little to be
@@ -99,7 +105,8 @@ would make the toolbox unnecessary; that is Jeremy's call.
 - Tests and tools still build small planets in memory at 10 km cells (`Global::generate`), with no region and
   no fault blocks (10 km cells cannot hold them), though with dry lake beds; only the game, the map and `relief`
   open the baked one. The pinned hashes pin the small planets.
-- Far terrain in the walking game is a static 51 km ring; rock and shrub shapes are stand-ins.
+- In the walking game the player's own ground ends 128 m from the site: past it the land is drawn but not stood on.
+  Rock and shrub shapes are stand-ins.
 - `claude/ranges` (decision 0035, `playtest-14`) is the tile-by-tile carve the bake replaced. Not merged; leave it.
 
 Older history: `git log -p STATUS.md`.

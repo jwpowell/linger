@@ -112,10 +112,12 @@ impl RenderParams {
                 "levels",
                 "Planet tiles drawn this many levels coarser than the view asks: to compare levels (M2)",
             ),
+            // Two: with the planet's tiles around the site four took 21 ms of trace at 2560 x 1440, two
+            // 13.5 (playtest-20).
             sky_samples: p.register(
                 "render.sky_samples",
                 "S9",
-                PValue::I32(4),
+                PValue::I32(2),
                 (0.0, 64.0),
                 "rays/px",
                 "Sky visibility rays per pixel (noisy until a denoiser lands)",
