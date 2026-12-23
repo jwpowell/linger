@@ -84,10 +84,11 @@ pub fn relief_noise(seed: u64) -> det::FbmSphere {
 /// A province is where a broad noise is high; dry land is likelier to be one (dry is where the
 /// basins stay closed, and the game's site is a desert basin). Its blocks are the highs and lows
 /// of a noise that is stretched along the strike, which runs along circles about one of two poles
-/// and is bent by noise at two scales: ranges are lumps three or four times as long as wide,
-/// each with its own outline, that end, fork and run together (stripes of one spacing read as
-/// corduroy, not as land). The noise is read a little way up its own slope, which leans every
-/// block one way: a steep front and a long back slope.
+/// and is bent a little by noise at two scales. The noise is two sets of blocks whose strikes
+/// differ, so ranges end, fork and run together, and a broad bias makes them bulky in one place
+/// and thin in the next (stripes of one spacing read as corduroy, not as land). A range's outline
+/// is the blocks' own, moved across the strike in bays and spurs. The noise is read a little way
+/// up its own slope, which leans every block one way: a steep front and a long back slope.
 pub struct Blocks {
     seed: u64,
     province: det::FbmSphere,
@@ -95,6 +96,9 @@ pub struct Blocks {
     frames: [[[f64; 3]; 3]; 2],
     bend_far: det::FbmSphere,
     bend_near: det::FbmSphere,
+    outline: det::FbmSphere,
+    knots: det::FbmSphere,
+    bulk: det::FbmSphere,
 }
 
 /// The block under a point.
@@ -121,14 +125,22 @@ pub const BLOCK_SPACING_M: f64 = 2.0 * BLOCK_LATTICE_M.0;
 pub const BLOCK_THROW_M: f64 = 800.0;
 /// The lattice of the blocks' noise across and along the strike (m): a block is about one wide
 /// and two or three long.
-const BLOCK_LATTICE_M: (f64, f64) = (16_000.0, 55_000.0);
+const BLOCK_LATTICE_M: (f64, f64) = (16_000.0, 70_000.0);
 /// How far up its own slope the noise is read, in lattice steps at one standard deviation.
-const BLOCK_LEAN: f64 = 0.3;
+const BLOCK_LEAN: f64 = 0.4;
 /// Rain (mm/yr) below which land is as likely a province as it gets, and above which rain makes
 /// it no likelier.
 const BLOCK_DRY: (f64, f64) = (200.0, 500.0);
 /// How far the two bends move a block across its strike (m), either way at one unit of noise.
-const BLOCK_BEND_M: (f64, f64) = (150_000.0, 10_000.0);
+const BLOCK_BEND_M: (f64, f64) = (90_000.0, 6_000.0);
+/// How far a range's outline is moved across its strike (m), in bays and spurs from 12 km
+/// across down to 1.5 km.
+const BLOCK_OUTLINE_M: f64 = 3_000.0;
+/// How unevenly a range rises from place to place inside it, as a share at one unit of noise.
+const BLOCK_KNOTS: f64 = 0.8;
+/// How much the ranges' bulk varies over some 150 km, in standard deviations of the blocks' noise
+/// at one unit of its own.
+const BLOCK_BULK: f64 = 0.6;
 
 impl Blocks {
     pub fn new(seed: u64) -> Blocks {
@@ -142,29 +154,22 @@ impl Blocks {
             frames: [frame(pole, other), frame(other, pole)],
             bend_far: det::FbmSphere::new(seed, T_BLOCKS + 20, 12.0, 2),
             bend_near: det::FbmSphere::new(seed, T_BLOCKS + 40, 80.0, 2),
+            outline: det::FbmSphere::new(seed, T_BLOCKS + 50, 530.0, 4),
+            knots: det::FbmSphere::new(seed, T_BLOCKS + 55, 700.0, 2),
+            bulk: det::FbmSphere::new(seed, T_BLOCKS + 57, 45.0, 1),
         }
     }
 
     /// The blocks' noise of one family at a point of its lattice, in standard deviations or
-    /// about: its broad part, which is the tectonic surface, and the whole with a finer part
-    /// that gives each block its outline. (Hollows of the finer part in the tectonic surface
-    /// were a dry lake bed each, tens of thousands of them a cell or two wide.)
-    fn shape(&self, family: usize, q: [f64; 3]) -> (f64, f64) {
+    /// about: the tectonic surface. It is two sets of blocks whose strikes differ by up to 20
+    /// degrees: where they agree a range is a massif, and where they part it forks or ends
+    /// beside the next one's start. (A finer noise added to it for the ranges' outlines stood
+    /// beside every range as splinters, knobs and blades, and its hollows were a dry lake bed
+    /// each, tens of thousands of them a cell or two wide.)
+    fn shape(&self, family: usize, q: [f64; 3]) -> f64 {
         let tag = T_BLOCKS + 60 + 10 * family as u64;
-        let fine = |f: f64, o: f64| [q[0] * f + 17.3 * o, q[1] * f + 5.1 * o, q[2] * f + 9.7 * o];
-        // Spurs and bays of a range's front, 3 km and 1.3 km across and as long as wide.
-        let round = BLOCK_LATTICE_M.1 / BLOCK_LATTICE_M.0;
-        let ragged = |f: f64, o: f64| [q[0] * f + 17.3 * o, q[1] * f * round + 5.1 * o, q[2] * f * round + 9.7 * o];
-        let broad = det::grad3(self.seed, tag, q);
-        let outline = 0.45 * det::grad3(self.seed, tag + 1, fine(2.1, 1.0))
-            + 0.22 * det::grad3(self.seed, tag + 2, fine(4.7, 2.0));
-        let t = (broad + outline) / 0.3;
-        // Out on a floor it raises nothing: it stood there as smooth knobs too small for gullies.
-        let near = ((t + 0.2) / 0.3).clamp(0.0, 1.0);
-        let rough = (0.16 * det::grad3(self.seed, tag + 3, ragged(5.3, 3.0))
-            + 0.09 * det::grad3(self.seed, tag + 4, ragged(11.9, 4.0)))
-            / 0.3;
-        (broad / 0.27, t + if rough > 0.0 { rough * near } else { rough })
+        let other = [0.8 * q[0] + 0.8 * q[1] - 0.8 * q[2] + 31.7, 0.7 * q[1] + 3.3, 0.7 * q[2] + 12.9];
+        (0.8 * det::grad3(self.seed, tag, q) + 0.5 * det::grad3(self.seed, tag + 5, other)) / 0.26
     }
 
     /// The block under direction `d`, where `rain` mm/yr falls, on a planet of radius `radius_m`.
@@ -189,13 +194,23 @@ impl Blocks {
         // on the circle about the pole.
         let across = cosine.clamp(-1.0, 1.0).acos() * radius_m
             + BLOCK_BEND_M.0 * self.bend_far.at(d)
-            + BLOCK_BEND_M.1 * self.bend_near.at(d);
+            + BLOCK_BEND_M.1 * self.bend_near.at(d)
+            + BLOCK_OUTLINE_M * self.outline.at(d);
         let along = radius_m / BLOCK_LATTICE_M.1;
         let q = [across / BLOCK_LATTICE_M.0, dot(d, e1) * along, dot(d, e2) * along];
-        let (broad, t) = self.shape(family, [q[0] - BLOCK_LEAN * self.shape(family, q).1, q[1], q[2]]);
-        // A range rises as a block, the more the larger it is, and only where the broad surface
-        // is not low: the outline's own highs out on a basin's floor stood as thin blades.
-        let rise = step((t - 0.05) / 0.35) * (0.65 + 0.35 * t.clamp(0.0, 1.5)) * step((broad + 0.45) / 0.2);
+        let broad = self.shape(family, [q[0] - BLOCK_LEAN * self.shape(family, q), q[1], q[2]]);
+        // Ranges are bulky in one place and thin, with wide floors, in the next.
+        let t = broad + BLOCK_BULK * self.bulk.at(d);
+        // Inside a range the rock rises unevenly, in knots and saddles some 9 km across: the crest
+        // wanders from knot to knot and the canyons that find a saddle grow at their neighbours'
+        // cost. (Rising evenly, a range was a feather: one straight crest down its middle and
+        // canyons of one size straight off both sides. Twice as uneven as this, it had no crest.)
+        let knot = (1.0 + BLOCK_KNOTS * self.knots.at(d)).clamp(0.5, 1.5);
+        // A range rises most along its crest and less and less toward its foot, and the more the
+        // larger it is; and only where the broad surface is not low. (Rising as much at its edge
+        // as in its middle, a range was a cut-out filled with ridges of one height, with no
+        // crest to it and a foot as clean as a shoreline.)
+        let rise = 1.3 * ((t - 0.2) / 1.1).clamp(0.0, 1.0).powf(0.75) * step((broad + 0.45) / 0.2) * knot;
         Block {
             strength,
             s: (broad / 1.2).clamp(-1.25, 1.25),

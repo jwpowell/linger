@@ -1023,6 +1023,20 @@ fn erode_cmd(args: &[String]) {
         let lo = crop.iter().copied().fold(f64::MAX, f64::min);
         let hi = crop.iter().copied().fold(f64::MIN, f64::max);
         println!("  {name} sheet: {cells} cells, {inner} px, heights {lo:.0} to {hi:.0} m");
+        // What the solve worked against under the same sheet: the rise a step gives in grey (white
+        // at 1,000 m), basin floor tinted blue.
+        let tec = erode::Tectonics::new(&g);
+        let zoom = 500usize.div_ceil(cells);
+        let mut px = vec![[0u8; 3]; cells * cells * zoom * zoom];
+        for (k, p) in px.iter_mut().enumerate() {
+            let (i, j) = ((k % (cells * zoom) / zoom) as i64, (k / (cells * zoom) / zoom) as i64);
+            let half = (cells / 2) as i64;
+            let c = lat.at(centre.face as usize, centre.i as i64 + i - half, centre.j as i64 + j - half);
+            let (_, rise, floor) = tec.at(cube::cell_at(level, c));
+            let v = (rise / 1000.0 * 255.0).clamp(0.0, 255.0) as u8;
+            *p = [v, v, v.saturating_add(floor / 3)];
+        }
+        write_ppm(&format!("{out}_{name}_rise.ppm"), cells * zoom, cells * zoom, &px);
     }
 }
 
