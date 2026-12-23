@@ -4,9 +4,8 @@
 //! with the valleys the bake's cells were too coarse to hold.
 //!
 //! The region is a nest of windows about one centre, one for each level below the bake, every one
-//! the same number of cells a side, so each is half as wide as the one above it: at the default
-//! bake 2,500 km of 600 m cells down to 157 km of 38 m cells. A level's solve starts from the
-//! solve of the level above, inside it. So wherever a window's edge can be in view, the land
+//! the same number of cells a side, so each is half as wide as the one above it (`relief region`
+//! prints the sizes). A level's solve starts from the solve of the level above, inside it. So wherever a window's edge can be in view, the land
 //! either side of it differs by one octave of detail and no more. (One window alone, at 38 m in
 //! land the cascade had made from 1.2 km cells, showed from far up as a patch of sharper land.)
 //!

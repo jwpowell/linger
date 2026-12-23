@@ -37,11 +37,11 @@ How the generator meets the rule is a design, and it is Claude's to change. The 
   the whole planet, as fine as a bake of a minute or two allows. Coarser levels are averages of that one dataset,
   so they cannot contradict it.
 - **A region taken to full depth gets its own finer solve**, started from the baked planet and baked when first
-  needed (M3's desert region is the first). It is the planet's solve carried on level by level to 38 m cells, with
-  what 1.2 km cells never meet: hillsides that stand on their channels at the slope rock holds. Each level is
-  solved in a window half as wide as the one above it, about one centre (a nest: 2,500 km of 600 m cells down to
-  157 km of 38 m cells), so the land either side of any window's edge differs by one octave of detail and no
-  window shows as a patch. Each window's ground fades into the land around it over a tenth of its width.
+  needed (M3's desert region is the first). It is the planet's solve carried on level by level to about 40 m cells,
+  with what 1.2 km cells never meet: hillsides that stand on their channels at the slope rock holds. Each level is
+  solved in a window half as wide as the one above it, about one centre (a nest), so the land either side of any
+  window's edge differs by one octave of detail and no window shows as a patch. Each window's ground fades into the
+  land around it over a tenth of its width.
 - **Basin and range is decided in the bake**, where orbit can see it. In some provinces (dry land is likelier to
   be one) the crust is broken into long blocks some 30 km apart: the ones that rise are ranges, the ones that sink
   are basin floors, which are sediment and stand on their washes as smooth aprons. A hollow of the crust that is
@@ -221,11 +221,11 @@ Not requirements. Listed so that choices do not rule them out by accident.
 | Playtest process and tags | Footprints | |
 
 Where the generator stands (2026-12-22, after the bake landed): one erosion solve at 1.2 km cells over the whole
-planet roots everything. It takes about a minute for a new seed and is kept on disk (8 GB a planet). Finer levels
-add local detail (noise held by slope, gullies down the solved slopes), from 600 m cells down.
-One region around the site is solved again, level by level in a nest of windows down to 38 m cells (22 s,
-1.6 GB), and read through the same levels. Since 2026-12-22 the bake has basin and range provinces and dry lake
-beds, and the site is a desert basin floor under a range front.
+planet roots everything, baked once for a new seed and kept on disk. Finer levels add local detail (noise held by
+slope, gullies down the solved slopes), from 600 m cells down. One region around the site is solved again, level by
+level in a nest of windows down to about 40 m cells, and read through the same levels (sizes and times are in
+`STATUS.md`). Since 2026-12-22 the bake has basin and range provinces and dry lake beds, and the site is a desert
+basin floor under a range front.
 
 ## Decisions
 

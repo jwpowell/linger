@@ -89,7 +89,7 @@ class Link:
 
 
 def build():
-    subprocess.run(["cargo", "build", "--release", "--quiet"], cwd=ROOT, check=True)
+    subprocess.run(["scripts/in-build.sh", "cargo", "build", "--release", "--quiet", "--workspace"], cwd=ROOT, check=True)
 
 
 def audio_suite(L, out):

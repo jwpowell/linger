@@ -9,7 +9,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 profile="${1:-fast}"
-cargo build -q --profile "$profile" -p linger -p lingerctl
+scripts/in-build.sh cargo build -q --profile "$profile" -p linger -p lingerctl
 dir=target/$profile
 [ "$profile" = dev ] && dir=target/debug
 export LINGERCTL="$dir/lingerctl"

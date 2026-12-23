@@ -4,17 +4,23 @@ A procedurally generated, true-size planet to explore. The promise: the ground y
 from orbit, because every level of detail refines the one above and never visibly contradicts it.
 
 This is Jeremy's hobby project. He is messing around, not running an engineering programme. Claude owns the repo
-and its technical decisions; Jeremy owns what the game is. Keep the process light: build the thing, show it, move on.
+and its technical decisions; Jeremy owns what the game is. Keep the process light: build the thing, show it, move
+on.
 
-`docs/Linger.md` says what Linger is and what each milestone needs. `STATUS.md` says where the work stands and
-what is next. Read both at the start of a session. `docs/decisions/` is a history of earlier choices; read one
-when you touch what it describes.
+`docs/Linger.md` says what Linger is and what each milestone needs. `STATUS.md` says where the work stands and what
+is next; a hook puts it in front of you at the start of a session. Read `docs/Linger.md` then too.
+`docs/decisions/` is a history of earlier choices; read one when you touch what it describes.
 
 ## Commands
 
 ```sh
-cargo build --profile fast -p linger   # quick iteration build (target/fast); --release for timings
-scripts/check.sh                       # fmt, clippy -D warnings, unit tests; before a merge to main
+scripts/build.sh [release]             # format, then build everything into target/fast (or release, for timings)
+scripts/in-build.sh cargo test ...     # any other cargo command that has to build the game
+scripts/look.py fly|map|walk ...       # pictures of a place from a headless game, with one sheet to read
+scripts/compare_relief.py region|erode # our land beside a real place, and as blind pairs for ground-critic
+scripts/repin.py                       # pin the generator's digests again after a deliberate change
+scripts/check.sh                       # fmt, clippy -D warnings, unit tests; ship.sh runs it
+scripts/ship.sh -F MSG [--playtest]    # check, commit, merge to main, push; and tag the next playtest-N
 scripts/playtest.sh [REV]              # Jeremy plays a frozen copy of REV (default: newest playtest-N tag)
 linger                                 # in a window: the planet game, in orbit; --map the map, --walk the site
 linger --headless                      # an agent's walking game: ephemeral port, written to sessions/agent.addr
@@ -25,19 +31,24 @@ lingerctl script.run path=scripts/luau/descent.luau wait=true   # orbit to stand
 scripts/xdrive.py                      # real input to a windowed game on a nested Xwayland (see its header)
 ```
 
-Crates: `link` (transport), `engine` (the `linger` binary; `gfx/` renderer and shader hot reload, `devlink.rs`,
-`globe.rs` and `flight.rs` the planet in 3D), `planet` (generation), `ctl` (`lingerctl`). `shaders/` is GLSL
-compiled at runtime. `sessions/` and `captures/` are gitignored.
+`linger`, `lingerctl` and `relief` here are `target/fast/linger` and so on. This machine has no `alsa-lib-devel`, so
+a plain `cargo build` of the game fails on the host; the scripts build in the toolbox `linger-build`, and the
+binaries run on the host.
 
-The game's planet is baked: the first start of a seed on a new build of the solve takes about a minute
-("baking planet") and writes 8 GB to `~/.cache/linger/planets/` (the newest six are kept; `LINGER_BAKE_LEVEL=5`
-bakes in a quarter of the time and space at 2.4 km cells). `Global::generate` is the small in-memory planet tests
-and tools use. `relief erode SEED lat,lon` with `ERODE_LEVEL=6` draws the solve alone.
+Crates, by folder: `link` (`linger-link`, transport), `engine` (`linger`; `gfx/` renderer and shader hot reload,
+`devlink.rs`, `globe.rs` and `flight.rs` the planet in 3D), `planet` (`linger-planet`, generation), `ctl`
+(`lingerctl`, not `linger-ctl`). `shaders/` is GLSL compiled at runtime. `sessions/` and `captures/` are gitignored.
 
-The baked planet has one region solved finer (`planet/src/region.rs`): a nest of windows around the site, 4096
-cells a side at every level from 600 m cells (2,500 km across) down to 38 m (157 km); 22 s the first time, 1.6 GB
-kept beside the bake. `relief region SEED` draws each level at the middle and across its window's edge;
-`LINGER_REGION=0` opens the planet without it.
+The game's planet is baked: the first start of a seed on a new build of the solve bakes it ("baking planet") into
+`~/.cache/linger/planets/` (the newest six are kept; `LINGER_BAKE_LEVEL=5` takes a quarter of the time and space).
+A bake is keyed by the text of its sources, so format before baking, not after (`scripts/build.sh` does).
+`Global::generate` is the small in-memory planet tests and tools use. `relief erode SEED lat,lon` with
+`ERODE_LEVEL=6` draws the solve alone.
+
+The baked planet has one region solved finer (`planet/src/region.rs`): a nest of windows around the site, kept
+beside the bake. Sizes and times of both are in `STATUS.md`, under "Sizes and times", and only there.
+`relief region SEED` draws each level at the middle and across its window's edge; `LINGER_REGION=0` opens the
+planet without it.
 
 ## What the code must keep
 
@@ -83,4 +94,7 @@ kept beside the bake. `relief region SEED` draws each level at the middle and ac
 - Look at images at 1200 px or less, and run long commands in the background (hooks enforce both).
 - Ask Jeremy before sudo or system packages.
 - Subagent models: Fable for architecture, Opus for principal development, Sonnet for well-scoped tasks.
+- When the land has changed, have the `ground-critic` agent look at it before you call it good: you built it, so you
+  see what you meant. Give it pictures and what they should show, never what changed.
+- Don't wait for a background job with sleeps. Do other work or end the turn; you are woken when it exits.
 - IMPORTANT: never use or copy code from ~/projects/place. Linger restarted from scratch on purpose.

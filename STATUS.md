@@ -4,15 +4,14 @@ Updated 2026-12-22.
 
 ## Where it stands
 
-The planet bakes: one erosion solve at 1.2 km cells over the whole planet (about a minute and a half, kept in
-`~/.cache/linger/planets/`, 8 GB a planet). M2.5 rung 3 was built that way and is on `main` (`playtest-15`).
+The planet bakes: one erosion solve over the whole planet, kept in `~/.cache/linger/planets/`. M2.5 rung 3 was
+built that way and is on `main` (`playtest-15`).
 
 M3 is under way, tagged `playtest-18`. Two things carry it:
 
 **The nest** (`playtest-17`). The planet has one region taken to full depth around the site: every level below
-the bake is solved in its own window about the site, 4096 cells a side, each half as wide as the one above
-(3,000 km of 740 m cells down to 190 km of 46 m cells). 28 s the first time, 1.6 GB beside the bake. No window
-shows as a patch; each fades into the land around it.
+the bake is solved in its own window about the site, each half as wide as the one above. No window shows as a
+patch; each fades into the land around it.
 
 **Basin and range** (`playtest-18`). It starts in the bake, where orbit can see it:
 
@@ -33,20 +32,23 @@ place: island ranges standing out of flat floors to the horizon.
 1. Jeremy's look at `playtest-18`, when he feels like it.
 2. Fans. A canyon's wash leaves the range and crosses the floor in a gentle V; nothing builds a cone at the
    canyon's mouth yet. The walking game's own fan and wash generators have not been looked at on the new ground.
-3. Below 38 m the region is smooth planes with the cascade's noise on them: its gullies are held back there and
-   nothing replaces them yet (M3's "1 m down to 1 cm").
+3. Below its finest cells (40 m) the region is smooth planes with the cascade's noise on them: its gullies are held
+   back there and nothing replaces them yet (M3's "1 m down to 1 cm").
 4. Lowland outside the provinces is still the fine crinkle everywhere. The apron rule that smooths basin floors
    (a least catchment before a channel is cut) may be the cure there too.
 
-## Building on this machine
+## Sizes and times
 
-The host has no `alsa-lib-devel`, so the game (and `scripts/check.sh`, which lints it) does not build on the host.
-Claude builds in the toolbox `linger-build` (`toolbox run -c linger-build cargo build ...`); the binaries run on the
-host. `scripts/playtest.sh` uses the same toolbox when the host lacks the package. Installing `alsa-lib-devel` on
-the host would make the toolbox unnecessary; that is Jeremy's call.
+The one place these are written down; `relief region 1` prints the region's.
 
-Any change to the sources `crates/planet/build.rs` lists bakes the planet again (a minute and a half); a change
-to `region.rs`, `cascade.rs` or `site.rs` solves the region again (28 s). Even `cargo fmt` moving a line does.
+- **The bake:** 1.2 km cells, about a minute and a half, 8 GB a planet. Any change to the sources
+  `crates/planet/build.rs` lists bakes it again.
+- **The region:** windows of 4096 cells a side, from 2,655 km of 648 m cells down to 166 km of 40 m cells at seed
+  1's site (cell size varies a little over the planet). About 30 s, 1.6 GB beside the bake. A change to `region.rs`,
+  `cascade.rs` or `site.rs` solves it again.
+
+The game builds in a toolbox because the host has no `alsa-lib-devel` (see `CLAUDE.md`). Installing it on the host
+would make the toolbox unnecessary; that is Jeremy's call.
 
 ## What works
 
@@ -75,9 +77,12 @@ to `region.rs`, `cascade.rs` or `site.rs` solves the region again (28 s). Even `
   across at most and shows only as flat ground (the clay look has no pale salt). A bed outside the nest keeps a
   soft edge, since the cascade rounds its cells. Provinces do not follow plate boundaries; their two strike
   directions are the same over the whole planet.
+- At 400 km across, the high land beside the site is a carpet of equal-sized bumps with no trunk valleys or main
+  divides, and the ranges curl into hooks and arcs where real ones are chunky and mostly straight (ground-critic,
+  against the Toiyabe sheet of `scripts/compare_relief.py region`).
 - Coasts are smooth arcs hundreds of km long (the sea is where a smooth base passes zero).
-- From about 12 km up over the region the cascade's noise below 38 m shows as ribs on the steep walls, and it
-  starts along tile edges where the finer tiles begin (it did in `playtest-16` too).
+- From about 12 km up over the region the cascade's noise below its finest cells shows as ribs on the steep walls,
+  and it starts along tile edges where the finer tiles begin (it did in `playtest-16` too).
 - A river on the map at the levels that show averages is drawn from that level's own solve, so it can sit a cell
   off the valley floor drawn under it.
 - Opening a new seed in the map freezes the window for the minute the bake takes (no progress shown).

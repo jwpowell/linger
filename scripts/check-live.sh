@@ -11,7 +11,7 @@
 #   T4: notes taken in the game turn into a batch (scripts/luau/playtest_dry_run.luau is the full dry run).
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cargo build --release --quiet
+scripts/in-build.sh cargo build --release --quiet --workspace
 BIN=./target/release/linger
 CTL=./target/release/lingerctl
 PORT=${LINGER_CHECK_PORT:-47811}
