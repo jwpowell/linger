@@ -38,13 +38,18 @@ A playtest opens on what it is meant to show: its tag carries the view (`ship.sh
 ## Next
 
 1. Jeremy's look at the newest playtest, when he feels like it.
-2. Slopes are combed: gullies of one width and spacing run side by side from crest to foot. Real ones start below
+2. Let the solve draw the front. A design call, not more tuning (five rules for the foot were tried here): the
+   floor should be where sediment comes to rest, so that canyon floors fill back into the range, spurs between
+   them stand out, and the line is ragged because the drainage is. The usual way is a deposition term in the
+   stream-power solve (a channel on alluvium keeps a least slope for its catchment), with the block field
+   giving only the base level of each basin.
+3. Slopes are combed: gullies of one width and spacing run side by side from crest to foot. Real ones start below
    the crest, gather into fewer and larger, and leave some faces plain.
-3. Rock up close: between the gullies a face is an even, soft dimple. It wants ledges, joints and broken crests, and
+4. Rock up close: between the gullies a face is an even, soft dimple. It wants ledges, joints and broken crests, and
    scree with a visible foot.
-4. Lowland outside the provinces is still the fine crinkle everywhere. The apron rule that smooths basin floors
+5. Lowland outside the provinces is still the fine crinkle everywhere. The apron rule that smooths basin floors
    (a least catchment before a channel is cut) may be the cure there too.
-5. The walking game's own wash and fan should be the region's (see below).
+6. The walking game's own wash and fan should be the region's (see below).
 
 ## Sizes and times
 
@@ -60,7 +65,14 @@ would make the toolbox unnecessary; that is Jeremy's call.
 
 ## Known to be wrong
 
-- The foot of a range: KNOWN_FOOT
+- **The front is still a trimmed edge** (ground-critic's worst again, after this round): every spur stops on one
+  smooth line, a soft ramp with a straight lower edge lies along the foot, and no canyon mouth is notched into the
+  front with its fan rising to it. The cause is not the fans: the line between rock that is cut and floor that
+  is not is a contour of a smooth field (`Block::floor`), and cones, washes and the foot's taper all hang on that
+  line. See Next 2.
+- On the floors: washes are single thin grooves of one width that read as cracks or vehicle tracks, some
+  starting beside a spur's tip; cones are too faint to read as fans from above 5 km; a few straight tone edges and
+  polygon panels remain; floors are empty between the washes.
 - Basin and range: some ranges are still thin ribbons that join end to end, fork or close round a basin like cords.
   Few outlying hills; the odd one stands on a floor as a disc. Where fans from both sides meet they can dam a basin
   into flat steps. A dry lake bed is a few km across at most. Provinces do not follow plate boundaries, their two
