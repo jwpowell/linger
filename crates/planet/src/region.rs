@@ -56,15 +56,24 @@ use crate::fan;
 use crate::global::Global;
 use crate::river;
 
-/// The level a region is solved to: 38 m cells.
-pub const LEVEL: u8 = 11;
-/// Cells a side of the game's region at LEVEL, and so of every window of its nest: 157 km at 38 m.
+/// The level a region is solved to: 10 m cells, which hold the gullies of a range front.
+pub const LEVEL: u8 = 13;
+/// Cells a side of the game's region at LEVEL, and so of every window of its nest: 39 km at 10 m.
 pub const CELLS: usize = 4096;
 /// Steps of the solve at each level, as the planet's fine levels.
 const STEPS: usize = 6;
 /// The catchment a channel begins at (m²): in a range, and in lowland (the planet's cell at its
 /// default bake, 1.2 km). Less is hillside.
 const AREA_RANGE: f64 = 1.0e4;
+/// Below the level of 38 m cells a range's channels begin higher up, each level at this share of
+/// the catchment of the one above: gullies on the walls that level left plane.
+const GULLY_LEVEL: u8 = 11;
+const GULLY_SHARE: f64 = 0.4;
+/// Those levels start from walls that are exact planes, down which water runs side by side and never
+/// gathers. Steep ground is made uneven by this much, over this far, before they are solved (m).
+const UNEVEN_M: f64 = 14.0;
+const UNEVEN_WAVE_M: f64 = 220.0;
+const T_UNEVEN: u64 = 803;
 const AREA_LOW: f64 = 1.5e6;
 /// The slope of a headwater cell of the planet's bake (the lift against the erodibility at
 /// AREA_LOW) below which land is lowland, and above which it is range.
@@ -696,6 +705,21 @@ fn solve_level(g: &Global, reg: &Region, win: Window, l: u8, above: &Raw, thread
     });
     // The start: the level above, subdivided; the sea at 0. The rim stays as it starts.
     let mut h = subdivide(&above.lat, &above.h, &lat, threads);
+    if l > GULLY_LEVEL {
+        let from = h.clone();
+        let noise = det::FbmSphere::new(seed, T_UNEVEN + 16 * l as u64, g.radius_m / UNEVEN_WAVE_M, 3);
+        erode::par_update(&mut h, threads, |c, v| {
+            if !land[c] {
+                return;
+            }
+            let k = |d: usize| from[lat.nbr(c, d)] as f64;
+            let slope = (k(0) - k(1)).hypot(k(2) - k(3)) / (2.0 * lat.len(c, 0));
+            let steep = ((slope - 0.25) / 0.25).clamp(0.0, 1.0);
+            if steep > 0.0 {
+                *v += (steep * UNEVEN_M * noise.at(lat.cell(c).dir())) as f32;
+            }
+        });
+    }
     erode::par_update(&mut h, threads, |c, v| {
         if sea0[anc(c)] {
             *v = 0.0;
@@ -714,6 +738,7 @@ fn solve_level(g: &Global, reg: &Region, win: Window, l: u8, above: &Raw, thread
     // steeper than the rock there stands.
     let rock = det::FbmSphere::new(seed, T_ROCK, ROCK_FREQ, 4);
     let kdt = erode::kdt(&lat);
+    let head = AREA_RANGE * GULLY_SHARE.powi(l.saturating_sub(GULLY_LEVEL) as i32);
     let mut hill = vec![(0f32, 0f32); lat.n];
     erode::par_fill(&mut hill, threads, |c| {
         if !lv.land[c] {
@@ -725,7 +750,7 @@ fn solve_level(g: &Global, reg: &Region, win: Window, l: u8, above: &Raw, thread
         let t = ((slope.ln() - LOW_SLOPE.ln()) / (RANGE_SLOPE.ln() - LOW_SLOPE.ln())).clamp(0.0, 1.0);
         let t = t * t * (3.0 - 2.0 * t);
         // A basin's floor is cut only by the washes the planet's solve cut it with.
-        let qmin = (rain * (AREA_LOW.ln() + t * (AREA_RANGE.ln() - AREA_LOW.ln())).exp()).max(lv.apron_q(c));
+        let qmin = (rain * (AREA_LOW.ln() + t * (head.ln() - AREA_LOW.ln())).exp()).max(lv.apron_q(c));
         let stands = ROCK_SLOPE * (1.0 + ROCK_VARY * (2.0 * rock.at(lat.cell(c).dir())).clamp(-1.0, 1.0));
         let s = (lift / (kdt * qmin.powf(erode::M))).min(stands);
         (qmin as f32, (s * 0.5 * (lat.len(c, 0) + lat.len(c, 2))) as f32)

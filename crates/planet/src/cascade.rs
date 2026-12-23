@@ -44,15 +44,19 @@ const GULLY_K: f64 = 0.8;
 /// 14 from 1.06 to 1.04 at two).
 const GULLY_PERIOD: f64 = 2.0;
 
-/// Rock: below a region's last level (40 m cells) its steep ground is no longer a plane. Gullies go
-/// on down it to ROCK_GULLY_TO, ROCK_GULLY times as deep as the cascade's own and uneven from place
-/// to place, and each new octave carries sharp crests with rounded hollows between them, ROCK_CRAG
-/// of the drop across its wavelength. All of it comes in with the slope (rise over run) over
-/// ROCK_FROM, so fans, floors and the foot of a front stay smooth.
+/// Rock: below a region's last level (10 m cells) its steep ground is no longer a plane. Each new
+/// octave carries sharp crests with rounded hollows between them, ROCK_CRAG of the drop across its
+/// wavelength. It comes in with the slope (rise over run) over ROCK_FROM, so fans, floors and the
+/// foot of a front stay smooth. The gullies are the region's: laid here tile by tile they never
+/// joined, and a face read as bark.
 const ROCK_FROM: (f64, f64) = (0.3, 0.6);
-const ROCK_GULLY: f64 = 0.7;
-const ROCK_GULLY_TO: u8 = 14;
-const ROCK_CRAG: f64 = 0.22;
+const ROCK_CRAG: f64 = 0.3;
+/// Rock stands out on ribs and crests and lies under scree in hollows: a plane takes RIB_PLANE of
+/// the crags, more by RIB_GAIN times the height of the ground over its neighbours' mean, as a share
+/// of the drop across a cell. The crags of one level are ribs to the next, so rough places grow
+/// rougher and smooth ones stay smooth.
+const RIB_PLANE: f64 = 0.55;
+const RIB_GAIN: f64 = 3.0;
 /// Size of the patches of bolder and smoother rock (m).
 const ROCK_PATCH_M: f64 = 350.0;
 const T_ROCK_PATCH: u64 = 105;
@@ -522,7 +526,7 @@ fn refine(
     // region's ground fades in (`Region::shares`).
     let region = region.filter(|r| r.win.face == face && level > r.root + 1 && !r.sheets.is_empty());
     let rocky = region.is_some_and(|r| level > r.level);
-    let gullies = (GULLY_FROM..=if rocky { ROCK_GULLY_TO } else { GULLY_TO }).contains(&level);
+    let gullies = (GULLY_FROM..=GULLY_TO).contains(&level);
     // How much of a rock face the ground at `d` is, with `gc` the drop across a parent cell (m).
     let parent_m = std::f64::consts::PI * g.radius_m / nc;
     let rock = |d: [f64; 3], gc: f64| {
@@ -531,7 +535,7 @@ fn refine(
             return 0.0;
         }
         let bold = det::grad3(seed, T_ROCK_PATCH, det::scale(d, g.radius_m / ROCK_PATCH_M)) / GRAD3_SD;
-        t * t * (3.0 - 2.0 * t) * (1.0 + 0.45 * bold).clamp(0.25, 1.9)
+        t * t * (3.0 - 2.0 * t) * (1.0 + 0.25 * bold).clamp(0.5, 1.5)
     };
     let shares = |ci: i64, cj: i64| region.map_or((1.0, 1.0), |r| r.shares(level, ci, cj));
     // Each parent's valleys, once: their depth, and their phase as unit phasors, at the parent's
@@ -672,14 +676,26 @@ fn refine(
             (gx * gx + gy * gy).sqrt()
         })
         .collect();
-    let cslope = |ci: i64, cj: i64| {
+    // How far each parent stands over its neighbours, as a share of the drop across it (`RIB_GAIN`).
+    let prib: Vec<f64> = if rocky {
+        (0..parent.h as i64)
+            .flat_map(|j| (0..parent.w as i64).map(move |i| (parent.i0 + i, parent.j0 + j)))
+            .map(|(qi, qj)| {
+                let around = p(qi + 1, qj).0 + p(qi - 1, qj).0 + p(qi, qj + 1).0 + p(qi, qj - 1).0;
+                (p(qi, qj).0 - 0.25 * around) / pslope[pk(qi, qj)].max(0.05 * parent_m)
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let spline = |f: &[f64], ci: i64, cj: i64| {
         let (x, y) = ((ci as f64 + 0.5) * 0.5 - 0.5, (cj as f64 + 0.5) * 0.5 - 0.5);
         let (qx, qy) = ((ci >> 1) as f64, (cj >> 1) as f64);
         let bs = |t: f64| [0.5 * (0.5 - t) * (0.5 - t), 0.75 - t * t, 0.5 * (0.5 + t) * (0.5 + t)];
         let (wx, wy) = (bs(x - qx), bs(y - qy));
         let mut s = 0.0;
         for k in 0..9 {
-            s += wx[k % 3] * wy[k / 3] * pslope[pk(qx as i64 + (k % 3) as i64 - 1, qy as i64 + (k / 3) as i64 - 1)];
+            s += wx[k % 3] * wy[k / 3] * f[pk(qx as i64 + (k % 3) as i64 - 1, qy as i64 + (k / 3) as i64 - 1)];
         }
         s
     };
@@ -691,7 +707,7 @@ fn refine(
             // over a band of the level's own detail amplitude so the coast does not step.
             let band = 2.0 * amplitude(level) * rough.max(1e-6);
             let on_land = (sub / band + 0.5).clamp(0.0, 1.0);
-            let gc = cslope(ci, cj);
+            let gc = spline(&pslope, ci, cj);
             let k = stencil(ci, cj);
             let d = cube::dir_of(face, -1.0 + (ci as f64 + 0.5) * 2.0 / nc, -1.0 + (cj as f64 + 0.5) * 2.0 / nc);
             // Octave amplitude follows the smooth subdivided roughness, so it never steps at a
@@ -699,7 +715,10 @@ fn refine(
             let mut oct = [0.0; 2];
             let mut sum = 0.0;
             let (keep, kept) = shares(ci, cj);
-            let face_rock = (1.0 - keep) * rock(d, gc);
+            let mut face_rock = (1.0 - keep) * rock(d, gc);
+            if face_rock > 0.0 {
+                face_rock *= (RIB_PLANE + RIB_GAIN * spline(&prib, ci, cj)).clamp(0.1, 1.8);
+            }
             for (m, f) in &octs {
                 // Each octave at most NOISE_SLOPE_K of the drop across its wavelength (on land).
                 let wave = DETAIL_STEP * (1u64 << (level - m)) as f64 * 0.5;
@@ -733,10 +752,7 @@ fn refine(
                 rough,
                 noise: sum,
                 oct,
-                gully: {
-                    let k = if level <= GULLY_TO { keep } else { 0.0 } + ROCK_GULLY * face_rock;
-                    if gullies && k > 0.0 { k * gully(ci, cj) } else { 0.0 }
-                },
+                gully: if gullies && keep > 0.0 { keep * gully(ci, cj) } else { 0.0 },
                 uplift: smooth(&parent.uplift, &k),
                 tsl: smooth(&parent.tsl, &k),
                 rain: smooth(&parent.rain, &k),
