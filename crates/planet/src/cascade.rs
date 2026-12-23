@@ -44,6 +44,19 @@ const GULLY_K: f64 = 0.8;
 /// 14 from 1.06 to 1.04 at two).
 const GULLY_PERIOD: f64 = 2.0;
 
+/// Rock: below a region's last level (40 m cells) its steep ground is no longer a plane. Gullies go
+/// on down it to ROCK_GULLY_TO, ROCK_GULLY times as deep as the cascade's own and uneven from place
+/// to place, and each new octave carries sharp crests with rounded hollows between them, ROCK_CRAG
+/// of the drop across its wavelength. All of it comes in with the slope (rise over run) over
+/// ROCK_FROM, so fans, floors and the foot of a front stay smooth.
+const ROCK_FROM: (f64, f64) = (0.3, 0.6);
+const ROCK_GULLY: f64 = 0.7;
+const ROCK_GULLY_TO: u8 = 14;
+const ROCK_CRAG: f64 = 0.22;
+/// Size of the patches of bolder and smoother rock (m).
+const ROCK_PATCH_M: f64 = 350.0;
+const T_ROCK_PATCH: u64 = 105;
+
 /// The level the cascade of a planet generated in memory roots at. A planet's own root is
 /// `Global::coarse.root`, the level its erosion solve ended at (decision 0034): windows at it or
 /// above it are copies of `coarse`; finer levels refine from it.
@@ -504,11 +517,22 @@ fn refine(
         let j = j.clamp(parent.j0, parent.j0 + parent.h as i64 - 1);
         parent.index(i, j)
     };
-    let gullies = (GULLY_FROM..=GULLY_TO).contains(&level);
     // Below a region's first level its ground has its own gullies and its own finest scale: the
     // cascade's gullies, and its octaves down to the region's last level, fade out as the
     // region's ground fades in (`Region::shares`).
     let region = region.filter(|r| r.win.face == face && level > r.root + 1 && !r.sheets.is_empty());
+    let rocky = region.is_some_and(|r| level > r.level);
+    let gullies = (GULLY_FROM..=if rocky { ROCK_GULLY_TO } else { GULLY_TO }).contains(&level);
+    // How much of a rock face the ground at `d` is, with `gc` the drop across a parent cell (m).
+    let parent_m = std::f64::consts::PI * g.radius_m / nc;
+    let rock = |d: [f64; 3], gc: f64| {
+        let t = ((gc / parent_m - ROCK_FROM.0) / (ROCK_FROM.1 - ROCK_FROM.0)).clamp(0.0, 1.0);
+        if !rocky || t <= 0.0 {
+            return 0.0;
+        }
+        let bold = det::grad3(seed, T_ROCK_PATCH, det::scale(d, g.radius_m / ROCK_PATCH_M)) / GRAD3_SD;
+        t * t * (3.0 - 2.0 * t) * (1.0 + 0.45 * bold).clamp(0.25, 1.9)
+    };
     let shares = |ci: i64, cj: i64| region.map_or((1.0, 1.0), |r| r.shares(level, ci, cj));
     // Each parent's valleys, once: their depth, and their phase as unit phasors, at the parent's
     // centre and for each offset a child can lie at from it (-1.25 to 1.25 parent cells per axis,
@@ -675,6 +699,7 @@ fn refine(
             let mut oct = [0.0; 2];
             let mut sum = 0.0;
             let (keep, kept) = shares(ci, cj);
+            let face_rock = (1.0 - keep) * rock(d, gc);
             for (m, f) in &octs {
                 // Each octave at most NOISE_SLOPE_K of the drop across its wavelength (on land).
                 let wave = DETAIL_STEP * (1u64 << (level - m)) as f64 * 0.5;
@@ -690,7 +715,12 @@ fn refine(
                     }
                     _ => 1.0,
                 };
-                let o = held * DETAIL_GAIN * amplitude(*m) * r * f(d);
+                let v = f(d);
+                let mut o = held * DETAIL_GAIN * amplitude(*m) * r * v;
+                if face_rock > 0.0 && region.is_some_and(|reg| *m > reg.level) {
+                    // Zero on average: the mean of |v| at unit deviation is 0.8.
+                    o += face_rock * ROCK_CRAG * gc * wave * (0.8 - v.abs());
+                }
                 sum += o;
                 match level - m {
                     0 => oct[1] = o,
@@ -703,7 +733,10 @@ fn refine(
                 rough,
                 noise: sum,
                 oct,
-                gully: if gullies && keep > 0.0 { keep * gully(ci, cj) } else { 0.0 },
+                gully: {
+                    let k = if level <= GULLY_TO { keep } else { 0.0 } + ROCK_GULLY * face_rock;
+                    if gullies && k > 0.0 { k * gully(ci, cj) } else { 0.0 }
+                },
                 uplift: smooth(&parent.uplift, &k),
                 tsl: smooth(&parent.tsl, &k),
                 rain: smooth(&parent.rain, &k),
