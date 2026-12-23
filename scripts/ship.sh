@@ -1,21 +1,34 @@
 #!/usr/bin/env bash
 # Finish a piece of work: format, check, commit, merge to main, push. With --playtest also tag the next
 # playtest-N, push the tag, and get Jeremy's copy built and its planet baked, so his first start is quick.
-#   scripts/ship.sh -F MESSAGE_FILE [--playtest]     (-F may be left out if everything is committed)
+#   scripts/ship.sh -F MESSAGE_FILE [--playtest --view 'GAME ARGS' --shows 'ONE LINE']
+# (-F may be left out if everything is committed.) A playtest opens on what it is meant to show: --view is the
+# game's arguments for that, such as '--fly --at site,40000,90,-30' or '--walk --yaw 200' (linger --help), and
+# --shows is one line on what Jeremy will see there. Both are kept in the tag, and scripts/playtest.sh starts the
+# game with them. Take the view with scripts/look.py first, so you know it shows the work.
 # A minute or two, more with --playtest, less when this code has passed check.sh already: run it in the background. It stops at the first thing that is
 # wrong, before anything is committed or pushed. New files must be `git add`ed first: it lists any it finds.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 stop() { echo "ship: $*" >&2; exit 1; }
 
-msg='' playtest=''
+msg='' playtest='' view='' shows=''
 while [[ $# -gt 0 ]]; do
   case $1 in
     -F) msg=${2:?-F needs a file}; shift 2 ;;
     --playtest) playtest=1; shift ;;
+    --view) view=${2:?--view needs game arguments}; shift 2 ;;
+    --shows) shows=${2:?--shows needs a line of text}; shift 2 ;;
     *) stop "unknown option $1" ;;
   esac
 done
+if [[ -n $playtest ]]; then
+  [[ -n $view && -n $shows ]] || stop "a playtest needs --view 'GAME ARGS' and --shows 'ONE LINE': where it opens and what is to be seen there"
+  [[ $view == *--fly* || $view == *--walk* || $view == *--map* ]] || stop "--view must name the program: --fly, --walk or --map"
+  [[ $view != *$'\n'* && $shows != *$'\n'* ]] || stop "--view and --shows are one line each"
+elif [[ -n $view$shows ]]; then
+  stop "--view and --shows go with --playtest"
+fi
 branch=$(git branch --show-current)
 [[ $branch == claude/* ]] || stop "on '$branch'; work on a claude/<topic> branch"
 untracked=$(git ls-files --others --exclude-standard)
@@ -46,9 +59,14 @@ echo "ship: $(git log --oneline -1) is on main"
 if [[ -n $playtest ]]; then
   last=$(git tag --list 'playtest-*' --sort=-v:refname | head -1)
   tag=playtest-$((${last#playtest-} + 1))
-  git tag -a "$tag" -m "$(git log -1 --format=%B)"
-  git push -q origin "$tag"
+  git tag -a "$tag" -m "$(git log -1 --format=%B)"$'\n\n'"Shows: $shows"$'\n'"View: $view"
   echo "ship: tagged $tag; building Jeremy's copy and baking its planet"
-  scripts/playtest.sh "$tag" -- --fly --headless --frames 2 --no-link --no-log >/dev/null
+  # The copy opens on the view, headless, before the tag leaves this machine: a view the game refuses is found here.
+  if ! scripts/playtest.sh "$tag" -- $view --headless --frames 2 --no-link --no-log >/dev/null; then
+    git tag -d "$tag" >/dev/null
+    stop "the game did not start with the view '$view'; the tag is not made (the commit is on main)"
+  fi
+  git push -q origin "$tag"
   echo "ship: $tag is ready: git pull --tags && scripts/playtest.sh"
+  echo "ship: it opens with '$view' and shows: $shows"
 fi

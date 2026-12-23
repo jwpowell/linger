@@ -64,18 +64,63 @@ struct Args {
     map: bool,
     walk: bool,
     fly: bool,
-    /// --at LAT,LON[,ALT_M]: where the planet game starts, or the map is centred (third number:
-    /// its width across, m).
-    at: Option<(f64, f64, Option<f64>)>,
+    /// --at: where the planet game starts, or the map is centred.
+    at: Option<At>,
+    /// --yaw DEG: which way the walking game looks at its start.
+    yaw: Option<f64>,
+}
+
+/// --at PLACE[,ALT_M[,HEADING[,PITCH]]]: PLACE is LAT,LON or `site`, the seed's site, wherever the
+/// planet of this build puts it. For the map the third number is its width across (m).
+#[derive(Clone, Copy)]
+struct At {
+    /// Latitude and longitude (degrees); None is the site.
+    place: Option<(f64, f64)>,
+    alt: Option<f64>,
+    heading: Option<f64>,
+    pitch: Option<f64>,
+}
+
+const AT: &str = "--at LAT,LON[,ALT_M[,HEADING[,PITCH]]] or --at site[,ALT_M[,HEADING[,PITCH]]]";
+
+impl At {
+    fn parse(v: &str) -> Result<At> {
+        let mut parts: Vec<&str> = v.split(',').map(str::trim).collect();
+        let site = parts.first() == Some(&"site");
+        if site {
+            parts.remove(0);
+        }
+        let n: Vec<f64> = parts.iter().map(|x| x.parse()).collect::<Result<_, _>>().context(AT)?;
+        let (place, rest) = if site {
+            (None, &n[..])
+        } else if n.len() >= 2 {
+            (Some((n[0], n[1])), &n[2..])
+        } else {
+            bail!(AT)
+        };
+        if rest.len() > 3 {
+            bail!(AT);
+        }
+        Ok(At { place, alt: rest.first().copied(), heading: rest.get(1).copied(), pitch: rest.get(2).copied() })
+    }
+
+    /// Latitude and longitude (degrees) on the planet of `seed`.
+    fn lat_lon(&self, seed: u64) -> (f64, f64) {
+        self.place.unwrap_or_else(|| {
+            let d = worldgen::world(seed).planet.site.dir;
+            (d[1].clamp(-1.0, 1.0).asin().to_degrees(), (-d[2]).atan2(d[0]).to_degrees())
+        })
+    }
 }
 
 const USAGE: &str =
-    "linger [--fly | --map | --walk] [--at LAT,LON[,ALT_M]] [--headless] [--frames N] [--replay SESSION [--shots N]]
-       [--link ADDR | --no-link] [--mute] [--sound] [--size WxH] [--no-vsync] [--validation] [--seed N]
-       [--script FILE.luau] [--no-log]
+    "linger [--fly | --map | --walk] [--at PLACE[,ALT_M[,HEADING[,PITCH]]]] [--yaw DEG] [--headless] [--frames N]
+       [--replay SESSION [--shots N]] [--link ADDR | --no-link] [--mute] [--sound] [--size WxH] [--no-vsync]
+       [--validation] [--seed N] [--script FILE.luau] [--no-log]
 In a window it opens the planet game in orbit (--fly), unless --map asks for the planet map or --walk for the
 walking game at the site. Headless it runs the walking game unless --fly or --map is given; a replay runs
-whichever game was logged.";
+whichever game was logged. PLACE is LAT,LON or the word site; --at puts the planet game there, ALT_M above the
+ground, looking HEADING degrees from north and PITCH degrees up. --yaw turns the walking game's first look.";
 
 /// The map's width across, against the planet game's height above the ground, for the same view
 /// (65 degrees of field down, a 16:9 window: 2 tan(32.5) 16/9).
@@ -91,7 +136,7 @@ pub fn switch_program(args: &[String]) -> anyhow::Error {
     while let Some(a) = it.next() {
         match a.as_str() {
             "--map" | "--fly" | "--walk" => {}
-            "--at" | "--seed" | "--script" | "--replay" | "--shots" | "--frames" => {
+            "--at" | "--yaw" | "--seed" | "--script" | "--replay" | "--shots" | "--frames" => {
                 it.next();
             }
             _ => all.push(a),
@@ -127,6 +172,7 @@ fn parse_args() -> Result<Args> {
         walk: false,
         fly: false,
         at: None,
+        yaw: None,
     };
     let mut link_set = false;
     let mut it = std::env::args().skip(1);
@@ -161,15 +207,8 @@ fn parse_args() -> Result<Args> {
             "--map" => a.map = true,
             "--walk" => a.walk = true,
             "--fly" => a.fly = true,
-            "--at" => {
-                let v = val()?;
-                let n: Vec<f64> =
-                    v.split(',').map(|x| x.trim().parse()).collect::<Result<_, _>>().context("--at LAT,LON[,ALT_M]")?;
-                if n.len() < 2 || n.len() > 3 {
-                    bail!("--at LAT,LON[,ALT_M]");
-                }
-                a.at = Some((n[0], n[1], n.get(2).copied()));
-            }
+            "--at" => a.at = Some(At::parse(&val()?)?),
+            "--yaw" => a.yaw = Some(val()?.parse().context("--yaw DEG")?),
             "-h" | "--help" => {
                 println!("{USAGE}");
                 std::process::exit(0);
@@ -206,15 +245,19 @@ fn options(a: &Args) -> Options {
         log: !a.no_log,
         audio_device: (a.sound || (!a.headless && a.replay.is_none() && !a.fly)) && !a.mute,
         planet: a.fly.then(|| match a.at {
-            Some((lat, lon, alt)) => engine::FlyStart {
-                lat,
-                lon,
-                alt_m: alt.unwrap_or(14.0e6),
-                heading_deg: 0.0,
-                pitch_deg: if alt.is_some_and(|h| h < 1.0e5) { -20.0 } else { -89.0 },
-            },
+            Some(at) => {
+                let (lat, lon) = at.lat_lon(a.seed);
+                engine::FlyStart {
+                    lat,
+                    lon,
+                    alt_m: at.alt.unwrap_or(14.0e6),
+                    heading_deg: at.heading.unwrap_or(0.0),
+                    pitch_deg: at.pitch.unwrap_or(if at.alt.is_some_and(|h| h < 1.0e5) { -20.0 } else { -89.0 }),
+                }
+            }
             None => engine::FlyStart::orbit(0.0),
         }),
+        walk_yaw_deg: a.yaw,
     }
 }
 
@@ -237,7 +280,10 @@ fn main() -> Result<()> {
             vsync: args.vsync,
             validation: args.validation,
             link: args.link.clone(),
-            at: args.at,
+            at: args.at.map(|at| {
+                let (lat, lon) = at.lat_lon(args.seed);
+                (lat, lon, at.alt)
+            }),
         };
         return if args.headless { map::app::run_headless(m) } else { map::app::run_windowed(m) };
     }

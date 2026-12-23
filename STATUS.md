@@ -7,7 +7,7 @@ Updated 2026-12-22.
 The planet bakes: one erosion solve over the whole planet, kept in `~/.cache/linger/planets/`. M2.5 rung 3 was
 built that way and is on `main` (`playtest-15`).
 
-M3 is under way, tagged `playtest-22`. What carries it, oldest first:
+M3 is under way, tagged `playtest-23` (`playtest-22`'s land, opened over the site). What carries it, oldest first:
 
 - **The nest** (`playtest-17`, `region.rs`). One region is taken to full depth around the site: every level below
   the bake is solved in its own window, each half as wide as the one above, down to 10 m cells. No window shows as
@@ -34,9 +34,13 @@ The pictures to hold it against: `scripts/compare_relief.py region` (ours beside
 (`_rise.ppm`: the rise in grey, basin floor in blue), which is the quick way to see a change to the blocks
 (`ERODE_LEVEL=5`, 25 s).
 
+A playtest opens on what it is meant to show: its tag carries the view (`ship.sh --playtest --view ... --shows
+...`) and `scripts/playtest.sh` starts the game there. `playtest-22` opened in orbit over 0°E, half a planet from
+the site, and Jeremy saw only soft land through haze.
+
 ## Next
 
-1. Jeremy's look at `playtest-22`, when he feels like it.
+1. Jeremy's look at `playtest-23`, when he feels like it.
 2. The foot of the front (ground-critic's worst, every round): sharp gullied rock meets a blurred, empty plain
    along a clean line, so ranges look pasted on. Canyon mouths should open through the front, fans should start
    there as cones (they read as smooth domes or folded cloth), and washes should carry on across the floor.
@@ -88,6 +92,9 @@ would make the toolbox unnecessary; that is Jeremy's call.
   window stays inside one cube face (seed 1's site is clear of the edges).
 - From about 12 km up over the region the cascade's noise below its finest cells shows as ribs and ladder stripes
   on the steep walls.
+- From above about 100 km the land is hazy and nearly blank in the clay look, over the site as anywhere, so
+  "the ground you saw from orbit" is hard to see from orbit. Not looked into: haze, the light, or relief too faint.
+- The first picture of a `scripts/look.py walk` run is taken before the near-field stones are all in.
 - Coasts are smooth arcs hundreds of km long (the sea is where a smooth base passes zero).
 - A river on the map at the levels that show averages can sit a cell off the valley floor drawn under it.
 - Opening a new seed in the map freezes the window for the two minutes the bake takes (no progress shown).

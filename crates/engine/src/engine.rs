@@ -257,6 +257,8 @@ pub struct Options {
     pub audio_device: bool,
     /// M2: the planet game, starting here. None is the walking game at the site.
     pub planet: Option<FlyStart>,
+    /// Which way the walking game looks at its start (degrees, as `camera.set` takes them).
+    pub walk_yaw_deg: Option<f64>,
 }
 
 /// Where a planet game starts: degrees as the map names places, metres above the ground.
@@ -652,7 +654,13 @@ impl Engine {
             }
         }
 
-        let camera = replay.as_ref().map(|r| r.header.camera.clone()).unwrap_or_else(|| Camera::spawn(seed));
+        let camera = replay.as_ref().map(|r| r.header.camera.clone()).unwrap_or_else(|| {
+            let mut c = Camera::spawn(seed);
+            if let Some(y) = opts.walk_yaw_deg {
+                c.yaw = y.to_radians().rem_euclid(std::f64::consts::TAU);
+            }
+            c
+        });
         let orbit = {
             let w = crate::worldgen::world(seed);
             env::Orbit::new(&w.planet.astro, &w.planet.site)

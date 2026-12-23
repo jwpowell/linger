@@ -20,11 +20,15 @@ scripts/look.py fly|map|walk ...       # pictures of a place from a headless gam
 scripts/compare_relief.py region|erode # our land beside a real place, and one by one for ground-critic
 scripts/repin.py                       # pin the generator's digests again after a deliberate change
 scripts/check.sh                       # fmt, clippy -D warnings, unit tests; ship.sh runs it; skips code that passed
-scripts/ship.sh -F MSG [--playtest]    # check, commit, merge to main, push; and tag the next playtest-N
-scripts/playtest.sh [REV]              # Jeremy plays a frozen copy of REV (default: newest playtest-N tag)
+scripts/ship.sh -F MSG [--playtest --view 'GAME ARGS' --shows 'LINE']   # check, commit, merge to main, push;
+                                       # and tag the next playtest-N with where it opens and what is seen there
+scripts/playtest.sh [REV]              # Jeremy plays a frozen copy of REV (default: newest playtest-N tag),
+                                       # opened on the view its tag names
 linger                                 # in a window: the planet game, in orbit; --map the map, --walk the site
 linger --headless                      # an agent's walking game: ephemeral port, written to sessions/agent.addr
 linger --fly --at 16,172 --headless    # an agent's planet game over a place, driven by `fly.*` (lingerctl help)
+linger --fly --at site,40000,90,-30    # over the site, wherever this build puts it: 40 km up, facing east, 30° down
+linger --walk --yaw 200                # the walking game, first look turned 200° (as look.py walk's yaws)
 linger --map --headless                # an agent's map, driven by `map.*` (lingerctl help)
 lingerctl help                         # drive the agent's game; --player reaches Jeremy's (127.0.0.1:47800)
 lingerctl script.run path=scripts/luau/descent.luau wait=true   # orbit to standing, with its numbers
@@ -72,6 +76,11 @@ planet without it.
 - When there is something worth looking at, tag it `playtest-N`, push the tag, and tell Jeremy:
   `git pull --tags && scripts/playtest.sh`, plus one line on what he will see. Then keep working. Nothing waits
   for his verdict. He plays only through that script; agent games are headless on their own port.
+- A playtest opens on the thing it is meant to show (Jeremy, 2026-12-22: a plain start in orbit put him half a
+  planet from the work). `ship.sh --playtest` takes `--view`, the game arguments for that view, and `--shows`, the
+  line on what he will see; both go in the tag and `playtest.sh` starts there. Pick the view from a `look.py`
+  picture you have looked at, and name the place as `site` when it is the site, since the site moves with the
+  planet. A view from above about 100 km shows haze and little else.
 - Before tagging a playtest, stand on the ground: `scripts/look.py walk`, and look at the sheet. M3 is judged at eye
   height, and land that is right from the air can be wrong there. Tell Jeremy what you saw, good or bad.
 - Show, don't measure. The test of a visible thing is a picture next to a real one (`docs/references/`) and
