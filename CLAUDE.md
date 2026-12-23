@@ -107,8 +107,12 @@ planet without it.
 - Look at images at 1200 px or less, and run long commands in the background (hooks enforce both).
 - Ask Jeremy before sudo or system packages.
 - Subagent models: Fable for architecture, Opus for principal development, Sonnet for well-scoped tasks.
-- When the land has changed, have the `ground-critic` agent look at it before you call it good: you built it, so you
-  see what you meant. Give it pictures and what they should show, never what changed. It is there to say what looks
+- When the land has changed, have the `ground-critic` agent look once before a playtest: you built it, so you see
+  what you meant. Give it pictures and what they should show, never what changed. It is there to say what looks
   uncanny or wrong; it does not have to be fooled, and telling ours from a real place is not a test.
+- The critic's list is information, not a worklist (Jeremy, 2026-12-23). It names a worst fault every time, however
+  good the land is, so it can never be satisfied: don't run it again to see whether a fix pleased it, and don't hold
+  a playtest for it. Fix what is cheap and in the milestone's way, put the rest in `STATUS.md`, and take what to do
+  next from `docs/Linger.md` and Jeremy's eye. The same fault at the top twice means a design call, not another round.
 - Don't wait for a background job with sleeps. Do other work or end the turn; you are woken when it exits.
 - IMPORTANT: never use or copy code from ~/projects/place. Linger restarted from scratch on purpose.
