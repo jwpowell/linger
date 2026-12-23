@@ -70,6 +70,8 @@ planet without it.
 - When there is something worth looking at, tag it `playtest-N`, push the tag, and tell Jeremy:
   `git pull --tags && scripts/playtest.sh`, plus one line on what he will see. Then keep working. Nothing waits
   for his verdict. He plays only through that script; agent games are headless on their own port.
+- Before tagging a playtest, stand on the ground: `scripts/look.py walk`, and look at the sheet. M3 is judged at eye
+  height, and land that is right from the air can be wrong there. Tell Jeremy what you saw, good or bad.
 - Show, don't measure. The test of a visible thing is a picture next to a real one (`docs/references/`) and
   Jeremy's eye. Use the existing probes when a fault needs pinning down; don't build a new probe or a new
   statistic unless nothing else can find the fault. If Jeremy says it looks wrong while a measure passes, the
