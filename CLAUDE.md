@@ -17,7 +17,7 @@ is next; a hook puts it in front of you at the start of a session. Read `docs/Li
 scripts/build.sh [release]             # format, then build everything into target/fast (or release, for timings)
 scripts/in-build.sh cargo test ...     # any other cargo command that has to build the game
 scripts/look.py fly|map|walk ...       # pictures of a place from a headless game, with one sheet to read
-scripts/compare_relief.py region|erode # our land beside a real place, and as blind pairs for ground-critic
+scripts/compare_relief.py region|erode # our land beside a real place, and one by one for ground-critic
 scripts/repin.py                       # pin the generator's digests again after a deliberate change
 scripts/check.sh                       # fmt, clippy -D warnings, unit tests; ship.sh runs it
 scripts/ship.sh -F MSG [--playtest]    # check, commit, merge to main, push; and tag the next playtest-N
@@ -97,6 +97,7 @@ planet without it.
 - Ask Jeremy before sudo or system packages.
 - Subagent models: Fable for architecture, Opus for principal development, Sonnet for well-scoped tasks.
 - When the land has changed, have the `ground-critic` agent look at it before you call it good: you built it, so you
-  see what you meant. Give it pictures and what they should show, never what changed.
+  see what you meant. Give it pictures and what they should show, never what changed. It is there to say what looks
+  uncanny or wrong; it does not have to be fooled, and telling ours from a real place is not a test.
 - Don't wait for a background job with sleeps. Do other work or end the turn; you are woken when it exits.
 - IMPORTANT: never use or copy code from ~/projects/place. Linger restarted from scratch on purpose.

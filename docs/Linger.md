@@ -180,9 +180,8 @@ them. They walk for an hour and it holds together at every distance.
 - Ground detail continues from 1 m down to 1 cm near the player under the same rule as every level above.
 - Stones, sand and plants show a spread of sizes and uneven cover that follow the landform. Even spreads and
   single size classes count as failures.
-- A blind judge comparing clay renders of our ground with clay-shaded scans of real ground cannot pick the real
-  one more than 60% of the time.
-- Jeremy plays it and says it feels like a place.
+- Jeremy plays it and says it feels like a place. (Until 2026-12-22 a blind judge also had to be unable to pick
+  the real ground. Dropped, Jeremy: a critic is there to say what looks uncanny or wrong, not to be fooled.)
 - The mountain front of this region is as steep as real ones (50 to 70% slopes where the range is young), and the
   region's slope and drainage statistics sit within the range of real elevation data for desert basin and range.
   (From M1, 2026-12-19: the statistics bar applies to the one region taken to full depth, not to the planet.)
