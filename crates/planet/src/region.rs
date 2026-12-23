@@ -20,7 +20,8 @@
 //!   (`hillsides`): the slope of the smallest channel, and no steeper than rock stands, which
 //!   varies from place to place. So a range's valley walls are planes near 38 degrees and its
 //!   ridges are where two walls meet; lowland between its valleys is a gentle plane.
-//! - No channel is steeper than CHANNEL_MAX, less than a wall, so a gully is cut into its wall.
+//! - No channel is as steep as CHANNEL_MAX, less than a wall, and the more ground it gathers the
+//!   gentler it runs, so a gully is cut into its wall and a large one deeper than a small one.
 //!
 //! A window's outermost ring of cells is not solved. It is held at the ground of the level above
 //! (subdivided smoothly), water leaves across it wherever the ground falls to it, and the rivers
@@ -69,18 +70,27 @@ const AREA_RANGE: f64 = 1.0e4;
 /// the catchment of the one above: gullies on the walls that level left plane.
 const GULLY_LEVEL: u8 = 11;
 const GULLY_SHARE: f64 = 0.4;
-/// Those levels start from walls that are exact planes, down which water runs side by side and never
-/// gathers. Steep ground is made uneven by this much, over this far, before they are solved (m).
-const UNEVEN_M: f64 = 14.0;
-const UNEVEN_WAVE_M: f64 = 220.0;
-const T_UNEVEN: u64 = 803;
+/// A level starts from walls that are planes, and down a steep plane water runs side by side and
+/// never gathers: each level combed its walls with gullies of one size. So a range's ground is laid
+/// low before it is solved (`lay_low`): what stands above the channels that gather LOW_CELLS cells
+/// keeps LOW_KEEP of its height over them, and is made uneven by LOW_UNEVEN of a cell's length over
+/// LOW_WAVE cells and less. Water gathers on that as it does on young ground, and the solve stands
+/// the walls up again around the valleys it finds.
+const LOW_CELLS: f64 = 64.0;
+const LOW_KEEP: f64 = 0.15;
+const LOW_UNEVEN: f64 = 0.6;
+const LOW_WAVE: f64 = 16.0;
+const T_LOW: u64 = 803;
 const AREA_LOW: f64 = 1.5e6;
 /// The slope of a headwater cell of the planet's bake (the lift against the erodibility at
 /// AREA_LOW) below which land is lowland, and above which it is range.
 const LOW_SLOPE: f64 = 0.06;
 const RANGE_SLOPE: f64 = 0.2;
-/// The steepest a channel runs: 29 degrees, a debris chute.
-const CHANNEL_MAX: f64 = 0.55;
+/// The slope a channel nears at its head, where it is a debris chute. It eases off from there with
+/// every bit of ground it gathers, S = 1 / (1 / CHANNEL_MAX + 1 / what the stream cuts), as chutes
+/// do (Stock and Dietrich 2003). (Cut off at 0.55 instead, every gully under 5 ha ran equally
+/// steep: large ones lay no lower than small ones, and a wall was a plane with a comb of them.)
+const CHANNEL_MAX: f64 = 0.75;
 /// The slope rock walls stand at, and how far it varies by place (a share, either way).
 const ROCK_SLOPE: f64 = 0.8;
 const ROCK_VARY: f64 = 0.3;
@@ -253,12 +263,61 @@ fn sweep(lv: &Level, h: &mut [f32], w: &mut Work, qmin: &[f32], threads: usize) 
             let len = lat.len(c, d);
             // SAFETY: c is written by this call alone; its receiver lies in a finished layer.
             let (hc, hr) = unsafe { (hs.get(c) as f64, hs.get(r) as f64) };
-            let f = kdt * (q[c].max(qmin[c]) as f64).powf(erode::M) / len;
-            let hu = hc + lv.lift[c] as f64;
+            let lift = lv.lift[c] as f64;
+            let f = kdt * (q[c].max(qmin[c]) as f64).powf(erode::M) / len + lift / (CHANNEL_MAX * len);
+            let hu = hc + lift;
             let new = ((hu + f * hr) / (1.0 + f)).min(hr + CHANNEL_MAX * len).max(hr + erode::EPS);
             unsafe { hs.set(c, new as f32) };
         });
     }
+}
+
+/// How much of a range the land at a cell is, by how steep the bake's headwaters are there: 0 in
+/// lowland, 1 in a range.
+fn range_share(lv: &Level, kdt: f64, c: usize) -> f64 {
+    let slope = lv.lift[c] as f64 / (kdt * (lv.cut_rain(c) * 1e-3 * AREA_LOW).powf(erode::M));
+    let t = ((slope.ln() - LOW_SLOPE.ln()) / (RANGE_SLOPE.ln() - LOW_SLOPE.ln())).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Lays a range's ground low between the channels it already has (LOW_CELLS), and floods it again.
+/// `steep` is how much of a wall a cell is, which counts as range on a basin's floor too.
+fn lay_low(g: &Global, lv: &Level, h: &mut [f32], w: &mut Work, steep: &[f32], threads: usize) {
+    let seed = g.seed;
+    let lat = &lv.lat;
+    erode::route(lv, h, w, seed, 8, false, threads);
+    erode::order(lv, w, threads);
+    erode::discharge(lv, w, true, threads);
+    // The height of the channel each cell's water comes to, receivers first.
+    let mut foot = h.to_vec();
+    let fs = erode::Scattered::new(&mut foot);
+    let Work { dir, q, order, layers, .. } = &*w;
+    for l in (0..layers.len().saturating_sub(1)).rev() {
+        erode::par_each(&order[layers[l]..layers[l + 1]], threads, |&c| {
+            let c = c as usize;
+            if (q[c] as f64) < lv.cut_rain(c) * 1e-3 * LOW_CELLS * lat.area(c) {
+                // SAFETY: c is written by this call alone; its receiver lies in a finished layer.
+                unsafe { fs.set(c, fs.get(lat.nbr(c, dir[c] as usize))) };
+            }
+        });
+    }
+    let kdt = erode::kdt(lat);
+    let cell_m = lat.len(lat.n / 2 + lat.ne / 2, 0);
+    let noise = det::FbmSphere::new(seed, T_LOW + 16 * lat.level as u64, g.radius_m / (LOW_WAVE * cell_m), 3);
+    erode::par_update(h, threads, |c, v| {
+        // A channel stays where it is.
+        if !lv.land[c] || *v <= foot[c] {
+            return;
+        }
+        let floor = lv.apron[c] as f64 / 255.0;
+        let share = (range_share(lv, kdt, c) * (1.0 - floor)).max(steep[c] as f64);
+        if share > 0.0 {
+            let over = (*v - foot[c]) as f64;
+            let low = LOW_KEEP * over + LOW_UNEVEN * cell_m * (1.0 + noise.at(lat.cell(c).dir()));
+            *v = (foot[c] as f64 + over + share * (low - over)) as f32;
+        }
+    });
+    erode::flood(lv, h, seed, 8, threads);
 }
 
 /// Stands the hillsides on the channels: every cell with less than its least discharge `qmin`
@@ -716,12 +775,6 @@ fn solve_level(g: &Global, reg: &Region, win: Window, l: u8, above: &Raw, thread
             let slope = (k(0) - k(1)).hypot(k(2) - k(3)) / (2.0 * lat.len(c, 0));
             ((slope - 0.25) / 0.2).clamp(0.0, 1.0) as f32
         });
-        let noise = det::FbmSphere::new(seed, T_UNEVEN + 16 * l as u64, g.radius_m / UNEVEN_WAVE_M, 3);
-        erode::par_update(&mut h, threads, |c, v| {
-            if steep[c] > 0.0 {
-                *v += steep[c] * (UNEVEN_M * noise.at(lat.cell(c).dir())) as f32;
-            }
-        });
     }
     erode::par_update(&mut h, threads, |c, v| {
         if sea0[anc(c)] {
@@ -736,6 +789,7 @@ fn solve_level(g: &Global, reg: &Region, win: Window, l: u8, above: &Raw, thread
     erode::flood(&lv, &mut h, seed, 8, threads);
     let land_n = lv.land.iter().filter(|&&x| x).count();
     let mut w = Work::new(lat.n, land_n);
+    lay_low(g, &lv, &mut h, &mut w, &steep, threads);
     // The least discharge a cell is cut with (m³/yr), its rain over the least catchment, and the
     // rise of a hillside across one cell (m): the slope of a channel of the least catchment, no
     // steeper than the rock there stands.
@@ -749,9 +803,7 @@ fn solve_level(g: &Global, reg: &Region, win: Window, l: u8, above: &Raw, thread
         }
         let rain = lv.cut_rain(c) * 1e-3;
         let lift = lv.lift[c] as f64;
-        let slope = lift / (kdt * (rain * AREA_LOW).powf(erode::M));
-        let t = ((slope.ln() - LOW_SLOPE.ln()) / (RANGE_SLOPE.ln() - LOW_SLOPE.ln())).clamp(0.0, 1.0);
-        let t = t * t * (3.0 - 2.0 * t);
+        let t = range_share(&lv, kdt, c);
         // A basin's floor is cut only by the washes the planet's solve cut it with.
         let qmin = (rain * (AREA_LOW.ln() + t * (head.ln() - AREA_LOW.ln())).exp()).max(lv.apron_q(c));
         // But a range's front, where range turns to floor, is a wall however much of it counts as
