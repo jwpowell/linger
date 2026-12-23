@@ -118,7 +118,7 @@ float max3(vec3 v) { return max(v.x, max(v.y, v.z)); }
 // frame is the local one at the player (x east, y up, z south). Rays reach across the planet, and
 // a ray leaving a surface starts far enough off it for single precision at that distance.
 bool planet_view() { return F.planet.x > 0.5; }
-float ray_far() { return planet_view() ? F.planet.y : 1e5; }
+float ray_far() { return F.planet.y; }
 // The cell size of the planet tile the last trace_surface hit (m), 0 for anything else. A tile's
 // mesh has nothing smaller than its cells, and where two tiles of different detail overlap they
 // differ by a fraction of a cell: a ray leaving a tile starts half a cell off it, clear of both.
@@ -233,6 +233,20 @@ vec4 planet_shade(uvec4 inst, uint prim, vec2 bc) {
                mix(vertices[b + uint(PLANET_EDGE)].nrm, vertices[b + uint(PLANET_EDGE) + 1u].nrm, f.x), f.y);
 }
 
+// The planet's ground around the walking game's site, by its slope: shrub-covered alluvium on the
+// fans, bare rock from about 8 degrees up to full at 22. Colours are read off the reference photos
+// (docs/references/desert-wash.md): shrubs and their shadows darken a fan seen from a few km, and
+// distant bare slopes read grey. Beside the dressed ground (128 m from the site) the shrubs are
+// real, so the fan starts at the pavement's own colour and reaches the distant one by 1 km.
+const uint MAT_PAVEMENT = 6u;
+vec3 site_albedo(vec3 p, vec3 n) {
+    float slope = length(n.xz) / max(n.y, 1e-3);
+    float rock = clamp((slope - 0.14) / 0.26, 0.0, 1.0);
+    float far = clamp((length(p.xz + F.cam_world.xz) - 128.0) / 900.0, 0.0, 1.0);
+    vec3 fan = mix(materials[MAT_PAVEMENT].rgb, vec3(0.13, 0.11, 0.085), far);
+    return mix(fan, vec3(0.12, 0.105, 0.095), rock);
+}
+
 bool trace_surface(vec3 o, vec3 d, float tmin, float tmax, out float t, out vec3 n, out vec3 albedo) {
     rayQueryEXT q;
     rayQueryInitializeEXT(q, tlas, gl_RayFlagsOpaqueEXT, g_mask, o, tmin, d, tmax);
@@ -262,9 +276,10 @@ bool trace_surface(vec3 o, vec3 d, float tmin, float tmax, out float t, out vec3
         // The ground has one side. Where the grid's normal faces away from a ray that still met
         // the mesh (a crest, seen edge on), it is turned just far enough to face the ray.
         g_hit_elev = g.w;
+        vec3 up_n = n;
         float away = dot(n, d);
         if (away > 0.0) n = normalize(n - d * (away + 1e-3));
-        albedo = materials[inst.z + (g.w < 0.0 ? 1u : 0u)].rgb;
+        albedo = !planet_view() && g.w >= 0.0 ? site_albedo(o + d * t, up_n) : materials[inst.z + (g.w < 0.0 ? 1u : 0u)].rgb;
         return true;
     }
     vec3 no = vertices[inst.x + i0].nrm.xyz * w.x + vertices[inst.x + i1].nrm.xyz * w.y + vertices[inst.x + i2].nrm.xyz * w.z;

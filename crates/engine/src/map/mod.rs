@@ -650,7 +650,7 @@ mod tests {
             for (lat, lon) in [(16.0, 172.0), (20.0, 30.0), (0.0, -60.0)] {
                 let id = TileId::of(linger_planet::cube::cell_of(view::dir_of(lat, lon).to_array(), level));
                 let m = Packed::new(&tile::build(&g, id), g.seed);
-                let b = crate::globe::build(&g, id);
+                let b = crate::globe::build(&g, id, None);
                 let cell_m = view::cell_m(&g, id);
                 for vy in 0..edge {
                     for vx in 0..edge {

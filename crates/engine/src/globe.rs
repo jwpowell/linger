@@ -24,6 +24,7 @@ use linger_planet::cube;
 use linger_planet::tile::{self, BORDER, SIDE, TILE, TileId};
 
 use crate::gfx::mesh::Vertex;
+use crate::worldgen::World;
 
 /// Vertices per tile edge: the cell centres -1 to TILE.
 pub const EDGE: usize = TILE as usize + 2;
@@ -158,7 +159,42 @@ pub fn surface(elev: f64) -> f64 {
     elev.max(0.0)
 }
 
-pub fn build(g: &Global, id: TileId) -> Built {
+/// The walking game's dressed ground (`World::ground`) lies on the planet's tiles. Under it a tile's
+/// mesh sinks this far below the lowest dressed ground within a cell (m), so rays meet the ground.
+const SINK_M: f64 = 0.3;
+/// Beyond the dressed ground its wash runs on across the tiles, this far, shallower all the way (m).
+const WASH_ON_M: f64 = 400.0;
+/// Tiles with larger cells than this pay the dressed ground no heed (m): they are never drawn near it.
+const UNDER_CELL_M: f64 = 10.0;
+
+/// Where a tile's ground at `p` lies once the dressed ground is on it, and where its mesh goes.
+fn under(w: &World, cell_m: f64, p: DVec3) -> (DVec3, DVec3) {
+    let half = w.ground.half_extent();
+    let site = &w.planet.site;
+    let [x, y, z] = site.to_local(w.planet.radius_m(), p.into());
+    let (cx, cz) = (x.clamp(-half, half), z.clamp(-half, half));
+    let off = (x - cx).hypot(z - cz);
+    if off >= WASH_ON_M || y.abs() > 1000.0 {
+        return (p, p);
+    }
+    let up = DVec3::from(site.up);
+    if off > 0.0 {
+        let t = 1.0 - off / WASH_ON_M;
+        let cut = w.ground.height(cx, cz) - w.patch.height(cx, cz);
+        let q = p + up * (cut * t * t * (3.0 - 2.0 * t));
+        return (q, q);
+    }
+    let mut low = f64::MAX;
+    for a in -2..=2 {
+        for b in -2..=2 {
+            low = low.min(w.ground.height(x + a as f64 * 0.5 * cell_m, z + b as f64 * 0.5 * cell_m));
+        }
+    }
+    (p + up * (w.ground.height(x, z) - y), p + up * (low - SINK_M - y))
+}
+
+/// A tile's mesh; with `world`, laid under that world's dressed ground (the walking game).
+pub fn build(g: &Global, id: TileId, world: Option<&World>) -> Built {
     let t0 = Instant::now();
     let grid = tile::build(g, id);
     let side = SIDE as usize;
@@ -180,6 +216,13 @@ pub fn build(g: &Global, id: TileId) -> Built {
             pos.push(DVec3::from(c.dir()) * (r + surface(e)));
         }
     }
+    let mut drawn = pos.clone();
+    let cell = std::f64::consts::FRAC_PI_2 * r / n as f64;
+    if let Some(w) = world.filter(|w| w.planet.site.face == id.face && cell < UNDER_CELL_M) {
+        for (p, d) in pos.iter_mut().zip(&mut drawn) {
+            (*p, *d) = under(w, cell, *p);
+        }
+    }
     let mid = side / 2;
     let centre = pos[mid * side + mid];
     let cell_m = (pos[mid * side + mid + 1] - centre).length();
@@ -198,11 +241,11 @@ pub fn build(g: &Global, id: TileId) -> Built {
             if nrm.dot(up) < 0.2 {
                 nrm = up;
             }
-            let q = (p - centre).as_vec3();
+            let q = (drawn[k] - centre).as_vec3();
             // The normal's w carries the elevation: below zero is sea, decided per pixel.
             let e = grid.elev[k] as f32;
             verts.push(Vertex { pos: [q.x, q.y, q.z, 0.0], nrm: [nrm.x as f32, nrm.y as f32, nrm.z as f32, e] });
-            inner.push(p);
+            inner.push(drawn[k]);
         }
     }
     // The skirt: each edge vertex again, a cell lower, with the light of the vertex it hangs under.
@@ -241,6 +284,8 @@ struct Shared {
     /// Wakes workers for a job and the frame thread for a result.
     wake: Condvar,
     global: &'static Global,
+    /// The world whose dressed ground lies on the tiles, in the walking game.
+    world: Option<&'static World>,
 }
 
 fn worker(s: &Shared) {
@@ -257,7 +302,7 @@ fn worker(s: &Shared) {
                 j = s.wake.wait(j).unwrap();
             }
         };
-        let built = build(s.global, id);
+        let built = build(s.global, id, s.world);
         s.jobs.lock().unwrap().done.insert(id, built);
         s.wake.notify_all();
     }
@@ -357,8 +402,17 @@ pub struct Globe {
 
 impl Globe {
     pub fn new(global: &'static Global) -> Globe {
+        Globe::with(global, None)
+    }
+
+    /// The planet around the walking game's site, its tiles laid under the dressed ground.
+    pub fn around(world: &'static World) -> Globe {
+        Globe::with(&world.planet.global, Some(world))
+    }
+
+    fn with(global: &'static Global, world: Option<&'static World>) -> Globe {
         let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).saturating_sub(2).max(1);
-        let shared = Arc::new(Shared { jobs: Mutex::default(), wake: Condvar::new(), global });
+        let shared = Arc::new(Shared { jobs: Mutex::default(), wake: Condvar::new(), global, world });
         let workers = (0..threads)
             .map(|k| {
                 let s = shared.clone();
@@ -793,8 +847,8 @@ mod tests {
     fn neighbours_share_their_edge_vertices() {
         let g = Global::generate(2);
         // Two tiles side by side, and two across a face edge.
-        let a = build(&g, TileId { face: 4, level: 3, x: 2, y: 5 });
-        let b = build(&g, TileId { face: 4, level: 3, x: 3, y: 5 });
+        let a = build(&g, TileId { face: 4, level: 3, x: 2, y: 5 }, None);
+        let b = build(&g, TileId { face: 4, level: 3, x: 3, y: 5 }, None);
         let world = |t: &Built, x: usize, y: usize| {
             let v = t.verts[y * EDGE + x];
             t.centre + DVec3::new(v.pos[0] as f64, v.pos[1] as f64, v.pos[2] as f64)

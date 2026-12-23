@@ -288,6 +288,34 @@ pub struct PlanetView {
     pub check: Option<crate::flycheck::Checker>,
 }
 
+/// The planet's tiles around the walking game's site: everything beyond the dressed ground.
+pub struct Around {
+    pub globe: Globe,
+    /// The site's frame: planet axes to local (x east, y up, z south), and where its origin is.
+    pub to_local: glam::DMat3,
+    pub origin: DVec3,
+    pub draws: Vec<crate::globe::Draw>,
+    /// Where the camera was last frame (local); None before the first.
+    pub last: Option<DVec3>,
+}
+
+impl Around {
+    fn new(w: &'static crate::worldgen::World) -> Around {
+        let s = &w.planet.site;
+        let rows = glam::DMat3::from_cols(s.east.into(), s.up.into(), -DVec3::from(s.north));
+        Around {
+            globe: Globe::around(w),
+            to_local: rows.transpose(),
+            origin: s.origin(w.planet.radius_m()).into(),
+            draws: Vec::new(),
+            last: None,
+        }
+    }
+}
+
+/// A camera that moved farther than this in a frame jumped (m).
+const AROUND_JUMP_M: f64 = 2.0;
+
 pub struct CaptureTask {
     pub reply: Option<Reply>,
     pub source: Source,
@@ -408,6 +436,8 @@ pub struct Engine {
     stream: (f64, u64),
     /// M2: the planet game, when this is one.
     pub planet: Option<PlanetView>,
+    /// The walking game: the planet around the site.
+    pub around: Option<Around>,
 }
 
 /// IEEE half-precision bits of x (round to nearest; finite inputs in half range), for GLSL's
@@ -579,7 +609,7 @@ impl Engine {
             (None, Some(s)) => Some(Flight::at(global, &mut probe, s.lat, s.lon, s.alt_m, s.heading_deg, s.pitch_deg)),
             (None, None) => None,
         };
-        let mut r = Renderer::new(ctx, seed, extent, vsync, flight.is_some())?;
+        let mut r = Renderer::new(ctx, seed, extent, vsync, true)?;
 
         let mut params = Params::default();
         let pp = PlayerParams::register(&mut params);
@@ -714,6 +744,7 @@ impl Engine {
             draws: Vec::new(),
             check: None,
         });
+        let around = planet.is_none().then(|| Around::new(crate::worldgen::world(seed)));
         let mut hud = crate::playtest::Hud::new(false);
         hud.planet = planet.is_some();
         let mut e = Self {
@@ -805,6 +836,7 @@ impl Engine {
             spade: Spade::default(),
             stones: crate::stones::Stones::new(seed),
             planet,
+            around,
         };
         e.sync_orbit();
         Ok(e)
@@ -1688,6 +1720,30 @@ impl Engine {
             }
             self.r.upload_tiles(&uploads)?;
             self.r.patch_tiles(&patches)?;
+            if let Some(ar) = &mut self.around {
+                let e = self.r.extent;
+                let th = (self.params.f32(self.pp.fov).to_radians() * 0.5).tan() as f64;
+                let cam = DVec3::from(self.camera.pos);
+                let cut = ar.last.is_none_or(|l| (cam - l).length() > AROUND_JUMP_M);
+                ar.last = Some(cam);
+                ar.draws = ar.globe.update(&crate::globe::View {
+                    cam: ar.origin + ar.to_local.transpose() * cam,
+                    vel: DVec3::ZERO,
+                    px_angle: 2.0 * th / e.height as f64,
+                    frame: f,
+                    cut,
+                    coarser: self.params.i32(self.rp.planet_coarser).clamp(0, 4) as u32,
+                });
+                for (slot, kind, verts) in ar.globe.uploads.drain(..) {
+                    self.r.planet_write(slot, kind, &verts)?;
+                }
+                for (slot, kind) in ar.globe.remesh.drain(..) {
+                    self.r.planet_remesh(slot, kind)?;
+                }
+                if cut {
+                    self.r.planet_build_now()?;
+                }
+            }
         }
         let (instances, lights) = self.draw_lists(f);
 
@@ -1822,9 +1878,7 @@ impl Engine {
             u.sand = [0.0, 0.05, 0.0, 0.0];
             u.cloud = [1e4, 0.0, 0.0, 0.0];
             u.cloud2 = [0.0; 4];
-            // A level-0 cell: a quarter of the way round, over the tile's cells.
-            let cell0 = std::f64::consts::FRAC_PI_2 * self.global().radius_m / linger_planet::tile::TILE as f64;
-            u.planet = [1.0, 1.0e8, 4.0e-6, cell0 as f32];
+            u.planet = [1.0, 1.0e8, 4.0e-6, u.planet[3]];
         }
         u
     }
@@ -1838,7 +1892,10 @@ impl Engine {
         let v4 = |v: DVec3, w: f32| [v.x as f32, v.y as f32, v.z as f32, w];
         let p = &self.params;
         let rp = &self.rp;
+        // A level-0 cell of the planet's tiles: a quarter of the way round, over the tile's cells.
+        let cell0 = std::f64::consts::FRAC_PI_2 * self.global().radius_m / linger_planet::tile::TILE as f64;
         FrameUniforms {
+            planet: [0.0, 3.0e5, 0.0, cell0 as f32],
             cam_right: v4(right, th),
             cam_up: v4(up, e.width as f32 / e.height as f32),
             cam_fwd: v4(fwd, 0.0),
@@ -1911,12 +1968,10 @@ impl Engine {
     }
 
     fn draw_lists(&self, frame: u64) -> (Vec<DrawInstance>, Vec<DrawLight>) {
-        if let Some(pv) = &self.planet {
-            let m = pv.flight.to_local();
+        // The planet's tiles, for a frame `m` (planet axes to local) with the camera at `cam`.
+        let tiles = |draws: &[crate::globe::Draw], m: glam::DMat3, cam: DVec3| -> Vec<DrawInstance> {
             let rot = Some(glam::DQuat::from_mat3(&m));
-            let cam = DVec3::from(pv.flight.pos);
-            let inst = pv
-                .draws
+            draws
                 .iter()
                 .map(|d| DrawInstance {
                     mesh: MeshKey::Planet(d.slot),
@@ -1930,8 +1985,10 @@ impl Engine {
                     // Bits 16 up: the tile's level, for the cell size a ray leaves it by.
                     fade: d.fade | (d.id.level as u32) << 16,
                 })
-                .collect();
-            return (inst, Vec::new());
+                .collect()
+        };
+        if let Some(pv) = &self.planet {
+            return (tiles(&pv.draws, pv.flight.to_local(), DVec3::from(pv.flight.pos)), Vec::new());
         }
         let cam = DVec3::from(self.camera.pos);
         let mut inst = vec![DrawInstance {
@@ -1945,7 +2002,11 @@ impl Engine {
             mask: 0xff,
             fade: 0,
         }];
-        inst.push(DrawInstance { mesh: MeshKey::Far, ..inst[0] });
+        if let Some(ar) = &self.around {
+            // What lies over the horizon could only cast a shadow; it is left out.
+            let near: Vec<_> = ar.draws.iter().filter(|d| !d.hidden).copied().collect();
+            inst.extend(tiles(&near, ar.to_local, ar.origin + ar.to_local.transpose() * cam));
+        }
         // A key's finest ready tile is drawn, fading into the next coarser one in its band (R3).
         for (level, slot, corner, mask, fade) in
             crate::nearfield::draw_tiles(&self.nearfield, frame, cam, self.params.i32(self.rp.tile_skip) as u32)
@@ -2310,6 +2371,9 @@ impl Engine {
         if let Some(pv) = &self.planet {
             pv.flight.hash_into(&mut hc);
             pv.globe.hash_into(&mut hc);
+        }
+        if let Some(ar) = &self.around {
+            ar.globe.hash_into(&mut hc);
         }
         let mut hp = StableHasher::default();
         self.params.hash_into(&mut hp);

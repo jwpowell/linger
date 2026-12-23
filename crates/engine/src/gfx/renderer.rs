@@ -37,8 +37,6 @@ pub enum MeshKey {
     /// A shrub variant (plants.rs).
     Shrub(u32),
     Stick,
-    /// The far terrain rings around the patch (mesh::far).
-    Far,
     /// A near-field ground tile: level, slot (nearfield.rs).
     Tile(u32, u32),
     /// A planet tile by slot (globe.rs, M2).
@@ -448,7 +446,6 @@ impl Renderer {
             meshes.push((MeshKey::Shrub(v), super::plants::shrub(seed, v)));
         }
         meshes.push((MeshKey::Stick, mesh::stick()));
-        meshes.push((MeshKey::Far, mesh::far(seed)));
         // Room for the near-field tiles after the fixed meshes; the tiles of a level share one
         // index pattern.
         let levels = crate::nearfield::LEVELS;
@@ -1857,7 +1854,7 @@ impl Renderer {
             // Bit 0: per-vertex albedo. Bit 1: near-field tile, whose normal w is a clast edge distance.
             // Bit 4: planet tile, shaded from its whole grid; bits 5 and 6: the kind of its mesh.
             let flags = match inst.mesh {
-                MeshKey::Ground | MeshKey::Far | MeshKey::Shrub(..) => 1,
+                MeshKey::Ground | MeshKey::Shrub(..) => 1,
                 MeshKey::Tile(..) => 3,
                 MeshKey::Planet(s) => 16 | (self.planet.as_ref().map_or(0, |p| p.kind[s as usize] as u32) << 5),
                 _ => 0,

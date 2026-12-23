@@ -153,7 +153,7 @@ pub fn measure(g: &Global, shot: &Shot, tiles: usize, clusters: usize, per_clust
     for k in 0..tiles {
         let h = mix(shot.frame.wrapping_mul(0x9e3779b97f4a7c15) ^ k as u64);
         let (id, kind) = shot.tiles[(h % shot.tiles.len() as u64) as usize];
-        let b = globe::build(g, id);
+        let b = globe::build(g, id, None);
         let step = STEPS[kind as usize];
         // A finest cell in the tile's grid units.
         let reach = CLUSTER_CELLS / (1u64 << (MAX_LEVEL - id.level)) as f64;
@@ -254,7 +254,7 @@ mod tests {
         let dir = crate::flight::dir_of(16.0, 172.0);
         let c = cube::cell_of(dir.to_array(), MAX_LEVEL);
         let id = TileId { face: c.face, level: MAX_LEVEL, x: c.i / 128, y: c.j / 128 };
-        let b = globe::build(&g, id);
+        let b = globe::build(&g, id, None);
         let cam = b.centre + b.centre.normalize() * 50.0;
         let shot = Shot { cam, px_angle: 1e-3, frame: 7, alt_m: 50.0, tiles: vec![(id, 0)] };
         let t = measure(&g, &shot, 4, 8, 8);
@@ -271,7 +271,7 @@ mod tests {
         let dir = crate::flight::dir_of(10.71, -144.78);
         let c = cube::cell_of(dir.to_array(), 8);
         let id = TileId { face: c.face, level: 8, x: c.i / 128, y: c.j / 128 };
-        let b = globe::build(&g, id);
+        let b = globe::build(&g, id, None);
         let cam = b.centre + b.centre.normalize() * 200.0;
         let shot = Shot { cam, px_angle: 1e-3, frame: 7, alt_m: 200.0, tiles: vec![(id, 3)] };
         let t = measure(&g, &shot, 4, 8, 8);
