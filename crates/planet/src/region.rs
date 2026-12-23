@@ -70,6 +70,12 @@ const AREA_RANGE: f64 = 1.0e4;
 /// the catchment of the one above: gullies on the walls that level left plane.
 const GULLY_LEVEL: u8 = 11;
 const GULLY_SHARE: f64 = 0.4;
+/// How much more or less ground a gully needs from one patch of rock to the next, as a factor either
+/// way, and the size of the widest patches (m): smooth faces stand beside walls cut to pieces. (With
+/// one rock everywhere the smallest gullies were all one length and met in chevrons.)
+const GULLY_VARY: f64 = 8.0;
+const GULLY_PATCH_M: f64 = 1200.0;
+const T_GULLY: u64 = 804;
 /// A level starts from walls that are planes, and down a steep plane water runs side by side and
 /// never gathers: each level combed its walls with gullies of one size. So a range's ground is laid
 /// low before it is solved (`lay_low`): what stands above the channels that gather LOW_CELLS cells
@@ -77,8 +83,8 @@ const GULLY_SHARE: f64 = 0.4;
 /// LOW_WAVE cells and less. Water gathers on that as it does on young ground, and the solve stands
 /// the walls up again around the valleys it finds.
 const LOW_CELLS: f64 = 64.0;
-const LOW_KEEP: f64 = 0.15;
-const LOW_UNEVEN: f64 = 0.6;
+const LOW_KEEP: f64 = 0.03;
+const LOW_UNEVEN: f64 = 1.0;
 const LOW_WAVE: f64 = 16.0;
 const T_LOW: u64 = 803;
 const AREA_LOW: f64 = 1.5e6;
@@ -796,6 +802,7 @@ fn solve_level(g: &Global, reg: &Region, win: Window, l: u8, above: &Raw, thread
     let rock = det::FbmSphere::new(seed, T_ROCK, ROCK_FREQ, 4);
     let kdt = erode::kdt(&lat);
     let head = AREA_RANGE * GULLY_SHARE.powi(l.saturating_sub(GULLY_LEVEL) as i32);
+    let patch = det::FbmSphere::new(seed, T_GULLY, g.radius_m / GULLY_PATCH_M, 3);
     let mut hill = vec![(0f32, 0f32); lat.n];
     erode::par_fill(&mut hill, threads, |c| {
         if !lv.land[c] {
@@ -804,6 +811,7 @@ fn solve_level(g: &Global, reg: &Region, win: Window, l: u8, above: &Raw, thread
         let rain = lv.cut_rain(c) * 1e-3;
         let lift = lv.lift[c] as f64;
         let t = range_share(&lv, kdt, c);
+        let head = head * GULLY_VARY.powf((2.5 * patch.at(lat.cell(c).dir())).clamp(-1.0, 1.0));
         // A basin's floor is cut only by the washes the planet's solve cut it with.
         let qmin = (rain * (AREA_LOW.ln() + t * (head.ln() - AREA_LOW.ln())).exp()).max(lv.apron_q(c));
         // But a range's front, where range turns to floor, is a wall however much of it counts as

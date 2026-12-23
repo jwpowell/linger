@@ -7,7 +7,7 @@ Updated 2026-12-22.
 The planet bakes: one erosion solve over the whole planet, kept in `~/.cache/linger/planets/`. M2.5 rung 3 was
 built that way and is on `main` (`playtest-15`).
 
-M3 is under way, tagged `playtest-20`. Four things carry it:
+M3 is under way, tagged `playtest-21`. Five things carry it:
 
 **The nest** (`playtest-17`). The planet has one region taken to full depth around the site: every level below
 the bake is solved in its own window about the site, each half as wide as the one above. No window shows as a
@@ -27,12 +27,16 @@ patch; each fades into the land around it.
 its range, sized by the ground that feeds it: it buries the foot of the front, fills the canyon's mouth with a flat
 floor, reaches toward the middle of the basin and merges with its neighbours into a skirt. The bake lays the fans
 its cells can hold and each level of the region lays them again on its own solve. A range's outline has spurs and
-bays at 1 to 3 km. At the site a canyon opens in the front to the west and its wash runs past you.
+bays at 1 to 3 km. At the site you stand on open fan, with the front close to the west.
 
 **The range from the ground** (`playtest-20`). The walking game stands on the planet's own tiles (`globe.rs`,
 `Around` in `engine.rs`) in place of a coarse static mesh, so its mountains are the ones the planet game shows. The nest
 goes two levels further, to 10 m cells: gullies start high on the walls, join and run to the foot. Below that, crags
 stand on the ribs (`ROCK_CRAG` in `cascade.rs`).
+
+**Gullies that gather** (`playtest-21`). At every level of the nest a range's walls are laid low, made uneven and
+drained again before the solve (`lay_low` in `region.rs`), and a channel runs gentler with all the ground it
+gathers. So gullies join into side canyons and those into canyons; how finely a wall is cut varies by patch of rock.
 
 The pictures to hold it against: `relief shade toiyabe_z8 400000 1000 out.ppm` (the Great Basin, 400 km) and
 `relief shade panamint 30000 1024 out.ppm`. From 12 km up in the planet game the site looks like its kind of
@@ -40,9 +44,9 @@ place: island ranges standing out of flat floors to the horizon.
 
 ## Next
 
-1. Jeremy's look at `playtest-20`, when he feels like it.
-2. The herringbone (ground-critic's worst fault): from the air a valley's side gullies run side by side, evenly spaced,
-   and hardly join. They should gather into fewer, larger ones downslope.
+1. Jeremy's look at `playtest-21`, when he feels like it.
+2. The plan of a range (ground-critic): one central crest with canyons straight off both sides, like a feather. Real
+   ranges have a few large canyons that reach deep, bend and run partly along the range. This is decided in the bake.
 3. Rock up close: between the gullies a face is an even, soft dimple. It wants ledges, joints and broken crests, and
    scree with a visible foot.
 4. The foot of the front: steep rock meets the plain along a clean line, with no small fans or fallen blocks at the
@@ -81,8 +85,8 @@ would make the toolbox unnecessary; that is Jeremy's call.
   careful eye might still find on the map at that window's own zoom.
 - A nest window stays inside one cube face, so a site near a face edge would get windows that end at the edge.
   Seed 1's site is clear of it.
-- In the region: seen from 1 to 5 km up, a valley's side gullies run side by side like a herringbone, too even; beyond
-  the 10 m window hillsides are still exact planes; a few ridge lines run straight
+- In the region: seen from 1 to 3 km up, the smallest gullies along a straight valley still meet it in chevrons, and
+  every valley is a sharp V with no floor; a few ridge lines run straight
   along the lattice's diagonals; the walking game's site, wash runs straight down its fan by its own rule and
   is not the region's wash.
 - Basin and range: a few smooth lens-shaped mounds still stand on the floors (rock that rises too little to be
