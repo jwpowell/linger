@@ -23,6 +23,7 @@ use std::time::Instant;
 
 use crate::cube;
 use crate::det;
+use crate::fan;
 use crate::global::{self, Global};
 
 /// The level the solve ends at by default: the root of the cascade (decision 0034).
@@ -89,6 +90,8 @@ const SINK_AREA: f64 = 4.0e8;
 const SINK_REACH: f64 = 1.0e11;
 const SINK_DROP: (f32, f32, f32) = (0.4, 80.0, 400.0);
 const SINK_FLOOR: f32 = 30.0;
+/// How far below a bed the ground beside it may lie (m) before the bed is given up (`perched`).
+const PERCHED: f32 = 1.0;
 const T_FLOOD: u64 = 701;
 pub(crate) const T_ROUTE: u64 = 702;
 
@@ -150,6 +153,8 @@ pub struct Log {
     /// Land cells lowered by the hand-off to four neighbours, their mean lowering (m), cells with no
     /// lower edge neighbour after it (flooded again), and its time (ms).
     pub handoff: (usize, f64, usize, f64),
+    /// Alluvial fans laid on the ground (`fan`).
+    pub fans: usize,
     pub total_ms: f64,
 }
 
@@ -718,6 +723,46 @@ fn sinks(g: &Global, lv: &mut Level, h: &mut [f32], threads: usize) -> (usize, u
     (cells, beds)
 }
 
+/// Gives back to the land the dry lake beds that ground beside them has been cut below since their
+/// level was set: water no longer comes to them, and they stood on their floors as small tables.
+/// Their cells drop to that ground. Returns the beds given back.
+fn perched(lv: &mut Level, h: &mut [f32], threads: usize) -> usize {
+    let lat = lv.lat;
+    // The sea is held at 0, a bed at SINK_FLOOR at least.
+    let beds = par_ranges(lat.n, threads, |lo, hi, out| {
+        out.extend((lo..hi).filter(|&c| !lv.land[c] && h[c] > 0.0).map(|c| c as u32));
+    })
+    .concat();
+    let mut seen = std::collections::HashSet::new();
+    let mut given = 0;
+    for p in beds {
+        if !seen.insert(p) {
+            continue;
+        }
+        let mut body = vec![p as usize];
+        let (level, mut beside) = (h[p as usize], f32::MAX);
+        let mut i = 0;
+        while i < body.len() {
+            for k in lat.nbr8(body[i]) {
+                if lv.land[k] {
+                    beside = beside.min(h[k]);
+                } else if h[k] > 0.0 && seen.insert(k as u32) {
+                    body.push(k);
+                }
+            }
+            i += 1;
+        }
+        if beside < level - PERCHED {
+            for c in body {
+                lv.land[c] = true;
+                h[c] = beside;
+            }
+            given += 1;
+        }
+    }
+    given
+}
+
 /// Priority flood over land from the coast over the first `nn` neighbours: every land cell ends
 /// at least about EPS above the cell it was reached from. The cells that are not land are the
 /// sea, at 0, or a window's fixed rim at its own heights (`h` holds them): the coast starts above
@@ -1149,6 +1194,7 @@ pub fn solve_to(g: &Global, level: u8, threads: usize) -> Eroded {
             if l > sink_level {
                 let (up, down) = lvs.split_at_mut(l);
                 beds_down(&up[l - 1], &h, &mut down[0], &mut start, threads);
+                perched(&mut down[0], &mut start, threads);
             }
             start
         };
@@ -1185,11 +1231,23 @@ pub fn solve_to(g: &Global, level: u8, threads: usize) -> Eroded {
         log.levels.push(ll);
     }
     log.levels[0].ms[0] = t_inputs;
-    let lv = lvs.pop().unwrap();
+    let mut lv = lvs.pop().unwrap();
     drop(lvs);
     let lat = lv.lat;
     let t0 = Instant::now();
+    if perched(&mut lv, &mut h, threads) > 0 {
+        flood(&lv, &mut h, seed, 8, threads);
+        route(&lv, &h, &mut w, seed, 8, false, threads);
+    }
     let land_n = lv.land.iter().filter(|&&x| x).count();
+    // The sweep leaves its own factors where the discharge was.
+    order(&lv, &mut w, threads);
+    discharge(&lv, &mut w, true, threads);
+    log.fans = fan::lay(&lv, &mut h, &w, seed, threads);
+    if log.fans > 0 {
+        flood(&lv, &mut h, seed, 8, threads);
+        route(&lv, &h, &mut w, seed, 8, false, threads);
+    }
     let (carved, lowered, stuck) = handoff(&lv, &mut h, &mut w, seed, threads);
     // What flows: the real rain, summed down the edge tree; heights stay.
     let left = order(&lv, &mut w, threads);

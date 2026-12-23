@@ -527,8 +527,17 @@ pub fn tile_vertices_rect(seed: u64, key: Key, n_quads: usize, view: &GroundView
                     [0, 1, 2].map(|q| silt[q] * (1.0 - k) + sand[q] * k)
                 }
                 Surface::BarGravel => g(worldgen::MAT_SAND),
-                Surface::Bank if w.wash.surface[si] != Surface::Bank => g(worldgen::MAT_SILT),
-                Surface::Bank => g(worldgen::stratum_material(seed, (w.patch.height(x, z) - base(x, z)).max(0.0))),
+                // Strata show as level bands on a steep face, under the silt that washes down it; a
+                // gentler one is all silt.
+                Surface::Bank => {
+                    let gx = (base(x + 0.1, z) - base(x - 0.1, z)) / 0.2;
+                    let gz = (base(x, z + 0.1) - base(x, z - 0.1)) / 0.2;
+                    let k = (((gx * gx + gz * gz).sqrt() - 0.7) / 0.6).clamp(0.0, 1.0) as f32 * 0.6;
+                    let wave = 0.05 * linger_planet::det::value3(seed, 0x4245_4453, [x * 1.3, z * 1.3, 0.0]);
+                    let depth = (w.patch.height(x, z) - base(x, z) + wave).max(0.0);
+                    let (silt, bed) = (g(worldgen::MAT_SILT), g(worldgen::stratum_material(seed, depth)));
+                    [0, 1, 2].map(|q| silt[q] * (1.0 - k) + bed[q] * k)
+                }
                 _ => g(worldgen::ground_material(seed, si)),
             }
         };

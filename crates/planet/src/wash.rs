@@ -208,6 +208,9 @@ pub struct Wash {
     pub sand_edge: SandEdge,
 }
 
+/// What bites into the lip of a bank.
+const T_BITE: u64 = 0x4249_5445;
+
 /// The channel cut as a function of position: the dressed heights are this, sampled. Banks are
 /// steeper than the 0.5 m grid can hold, so the near field evaluates it where it draws.
 #[derive(Clone, Debug)]
@@ -254,11 +257,14 @@ impl Carve {
         let lat = self.lat(s);
         let nrm = a - lat; // signed distance across the channel (approximate)
         let curv = self.curvature_at(s, lat);
-        // Outer bank is on the side the channel bends away from.
-        let outer = nrm * curv < 0.0;
+        // Outer bank is on the side the channel bends away from. A bank goes from steep to gentle
+        // over the stretch where the bend turns: a switch there stood as a wall across it.
+        let outer = smoothstep(-0.15, 0.15, -nrm.signum() * curv * self.width);
         let depth = self.depth;
-        let bank_w = if outer { 0.4 * depth + 0.3 } else { 3.0 * depth + 1.0 };
-        let edge = self.width * 0.5;
+        let bank_w = (3.0 * depth + 1.0) + (0.4 * depth + 0.3 - 3.0 * depth - 1.0) * outer;
+        // Slumps and small bites: no bank is ruled along its lip.
+        let bite = det::fbm3(self.seed, T_BITE, [s / 3.0, nrm / 3.0, 0.0], 1.0, 3);
+        let edge = self.width * 0.5 + (0.6 * depth + 0.2) * bite;
         let bed_ref = self.plane[0] + self.plane[1] * x + self.plane[2] * z - depth;
         // Bars: braided relief on the bed, elongated down-flow.
         let bars = det::fbm3(self.seed, T_BAR, [s / (2.5 * self.width), nrm / (0.6 * self.width), 0.0], 1.0, 3);

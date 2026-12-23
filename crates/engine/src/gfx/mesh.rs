@@ -61,7 +61,14 @@ pub fn ground(seed: u64) -> Mesh {
             )
             .normalize();
             let v = m.push(Vec3::new(x as f32, h(i, j) as f32, z as f32), nrm);
-            m.vertices[v as usize].nrm[3] = worldgen::ground_material(seed, (j * n + i) as usize) as f32;
+            let k = (j * n + i) as usize;
+            // A bank is one or two samples wide here: its strata, picked sample by sample, drew it as
+            // a row of light and dark panels. From this far it is the silt over them.
+            let mat = match worldgen::world(seed).wash.surface[k] {
+                linger_planet::wash::Surface::Bank => worldgen::MAT_SILT,
+                _ => worldgen::ground_material(seed, k),
+            };
+            m.vertices[v as usize].nrm[3] = mat as f32;
         }
     }
     let n = n as u32;

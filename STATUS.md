@@ -7,7 +7,7 @@ Updated 2026-12-22.
 The planet bakes: one erosion solve over the whole planet, kept in `~/.cache/linger/planets/`. M2.5 rung 3 was
 built that way and is on `main` (`playtest-15`).
 
-M3 is under way, tagged `playtest-18`. Two things carry it:
+M3 is under way, tagged `playtest-19`. Three things carry it:
 
 **The nest** (`playtest-17`). The planet has one region taken to full depth around the site: every level below
 the bake is solved in its own window about the site, each half as wide as the one above. No window shows as a
@@ -20,8 +20,14 @@ patch; each fades into the land around it.
   sink are basin floors: smooth aprons of sediment that fall away from the ranges, cut only by the larger washes.
 - A hollow that is deep and dry keeps a dry lake bed at its lowest ground: level, draining nowhere, with the
   land around graded to it. Seed 1 has about 20,000 of them, 0.6 % of the land.
-- The site is now basin floor under a range front, in a desert cell that is part floor, part range and holds a
-  dry lake bed: seed 1, 12.19 N 157.17 W (`relief site 1` prints it).
+- The site is basin floor under a range front, in a desert cell that is part floor, part range and holds a
+  dry lake bed (`relief site 1` prints where).
+
+**Fans and ragged fronts** (`playtest-19`, `crates/planet/src/fan.rs`). Each canyon builds a cone where it leaves
+its range, sized by the ground that feeds it: it buries the foot of the front, fills the canyon's mouth with a flat
+floor, reaches toward the middle of the basin and merges with its neighbours into a skirt. The bake lays the fans
+its cells can hold and each level of the region lays them again on its own solve. A range's outline has spurs and
+bays at 1 to 3 km. At the site a canyon opens in the front to the west and its wash runs past you.
 
 The pictures to hold it against: `relief shade toiyabe_z8 400000 1000 out.ppm` (the Great Basin, 400 km) and
 `relief shade panamint 30000 1024 out.ppm`. From 12 km up in the planet game the site looks like its kind of
@@ -29,9 +35,9 @@ place: island ranges standing out of flat floors to the horizon.
 
 ## Next
 
-1. Jeremy's look at `playtest-18`, when he feels like it.
-2. Fans. A canyon's wash leaves the range and crosses the floor in a gentle V; nothing builds a cone at the
-   canyon's mouth yet. The walking game's own fan and wash generators have not been looked at on the new ground.
+1. Jeremy's look at `playtest-19`, when he feels like it.
+2. The mountain seen from the ground. In the walking game the range behind the site is a smooth blank slope with thin
+   black slivers along its crest: a static coarse mesh. It needs the region's ground, and rock on it.
 3. Below its finest cells (40 m) the region is smooth planes with the cascade's noise on them: its gullies are held
    back there and nothing replaces them yet (M3's "1 m down to 1 cm").
 4. Lowland outside the provinces is still the fine crinkle everywhere. The apron rule that smooths basin floors
@@ -69,11 +75,11 @@ would make the toolbox unnecessary; that is Jeremy's call.
 - A nest window stays inside one cube face, so a site near a face edge would get windows that end at the edge.
   Seed 1's site is clear of it.
 - In the region: hillsides are exact planes, so close up they look cut from card; a few ridge lines run straight
-  along the lattice's diagonals; the walking game's site, wash and stones have not been looked at on the new
-  ground, only started.
+  along the lattice's diagonals; the walking game's site, wash runs straight down its fan by its own rule and
+  is not the region's wash.
 - Basin and range: a few smooth lens-shaped mounds still stand on the floors (rock that rises too little to be
-  gullied). A range's outline against its floor is one sharp line all the way round, with no fans, no
-  alluvium reaching up its canyons and no low hills standing out of the floor. A dry lake bed is a few km
+  gullied). Some ranges are thin walls of one width, or two ridges joined like a ladder round
+  closed hollows. Where fans from both sides meet they can dam a basin into flat steps. A dry lake bed is a few km
   across at most and shows only as flat ground (the clay look has no pale salt). A bed outside the nest keeps a
   soft edge, since the cascade rounds its cells. Provinces do not follow plate boundaries; their two strike
   directions are the same over the whole planet.

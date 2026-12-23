@@ -12,6 +12,7 @@ pub mod coarse;
 pub mod cube;
 pub mod det;
 pub mod erode;
+mod fan;
 pub mod global;
 pub mod micro;
 pub mod region;

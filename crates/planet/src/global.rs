@@ -152,10 +152,19 @@ impl Blocks {
     fn shape(&self, family: usize, q: [f64; 3]) -> (f64, f64) {
         let tag = T_BLOCKS + 60 + 10 * family as u64;
         let fine = |f: f64, o: f64| [q[0] * f + 17.3 * o, q[1] * f + 5.1 * o, q[2] * f + 9.7 * o];
+        // Spurs and bays of a range's front, 3 km and 1.3 km across and as long as wide.
+        let round = BLOCK_LATTICE_M.1 / BLOCK_LATTICE_M.0;
+        let ragged = |f: f64, o: f64| [q[0] * f + 17.3 * o, q[1] * f * round + 5.1 * o, q[2] * f * round + 9.7 * o];
         let broad = det::grad3(self.seed, tag, q);
         let outline = 0.45 * det::grad3(self.seed, tag + 1, fine(2.1, 1.0))
             + 0.22 * det::grad3(self.seed, tag + 2, fine(4.7, 2.0));
-        (broad / 0.27, (broad + outline) / 0.3)
+        let t = (broad + outline) / 0.3;
+        // Out on a floor it raises nothing: it stood there as smooth knobs too small for gullies.
+        let near = ((t + 0.2) / 0.3).clamp(0.0, 1.0);
+        let rough = (0.16 * det::grad3(self.seed, tag + 3, ragged(5.3, 3.0))
+            + 0.09 * det::grad3(self.seed, tag + 4, ragged(11.9, 4.0)))
+            / 0.3;
+        (broad / 0.27, t + if rough > 0.0 { rough * near } else { rough })
     }
 
     /// The block under direction `d`, where `rain` mm/yr falls, on a planet of radius `radius_m`.

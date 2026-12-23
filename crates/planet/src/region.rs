@@ -52,6 +52,7 @@ use crate::coarse::Buf;
 use crate::cube;
 use crate::det;
 use crate::erode::{self, Lattice, Level, Work};
+use crate::fan;
 use crate::global::Global;
 use crate::river;
 
@@ -79,7 +80,7 @@ const ROCK_FREQ: f64 = 2000.0;
 /// Rounds of four sweeps the hillsides are settled by, and the rows of a band: bands are swept
 /// side by side, each reading its neighbours as they stood before the sweep. The band is fixed,
 /// so the ground does not depend on the machine's threads.
-const HILL_ROUNDS: usize = 2;
+const HILL_ROUNDS: usize = 4;
 const HILL_BAND: usize = 128;
 const T_ROCK: u64 = 801;
 
@@ -96,6 +97,8 @@ const T_EDGE: u64 = 802;
 /// is all the region's.
 const SHORE_OUT: f64 = 1.5;
 const SHORE_IN: f64 = 4.5;
+/// How far the bake's washes are sunk into its basin floors before the first level's solve (m).
+const WASH_SUNK: f32 = 60.0;
 /// The cascade is asked for in squares of this many cells.
 const TILE: usize = 256;
 
@@ -508,7 +511,23 @@ impl Region {
         let wide = win.grown(g, level - root - 1);
         let lat = wide.lattice(g, root);
         let flat = &g.coarse.levels[root as usize];
-        let h = (0..lat.n).map(|c| flat.elev[cube::index(lat.cell(c))].max(0.0)).collect();
+        // The bake's fans hide the V each wash ran in, and the solve's first step would send the
+        // washes down them any way at all: the bake's own washes are sunk into its floors first.
+        let tect = erode::Tectonics::new(g);
+        let mut h = vec![0f32; lat.n];
+        erode::par_fill(&mut h, threads, |c| {
+            let cell = lat.cell(c);
+            let k = cube::index(cell);
+            let e = flat.elev[k].max(0.0);
+            let n = (1u64 << root) as f64;
+            let (x, y) = ((cell.i as f64 + 0.5) / n, (cell.j as f64 + 0.5) / n);
+            // A wash is what cuts a channel into a floor.
+            let wash = || {
+                let rain = erode::smooth0(cell.face, x, y, &g.precipitation) * 1e-3;
+                flat.q[k] as f64 >= rain * erode::APRON_AREA && tect.at(cell).2 >= 128
+            };
+            if e > 0.0 && wash() { (e - WASH_SUNK).max(e.min(erode::EPS as f32)) } else { e }
+        });
         // The bake's dry lake beds: ground above the sea that drains nowhere.
         let bed = (0..lat.n)
             .map(|c| {
@@ -724,6 +743,9 @@ fn solve_level(g: &Global, reg: &Region, win: Window, l: u8, above: &Raw, thread
     }
     drop((qmin, rise));
     let raw = Raw { lat, h: h.clone(), bed: (0..lat.n).map(bed).collect() };
+    // Fans lie on the solved ground and are no part of it: the next level's solve starts without
+    // them and lays its own.
+    fan::lay(&lv, &mut h, &w, seed, threads);
     // Hillsides stand on the channels, so the land is higher than the bake, whose cells are
     // channels: by 280 m at the median in a high range at 38 m cells. The rise of each of the
     // bake's cells, subdivided smoothly, comes out again. The ground keeps its shape and its

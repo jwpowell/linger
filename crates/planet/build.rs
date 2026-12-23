@@ -5,8 +5,8 @@ use std::path::Path;
 
 /// The modules a bake depends on. The cascade and everything below it are not among them: they
 /// refine a bake, they do not change it.
-const SOURCES: [&str; 8] =
-    ["bake.rs", "channel.rs", "coarse.rs", "cube.rs", "det.rs", "erode.rs", "global.rs", "river.rs"];
+const SOURCES: [&str; 9] =
+    ["bake.rs", "channel.rs", "coarse.rs", "cube.rs", "det.rs", "erode.rs", "fan.rs", "global.rs", "river.rs"];
 
 fn main() {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
