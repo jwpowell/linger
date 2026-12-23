@@ -20,7 +20,11 @@ Suites (requirement ids from the spec):
 Exit code 0 when every suite that gates passes. Appearance probes that are known to fail before R1/R2
 are reported as "tracked" and do not fail the run (see TRACKED below); everything else gates.
 
-Usage: scripts/verify.py [--quick] [--port N] [--suite planet]   (--suite runs that suite alone)
+Not a merge gate. The default is a short run of a few minutes: three views timed for a second each, one compared
+with its reference, one descent, one replay of each session. --full is every view and hour, three descents and a
+second replay (about 20 minutes): only when Jeremy asks.
+
+Usage: scripts/verify.py [--full] [--port N] [--suite planet]   (--suite runs that suite alone)
 """
 import atexit
 import json
@@ -30,10 +34,11 @@ import socket
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-QUICK = "--quick" in sys.argv
+QUICK = "--full" not in sys.argv
 PORT = int(sys.argv[sys.argv.index("--port") + 1]) if "--port" in sys.argv else 47813
 ADDR = ("127.0.0.1", PORT)
 ONLY = sys.argv[sys.argv.index("--suite") + 1] if "--suite" in sys.argv else None
@@ -54,8 +59,7 @@ VIEWS = [
 ]
 TIMES = [("noon", 12.0), ("afternoon", 16.5), ("dusk", 19.3), ("night", 22.0)]
 if QUICK:
-    VIEWS = VIEWS[:1]
-    TIMES = [TIMES[0], TIMES[2]]
+    TIMES = TIMES[:1]
 
 
 class Link:
@@ -131,7 +135,8 @@ def audio_suite(L, out):
 
 def planet_suite(bin_, out):
     """M2 done-when lines, in the planet game: one-pixel check and frame times on descents, the
-    image change a detail level makes, and a replay of the session that ends in the same state."""
+    image change a detail level makes, and a replay of the session that ends in the same state. Returns the cases
+    and what replays the session, for the caller to run beside the other replays: it times nothing."""
     addr = (ADDR[0], ADDR[1] + 1)
     log = open(os.path.join(out, "planet.log"), "w")
     game = spawn([bin_, "--fly", "--headless", "--size", "2560x1440", "--link", f"{addr[0]}:{addr[1]}"],
@@ -158,14 +163,21 @@ def planet_suite(bin_, out):
                   "worst_floor": max(r["floor"]["mean"] for r in rows), "pass": worst <= DELTA_E_MEAN_MAX})
     L.call("quit")
     end = json.loads(game.communicate(timeout=60)[0])
-    rp = spawn([bin_, "--replay", end["session"]], cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+
+    def replayed():
+        r = replay(bin_, end["session"])
+        return {"case": "the planet session replays", "states": [r.get("states_matched"), r.get("states_checked")],
+                "end": [end["state_hash"]["total"], r.get("state_hash", {}).get("total")],
+                "pass": not r.get("mismatched") and r.get("states_matched") == r.get("states_checked")
+                        and r.get("state_hash", {}).get("total") == end["state_hash"]["total"]}
+
+    return cases, replayed
+
+
+def replay(bin_, session):
+    rp = spawn([bin_, "--replay", session], cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     o, e = rp.communicate()
-    r = json.loads(o) if o.strip().startswith("{") else {"error": e[-2000:]}
-    cases.append({"case": "the planet session replays", "states": [r.get("states_matched"), r.get("states_checked")],
-                  "end": [end["state_hash"]["total"], r.get("state_hash", {}).get("total")],
-                  "pass": not r.get("mismatched") and r.get("states_matched") == r.get("states_checked")
-                          and r.get("state_hash", {}).get("total") == end["state_hash"]["total"]})
-    return cases
+    return json.loads(o) if o.strip().startswith("{") else {"error": e[-2000:]}
 
 
 # Every game this script starts runs in its own process group, killed however the script ends
@@ -206,7 +218,8 @@ def main():
     dirty = bool(subprocess.run(["git", "status", "--porcelain"], cwd=ROOT, capture_output=True, text=True).stdout.strip())
     bin_ = os.path.join(ROOT, "target", "release", "linger")
     if ONLY == "planet":
-        cases = planet_suite(bin_, out)
+        cases, replayed = planet_suite(bin_, out)
+        cases.append(replayed())
         json.dump({"stamp": stamp, "commit": commit, "dirty": dirty, "planet": cases},
                   open(os.path.join(out, "report.json"), "w"), indent=2)
         print(json.dumps(cases, indent=2))
@@ -232,7 +245,7 @@ def main():
                 time.sleep(0.5)
                 tag = f"{vname} @ {tname}"
                 f0 = L.call("ping")["frame"]
-                time.sleep(3)
+                time.sleep(1 if QUICK else 3)
                 t = L.call("timings", since_frame=f0)
                 gpu = t["gpu_ms"]["total"] if t.get("gpu_ms") else None
                 results["budget"].append({
@@ -243,7 +256,7 @@ def main():
                 d = L.call("probe.run", name="darkness")
                 results["darkness"].append({"case": tag, "violations": d["violations"], "max_ratio": d["max_ratio_over_bound"],
                                             "p99_ratio": d["p99_ratio_to_bound"], "pass": d["pass"]})
-                if tname in ("noon", "dusk") or (QUICK and tname == "noon"):
+                if tname in ("noon", "dusk") and not (QUICK and vname != "spawn"):
                     # Still air while comparing with the reference: a swaying shrub is motion, not
                     # noise. The shrubs settle within a couple of seconds (damping 0.15 at ~1.4 Hz).
                     wind = L.call("scene.list")["weather"]["wind_speed"]
@@ -268,21 +281,20 @@ def main():
                     })
         results["audio"] = audio_suite(L, out)
         L.call("quit")
-        results["planet"] = planet_suite(bin_, out)
+        results["planet"], planet_replayed = planet_suite(bin_, out)
     except Exception as e:
         game.kill()
         raise SystemExit(f"verify: {e}")
     end = json.loads(game.communicate(timeout=60)[0])
     session = end["session"]
 
-    # Determinism: replay twice; both must reproduce everything and end in the same state.
-    reps = []
-    for _ in range(2):
-        rp = spawn([bin_, "--replay", session], cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        out_, err_ = rp.communicate()
-        r = subprocess.CompletedProcess(rp.args, rp.returncode, out_, err_)
-        reps.append(json.loads(r.stdout) if r.stdout.strip().startswith("{") else {"error": r.stderr[-2000:]})
-    r0, r1 = reps
+    # Determinism: every replay must reproduce everything and end in the same state. Nothing is timed any more, so
+    # the replays run two at a time.
+    with ThreadPoolExecutor(2) as pool:
+        planet = pool.submit(planet_replayed)
+        reps = list(pool.map(lambda _: replay(bin_, session), range(1 if QUICK else 2)))
+        results["planet"].append(planet.result())
+    r0, r1 = reps[0], reps[-1]
     results["determinism"] = {
         "frames": r0.get("frames"), "captures": [r0.get("captures_matched"), r0.get("captures_checked")],
         "states": [r0.get("states_matched"), r0.get("states_checked")],

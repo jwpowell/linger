@@ -41,11 +41,13 @@ place: island ranges standing out of flat floors to the horizon.
 ## Next
 
 1. Jeremy's look at `playtest-20`, when he feels like it.
-2. Rock up close: between the gullies a face is an even, soft dimple. It wants ledges, joints and broken crests, and
+2. The herringbone (ground-critic's worst fault): from the air a valley's side gullies run side by side, evenly spaced,
+   and hardly join. They should gather into fewer, larger ones downslope.
+3. Rock up close: between the gullies a face is an even, soft dimple. It wants ledges, joints and broken crests, and
    scree with a visible foot.
-3. The foot of the front: steep rock meets the plain along a clean line, with no small fans or fallen blocks at the
+4. The foot of the front: steep rock meets the plain along a clean line, with no small fans or fallen blocks at the
    gullies' mouths. The far bank of the wash is a smooth kerb of one height.
-4. Lowland outside the provinces is still the fine crinkle everywhere. The apron rule that smooths basin floors
+5. Lowland outside the provinces is still the fine crinkle everywhere. The apron rule that smooths basin floors
    (a least catchment before a channel is cut) may be the cure there too.
 
 ## Sizes and times
@@ -105,6 +107,9 @@ would make the toolbox unnecessary; that is Jeremy's call.
 - Tests and tools still build small planets in memory at 10 km cells (`Global::generate`), with no region and
   no fault blocks (10 km cells cannot hold them), though with dry lake beds; only the game, the map and `relief`
   open the baked one. The pinned hashes pin the small planets.
+- The walking game misses its frame budget: 30 to 53 fps at 2560 x 1440 for the first seconds at a view, some frames over
+  50 ms (`scripts/verify.py`, budget). `playtest-19` was no better (21 to 35 at the same views). Most of the frame
+  thread's time is in the `build` scope; the cause is not known.
 - In the walking game the player's own ground ends 128 m from the site: past it the land is drawn but not stood on.
   Rock and shrub shapes are stand-ins.
 - `claude/ranges` (decision 0035, `playtest-14`) is the tile-by-tile carve the bake replaced. Not merged; leave it.

@@ -59,24 +59,32 @@ fn finest_first(g: &Global, ids: &[TileId]) -> Digests {
     in_order(g, &order)
 }
 
+// A test for each seed, so they run side by side.
 #[test]
-fn tiles_are_the_same_whatever_order_they_are_asked_for() {
-    for seed in [1u64, 2] {
-        let g = Global::generate(seed);
-        let ids = tile::sample_set(seed);
-        assert!(ids.len() >= 390, "{}", ids.len());
-        let reference = in_order(&g, &ids);
-        let other = Global::generate(seed + 1000);
-        let runs = [
-            ("reversed, interleaved", reversed_interleaved(&g, &other, &ids)),
-            ("8 threads, shuffled", threaded_shuffled(Arc::new(Global::generate(seed)), &ids)),
-            ("finest first, planet generated again", finest_first(&Global::generate(seed), &ids)),
-        ];
-        for (name, run) in runs {
-            assert_eq!(run.len(), reference.len(), "{name}");
-            let differ: Vec<_> = reference.iter().filter(|(id, d)| run.get(id) != Some(d)).map(|(id, _)| id).collect();
-            assert!(differ.is_empty(), "seed {seed}, {name}: {} tiles differ, first {:?}", differ.len(), differ[0]);
-            assert_eq!(tile::set_digest(&run), tile::set_digest(&reference), "{name}");
-        }
+fn seed_1_tiles_are_the_same_whatever_order_they_are_asked_for() {
+    same_in_any_order(1);
+}
+
+#[test]
+fn seed_2_tiles_are_the_same_whatever_order_they_are_asked_for() {
+    same_in_any_order(2);
+}
+
+fn same_in_any_order(seed: u64) {
+    let g = Global::generate(seed);
+    let ids = tile::sample_set(seed);
+    assert!(ids.len() >= 390, "{}", ids.len());
+    let reference = in_order(&g, &ids);
+    let other = Global::generate(seed + 1000);
+    let runs = [
+        ("reversed, interleaved", reversed_interleaved(&g, &other, &ids)),
+        ("8 threads, shuffled", threaded_shuffled(Arc::new(Global::generate(seed)), &ids)),
+        ("finest first, planet generated again", finest_first(&Global::generate(seed), &ids)),
+    ];
+    for (name, run) in runs {
+        assert_eq!(run.len(), reference.len(), "{name}");
+        let differ: Vec<_> = reference.iter().filter(|(id, d)| run.get(id) != Some(d)).map(|(id, _)| id).collect();
+        assert!(differ.is_empty(), "seed {seed}, {name}: {} tiles differ, first {:?}", differ.len(), differ[0]);
+        assert_eq!(tile::set_digest(&run), tile::set_digest(&reference), "{name}");
     }
 }

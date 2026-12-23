@@ -2,7 +2,7 @@
 # Finish a piece of work: format, check, commit, merge to main, push. With --playtest also tag the next
 # playtest-N, push the tag, and get Jeremy's copy built and its planet baked, so his first start is quick.
 #   scripts/ship.sh -F MESSAGE_FILE [--playtest]     (-F may be left out if everything is committed)
-# Takes about three minutes, five with --playtest: run it in the background. It stops at the first thing that is
+# A minute or two, more with --playtest, less when this code has passed check.sh already: run it in the background. It stops at the first thing that is
 # wrong, before anything is committed or pushed. New files must be `git add`ed first: it lists any it finds.
 set -euo pipefail
 cd "$(dirname "$0")/.."

@@ -19,7 +19,7 @@ scripts/in-build.sh cargo test ...     # any other cargo command that has to bui
 scripts/look.py fly|map|walk ...       # pictures of a place from a headless game, with one sheet to read
 scripts/compare_relief.py region|erode # our land beside a real place, and one by one for ground-critic
 scripts/repin.py                       # pin the generator's digests again after a deliberate change
-scripts/check.sh                       # fmt, clippy -D warnings, unit tests; ship.sh runs it
+scripts/check.sh                       # fmt, clippy -D warnings, unit tests; ship.sh runs it; skips code that passed
 scripts/ship.sh -F MSG [--playtest]    # check, commit, merge to main, push; and tag the next playtest-N
 scripts/playtest.sh [REV]              # Jeremy plays a frozen copy of REV (default: newest playtest-N tag)
 linger                                 # in a window: the planet game, in orbit; --map the map, --walk the site
@@ -65,8 +65,10 @@ planet without it.
 
 - Work on a branch `claude/<topic>`, small commits, push freely. Merge to `main` yourself when `scripts/check.sh`
   passes and the result is better than what was there. Git history is the undo.
-- `scripts/verify.py` (the long renderer and replay suites) is not a merge gate. Run it, or one suite with
-  `--suite`, only after changing the renderer, the frame loop or the replay path, or when Jeremy asks.
+- Keep the loop fast (Jeremy, 2026-12-22). `scripts/check.sh` is the only thing a merge waits for. After changing the
+  renderer, the frame loop or the replay path, run `scripts/verify.py` once in the background: a few minutes, and
+  the merge does not wait for it. `--full` (20 minutes) only when Jeremy asks. No script holds the game still longer
+  than a measurement needs.
 - When there is something worth looking at, tag it `playtest-N`, push the tag, and tell Jeremy:
   `git pull --tags && scripts/playtest.sh`, plus one line on what he will see. Then keep working. Nothing waits
   for his verdict. He plays only through that script; agent games are headless on their own port.
