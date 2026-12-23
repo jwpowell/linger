@@ -4,6 +4,7 @@
 //! level constrained by the one above. The same build gives the same bits every run, on any thread
 //! and in any order (P4); the pinned hashes in the tests check it.
 
+mod alluvium;
 pub mod astro;
 pub mod bake;
 pub mod cascade;

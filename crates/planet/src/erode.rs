@@ -1008,6 +1008,13 @@ pub(crate) fn kdt(lat: &Lattice) -> f64 {
     F1 * l3 / (l3 * l3).powf(M)
 }
 
+/// The slope a basin floor's apron stands at under `rain` mm/yr (as the solve cuts with), where
+/// `supply` of its ranges' sediment reaches (`Block::supply`).
+pub(crate) fn apron_slope(lat: &Lattice, rain: f64, supply: f64) -> f64 {
+    let lift = BLOCK_LIFT.0 * (BLOCK_FLOOR_LOW + (1.0 - BLOCK_FLOOR_LOW) * supply);
+    lift / (kdt(lat) * (rain * 1e-3 * APRON_AREA).powf(M))
+}
+
 /// One implicit step on the ordered tree, receivers first. Leaves the scheme's factors in `w.q`.
 /// Returns the mean relative height change.
 pub(crate) fn sweep(lv: &Level, h: &mut [f32], w: &mut Work, threads: usize) -> f64 {

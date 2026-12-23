@@ -47,6 +47,7 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
+use crate::alluvium;
 use crate::cascade::{self, Grid};
 use crate::channel::Crossing;
 use crate::coarse::Buf;
@@ -117,6 +118,13 @@ const T_ROCK: u64 = 801;
 /// floor, and the range looked cut out and pasted on its basin.)
 const FOOT_RISE: (f64, f64) = (0.07, 0.25);
 const FOOT_SLOPE: f64 = 0.2;
+/// The fill against a range's foot (`alluvium`): how much steeper than the floor's apron sediment
+/// lies under a front, as a share; the power of the floor's supply that eases with out on the
+/// floor; and the rise of the block (`Block::rise`) from which it eases into the range and at
+/// which the fill ends.
+const FILL_STEEPER: f64 = 1.0;
+const FILL_POW: f64 = 4.0;
+const FILL_RISE: (f64, f64) = (0.1, 0.5);
 
 /// The blend (module comment), in 128ths of a window's side in from its outline: where it starts
 /// and ends, and how far noise moves the outline either way. EDGE_OUT - EDGE_WANDER of them at
@@ -820,10 +828,10 @@ fn solve_level(g: &Global, reg: &Region, win: Window, l: u8, above: &Raw, thread
     let kdt = erode::kdt(&lat);
     let head = AREA_RANGE * GULLY_SHARE.powi(l.saturating_sub(GULLY_LEVEL) as i32);
     let patch = det::FbmSphere::new(seed, T_GULLY, g.radius_m / GULLY_PATCH_M, 3);
-    let mut hill = vec![(0f32, 0f32, 0f32); lat.n];
+    let mut hill = vec![(0f32, 0f32, 0f32, 0f32); lat.n];
     erode::par_fill(&mut hill, threads, |c| {
         if !lv.land[c] {
-            return (0.0, 0.0, 0.0);
+            return (0.0, 0.0, 0.0, 0.0);
         }
         let rain = lv.cut_rain(c) * 1e-3;
         let lift = lv.lift[c] as f64;
@@ -852,11 +860,22 @@ fn solve_level(g: &Global, reg: &Region, win: Window, l: u8, above: &Raw, thread
         let foot = 1.0 - b.strength * (1.0 - FOOT_SLOPE) * (1.0 - foot);
         let stands = stands * foot;
         let s = (lift / (kdt * qmin.powf(erode::M))).min(stands);
-        (qmin as f32, (s * 0.5 * (lat.len(c, 0) + lat.len(c, 2))) as f32, (CHANNEL_MAX * foot) as f32)
+        // What sediment lies at here, heaped against the range from its basin.
+        let inward = ((b.rise - FILL_RISE.0) / (FILL_RISE.1 - FILL_RISE.0)).clamp(0.0, 1.0);
+        let belt = b.strength * b.supply.powf(FILL_POW);
+        let lies = if belt > 0.01 {
+            erode::apron_slope(&lat, lv.cut_rain(c), b.supply)
+                * (1.0 + FILL_STEEPER * belt)
+                * (1.0 - inward * inward * (3.0 - 2.0 * inward))
+        } else {
+            0.0
+        };
+        (qmin as f32, (s * 0.5 * (lat.len(c, 0) + lat.len(c, 2))) as f32, (CHANNEL_MAX * foot) as f32, lies as f32)
     });
     let qmin: Vec<f32> = hill.iter().map(|x| x.0).collect();
     let rise: Vec<f32> = hill.iter().map(|x| x.1).collect();
     let chute: Vec<f32> = hill.iter().map(|x| x.2).collect();
+    let mut lies: Vec<f32> = hill.iter().map(|x| x.3).collect();
     drop(hill);
     for step in 0..STEPS {
         erode::route(&lv, &h, &mut w, seed, 8, false, threads);
@@ -868,9 +887,33 @@ fn solve_level(g: &Global, reg: &Region, win: Window, l: u8, above: &Raw, thread
     }
     drop((qmin, rise, chute, steep));
     let raw = Raw { lat, h: h.clone(), bed: (0..lat.n).map(bed).collect() };
-    // Cones and their canyons' fill lie on the solved ground and are no part of it: the next
-    // level's solve starts without them and lays its own.
-    let laid = piedmont::lay(&lv, &mut h, &w, seed, threads);
+    // The fill against the foot of a range lies on the solved ground and is no part of it: the
+    // next level's solve starts without it and lays its own.
+    // A floor's washes are what its apron stands on, and the fill with it: they stay as they are.
+    // (Filled as the rest, a wash rose along its whole length at the fill's slope, a hundred km
+    // of it through a narrow basin, and stood a km over its own bed.)
+    erode::par_update(&mut lies, threads, |c, v| {
+        if w.q[c] as f64 >= lv.cut_rain(c) * 1e-3 * erode::APRON_AREA {
+            *v = 0.0;
+        }
+    });
+    let covered = alluvium::fill(&lv, &mut h, &lies);
+    if std::env::var_os("LINGER_FILL_LOG").is_some() {
+        let mut deep: Vec<f32> = (0..lat.n).filter(|&c| covered[c]).map(|c| h[c] - raw.h[c]).collect();
+        deep.sort_by(f32::total_cmp);
+        let at = |f: f64| deep.get(((deep.len() as f64 - 1.0) * f) as usize).copied().unwrap_or(0.0);
+        let most = lies.iter().cloned().fold(0.0, f32::max);
+        eprintln!(
+            "level {l}: fill covers {:.1}% of the window, deep p50 {:.1} p90 {:.1} p99 {:.1} max {:.1} m; steepest it lies {most:.3}",
+            100.0 * deep.len() as f64 / lat.n as f64,
+            at(0.5),
+            at(0.9),
+            at(0.99),
+            at(1.0)
+        );
+    }
+    let laid = piedmont::Laid::alluvium(&lv, covered);
+    drop(lies);
     // Hillsides stand on the channels, so the land is higher than the bake, whose cells are
     // channels: by 280 m at the median in a high range at 38 m cells. The rise of each of the
     // bake's cells, subdivided smoothly, comes out again. The ground keeps its shape and its

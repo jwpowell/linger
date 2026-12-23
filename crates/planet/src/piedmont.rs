@@ -103,6 +103,14 @@ impl Laid {
     pub(crate) fn cones(&self) -> usize {
         self.fans.len()
     }
+
+    /// No cones: the alluvium is a basin's floor and the cells of `covered`.
+    pub(crate) fn alluvium(lv: &Level, mut covered: Vec<bool>) -> Laid {
+        for (c, soft) in covered.iter_mut().enumerate() {
+            *soft = lv.land[c] && (*soft || floor(lv, c));
+        }
+        Laid { fans: Vec::new(), soft: covered }
+    }
 }
 
 /// Lengths near a cell: metres along i, along j, and the cross term of the skewed lattice.
